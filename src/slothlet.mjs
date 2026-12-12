@@ -88,6 +88,7 @@
 // component-init path (_initializeComponents) touches fs/path/url; browser mode uses
 // _initializeComponentsBrowser.
 import { isNode, fs, fsp, path, url, createRequire, AsyncLocalStorage } from "#helpers/platform";
+import { allowStructureClose } from "#helpers/structure-close";
 import { internals as contextInternals } from "#factories/context";
 import { warnIfCoverageWithoutImporter } from "#processors/loader";
 import { SlothletError, SlothletWarning } from "#errors";
@@ -5415,6 +5416,10 @@ export async function slothlet(config) {
 	recordInstanceOwner(instance);
 	// Retain the config as passed, before anything reads it, so restart() can rebuild from it (#504).
 	instance._retainOriginalConfig(config);
+	// Whether this instance may close its api structure is read once, here, from the copy taken above and before anything
+	// awaits: a later change to the caller's options, a reload or a restart does not change it, and nothing a module can
+	// reach holds it. `transformConfig` validates the value later.
+	if (instance._originalConfig?.api?.mutations?.freeze === true) allowStructureClose(instance);
 	let api;
 	try {
 		api = await instance.load(config);
@@ -5500,7 +5505,7 @@ export default slothlet;
  *   Modes: `"merge"` (default), `"merge-replace"`, `"replace"`, `"skip"`, `"warn"`, `"error"`.
  *   Pass an object to use different strategies for the initial build vs. runtime `api.slothlet.api.add()` calls.
  * @property {boolean} [api.collision.override=false] - Must be `true` before `api.slothlet.api.add()` honors a per-call `collisionMode` / `mutateExisting` / `recordHistory`.
- * @property {object} [api.mutations={add:true,remove:true,reload:true,permissions:true,events:true}] - Enable or disable runtime mutation surfaces.
+ * @property {object} [api.mutations={add:true,remove:true,reload:true,permissions:true,events:true,freeze:false}] - Enable or disable runtime mutation surfaces. `freeze: true` (experimental, off by default, read once when the instance is created) allows freezing, sealing and closing the api itself.
  *   Object with boolean keys: `add`, `remove`, `reload` (`api.slothlet.api.*`), `permissions` (`api.slothlet.permissions.*` rule changes) and `events` (`api.slothlet.event.rules.*`), all default `true`.
  * @property {boolean|string|object} [hook=false] - Hook system configuration.
  *   - `false` — disabled (default).
