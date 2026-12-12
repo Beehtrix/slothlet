@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T11:00:24-08:00 (1797102024)
+ *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5116,7 +5116,7 @@ export function TrapsLayer(Base) {
 							// Absorbed before the structure check: a name that never becomes a member closes nothing.
 							const absorbed = absorbsFrameworkName(target, prop, descriptor, wrapper);
 							if (absorbed !== undefined) return absorbed;
-							if (fixes && !(wrapper.____slothlet.____buildDepth > 0) && !MapMethods.has(FRAMEWORK_WRITES, wrapper)) {
+							if (fixes && !MapMethods.has(FRAMEWORK_WRITES, wrapper)) {
 								if (isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper))
 									refuseStructureClose(
 										wrapper.____slothlet,
@@ -5285,11 +5285,7 @@ export function TrapsLayer(Base) {
 						// Sealing or freezing a node changes what its owner may write to it, so a module may do it only to a
 						// node it owns (#625). Checked before anything is sealed: a refused freeze leaves the node as it was.
 						assertOwnedWrite(wrapper, null);
-						if (
-							!(wrapper.____slothlet.____buildDepth > 0) &&
-							!MapMethods.has(FRAMEWORK_WRITES, wrapper) &&
-							isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper)
-						)
+						if (!MapMethods.has(FRAMEWORK_WRITES, wrapper) && isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper))
 							refuseStructureClose(wrapper.____slothlet, "Closing an api node", wrapper.____slothletInternal.apiPath);
 						// A full-isolation run's `self` closes its own view of the node once the change is allowed (see runWrite).
 						const runSink = takeRunWrite(wrapper, null);

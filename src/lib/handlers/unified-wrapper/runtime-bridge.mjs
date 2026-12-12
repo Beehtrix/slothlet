@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-01T00:19:47-08:00 (1796113187)
+ *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -393,8 +393,11 @@ function runtimeTraps(contextManager, runtime) {
 		},
 		preventExtensions() {
 			const ctx = current(null);
-			if (ctx) selfChangeTarget(ctx, null);
-			if (ctx && Reflect.isExtensible(ctx.self)) refuseStructureClose(ctx.slothlet, "Closing self", "");
+			// A kept `self` used where no call runs closes nothing and answers as a definition there does. No instance is known
+			// there, so the instance's option cannot apply.
+			if (!ctx) throw new SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
+			selfChangeTarget(ctx, null);
+			if (Reflect.isExtensible(ctx.self)) refuseStructureClose(ctx.slothlet, "Closing self", "");
 			return false;
 		},
 		set(_, prop, value) {
