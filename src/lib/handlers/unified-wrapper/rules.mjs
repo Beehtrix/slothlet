@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T19:25:45-08:00 (1797045945)
+ *	@Last modified time: 2026-12-11T21:45:52-08:00 (1797054352)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -202,9 +202,9 @@ function symbolSegments(parts) {
  * @param {UnifiedWrapper} wrapper - The node's wrapper.
  * @param {Array<PropertyKey>} propChain - The member chain below the node (a waiting proxy's), or none.
  * @returns {string} The expression.
- * @private
+ * @internal
  */
-function nodeExpression(wrapper, propChain) {
+export function nodeExpression(wrapper, propChain) {
 	const apiPath = wrapper.____slothletInternal.apiPath;
 	const segments = concatLists(apiPath ? symbolSegments(splitText(String(apiPath), ".")) : [], propChain);
 	let text = "api";
@@ -2320,7 +2320,7 @@ function withRestartForwarding(handler, wrapper, propChain = []) {
 				if (lent) treeBorrow.barrier(wrapper);
 				// A read or a call through a waiting stand-in whose chain the live node does not hold (#1308) answers as
 				// the same stand-in made on the live node does: a member the node does not hold reads as undefined (and a
-				// call on it is the loaded stand-in's CHAIN_NOT_CALLABLE). The stale stand-in's own traps are never run
+				// call on it is the loaded stand-in's engine TypeError, #1333). The stale stand-in's own traps are never run
 				// for it: they read the tree the restart replaced. A chain that ended on a node of that tree is a held
 				// node whose path is gone, refused as eager's held node is (see `restartMissingChain`). Writes stay
 				// forwarded: the walk still fails for them, so a write through a reference whose path is gone is
