@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T19:31:59-08:00 (1797046319)
+ *	@Last modified time: 2026-12-12T10:06:46-08:00 (1797098806)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -216,6 +216,8 @@ let reservedKeysOwn,
 	standInMember,
 	withRestartForwarding,
 	inspectShown,
+	inspectReceiver,
+	ownHookShown,
 	defineProxyInspect,
 	UnifiedWrapper,
 	isClassInstance,
@@ -261,6 +263,7 @@ let reservedKeysOwn,
 	ADOPTED_ACCESSORS,
 	isModuleStandIn,
 	definesOnInstance,
+	frontsLiveValue,
 	ordinaryKeyOrder,
 	runMirrored,
 	isModuleProxy;
@@ -463,17 +466,19 @@ function inheritsSymbol(wrapper, prop) {
 }
 
 /**
- * Whether a node fronts a value a module keeps whole and live (a class instance, an emitter, a value grafted at
- * runtime), whose members the node reads from the value itself.
- * @param {UnifiedWrapper} wrapper - The node's wrapper.
- * @returns {boolean} True for such a node.
+ * Whether the node cached on an array's wrapper for a key stands for a member the array inherits from its class (a
+ * method, a hook): reading it caches a node, which is no member the array holds. A node for what the array holds
+ * itself, or for a mount under the same name, stands for another value and is a member.
+ * @param {Array<*>} array - The array member's impl.
+ * @param {string|symbol} key - The key.
+ * @param {*} cached - What the wrapper holds at the key.
+ * @returns {boolean} True when the node only caches the inherited member.
  * @private
  */
-function frontsLiveValue(wrapper) {
-	const internal = wrapper.____slothletInternal;
-	const impl = internal.impl;
-	if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
-	return internal.deferChildAdopt || (EventEmitter && inherits(impl, EventEmitter)) || isClassInstance(impl);
+function standsForInheritedMember(array, key, cached) {
+	if (!isArrayMember(array, key) || hasOwn(layerUnderlying(array), key)) return false;
+	const source = resolveWrapper(cached)?.____slothletInternal.sourceValue;
+	return source !== undefined && source === Reflect.get(array, key, array);
 }
 
 /**
@@ -1504,6 +1509,7 @@ export function TrapsLayer(Base) {
 					runMirrored = methods.membrane.runMirrored;
 					ordinaryKeyOrder = methods.ordinary.keyOrder;
 					definesOnInstance = methods.rules.definesOnInstance;
+					frontsLiveValue = methods.rules.frontsLiveValue;
 					isModuleStandIn = methods.is.moduleStandIn;
 					ADOPTED_ACCESSORS = methods.nodes.ADOPTED_ACCESSORS;
 					realClass = registered;
@@ -1517,6 +1523,8 @@ export function TrapsLayer(Base) {
 					inheritedEngineMember = methods.inherited.engineMember;
 					inherits = methods.values.inherits;
 					inspectShown = methods.inspect.shown;
+					inspectReceiver = methods.inspect.receiver;
+					ownHookShown = methods.inspect.ownHook;
 					isArrayIndex = methods.is.arrayIndex;
 					isArrayMember = methods.is.arrayMember;
 					isBuiltinFunctionMember = methods.is.builtinFunctionMember;
@@ -2096,7 +2104,20 @@ export function TrapsLayer(Base) {
 						// it, so the read goes on to the member path below, gated and wrapped as any member read is.
 						// The framework's hook answers only where the value holds none.
 						if (!wrapper.___hasOwnSymbolMember(prop) && !inheritsSymbol(wrapper, prop)) {
-							return (...args) => inspectShown(wrapper, args);
+							// A hook the value holds runs on what it is called on, as in plain JS (#1395): on this node, or a view of
+							// it, it runs on the value the node fronts (see inspectReceiver); on anything else, `undefined` included, as
+							// given. A module reading it, or a reader that cannot be told, is shown as before (#632).
+							return function (...args) {
+								if (wrapper.___inspectReaderIsModule()) return inspectShown(wrapper, args);
+								const own = wrapper.___valueInspectHook();
+								if (own === null) return inspectShown(wrapper, args);
+								const receiver = this;
+								const standsForNode =
+									receiver !== null &&
+									(typeof receiver === "object" || typeof receiver === "function") &&
+									resolveWrapper(unwrapSelfView(receiver)) === wrapper;
+								return standsForNode ? ownHookShown(wrapper, own, inspectReceiver(wrapper), args) : Reflect.apply(own, receiver, args);
+							};
 						}
 					}
 					if (prop === Symbol.toStringTag) {
@@ -3934,7 +3955,8 @@ export function TrapsLayer(Base) {
 						}
 						for (let ofIndex = 0, ofList = Reflect.ownKeys(wrapper); ofIndex < ofList.length; ofIndex++) {
 							const key = ofList[ofIndex];
-							if (!isArrayIndex(key) && Objects.getOwnPropertyDescriptor(wrapper, key)?.enumerable) SetMethods.add(keys, key);
+							const held = isArrayIndex(key) ? undefined : Objects.getOwnPropertyDescriptor(wrapper, key);
+							if (held?.enumerable && !standsForInheritedMember(arrayImpl, key, held.value)) SetMethods.add(keys, key);
 						}
 						for (const key of setValues(keys)) {
 							if (!isFixedOnTarget(target, key) && isReadRedacted(wrapper, key, kept, access)) SetMethods.delete(keys, key);

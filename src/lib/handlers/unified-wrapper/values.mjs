@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T19:09:39-08:00 (1797044979)
+ *	@Last modified time: 2026-12-12T10:06:46-08:00 (1797098806)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -171,7 +171,8 @@ let trustedRootOwn,
 	WAITING_CHAINS,
 	resolveWrapper,
 	snapshotBarrier,
-	definesOnInstance;
+	definesOnInstance,
+	frontsLiveValue;
 /** The proxy registry's accessors (see `Values.#proxyRegistry`), set when the class is defined. */
 let registeredWrapper, isRegisteredProxy, registerProxy;
 /** The registered `UnifiedWrapper`: the only class this layer's constructor builds for. @type {Function|undefined} */
@@ -2885,6 +2886,57 @@ function inspectLabel(text) {
 }
 
 /**
+ * What `this` is in the hook a node's value holds under `util.inspect.custom` (#1395). A node fronting a value a
+ * module keeps whole (a class instance, a built-in, an emitter, a value grafted at runtime) runs it on the value
+ * itself, whose state a proxy cannot read; any other node (a plain object, a function or a class) runs it on the
+ * node, which holds the object's members, as a method called on it does.
+ * @param {object} wrapper - The node's wrapper.
+ * @returns {object} The receiver.
+ * @private
+ */
+function inspectReceiver(wrapper) {
+	const internal = wrapper.____slothletInternal;
+	return frontsLiveValue(wrapper) ? layerUnderlying(internal.impl) : internal.proxy;
+}
+
+/**
+ * A function named as `hook` is, which returns the receiver it is called on.
+ * @param {Function} hook - The hook the function stands in for.
+ * @returns {Function} The function.
+ * @private
+ */
+function returningThis(hook) {
+	const stand = function () {
+		return this;
+	};
+	Objects.defineProperty(stand, "name", { __proto__: null, value: hook.name, configurable: true });
+	return stand;
+}
+
+/**
+ * Run a node's value's own inspect hook and give what `util.inspect` is to format. A hook that answers the node
+ * itself would have the engine format the node's empty target, so the node's members are shown instead, as the object
+ * shows its own: a hook held as an enumerable member is listed as one that returns its receiver, so it does not run
+ * again on the members, and a function node shows them on its function's form.
+ * @param {object} wrapper - The node's wrapper.
+ * @param {Function} hook - The hook.
+ * @param {*} receiver - What `this` is in it.
+ * @param {Array<*>} args - The hook's arguments.
+ * @returns {*} What is shown.
+ * @private
+ */
+function ownHookShown(wrapper, hook, receiver, args) {
+	const internal = wrapper.____slothletInternal;
+	const result = Reflect.apply(hook, receiver, args);
+	if (result === null || result !== internal.proxy) return result;
+	const members = wrapper.___inspectMembers();
+	if (hasOwn(members, INSPECT_CUSTOM)) members[INSPECT_CUSTOM] = returningThis(hook);
+	if (typeof internal.impl !== "function") return members;
+	const shownImpl = isCompositionLayer(internal.impl) ? layerUnderlying(internal.impl) : internal.impl;
+	return Reflect.ownKeys(members).length === 0 ? codeLabel(shownImpl) : membersOnForm(shownImpl, members);
+}
+
+/**
  * What a node shows to `util.inspect`: its members for a namespace, its function form for a lazy node not loaded yet,
  * and otherwise its value — which, to a module, is never the module's runnable code (#632). A function or an object
  * holding code is shown to a module as its form instead (see {@link inspectSafe}), so a hook a module reads
@@ -2903,7 +2955,7 @@ function inspectShown(wrapper, args, forModule = wrapper.___inspectReaderIsModul
 	// code (#632), and a reader that cannot be told counts as one.
 	if (!forModule) {
 		const own = wrapper.___valueInspectHook();
-		if (own !== null) return Reflect.apply(own, internal.proxy, args);
+		if (own !== null) return ownHookShown(wrapper, own, inspectReceiver(wrapper), args);
 	}
 	const childKeys = filterList(Objects.keys(wrapper), (k) => !isFrameworkReservedKey(k));
 	// A class instance the node holds as it is holds every member written or defined through the node (see
@@ -3326,6 +3378,8 @@ export function ValuesLayer(Base) {
 				Base.define("inspect", {
 					label: inspectLabel,
 					shown: inspectShown,
+					receiver: inspectReceiver,
+					ownHook: ownHookShown,
 					safe: inspectSafe,
 					stable: stableShown,
 					form: membersOnForm,
@@ -3335,6 +3389,7 @@ export function ValuesLayer(Base) {
 				Base.define("is", { wrapper: (value) => value !== null && typeof value === "object" && #brand in value });
 				Base.linkLayer(this, (methods, registered) => {
 					definesOnInstance = methods.rules.definesOnInstance;
+					frontsLiveValue = methods.rules.frontsLiveValue;
 					snapshotBarrier = methods.run.snapshotBarrier;
 					realClass = registered;
 					moduleKey = methods.module.key;
