@@ -185,12 +185,12 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 
 			it.each(Object.keys(FLOWS))("%s", async (flowName) => {
 				const found = await differences(api, who, () => who.table[suffix], FLOWS[flowName]);
-				expect(found).toEqual([]);
+				expect(found.join("\n")).toBe("");
 			});
 
 			it("leaves the instance as it was when the write is refused", async () => {
 				if (who.table[suffix] === "ok") return;
-				expect(await changed(api)).toEqual([]);
+				expect((await changed(api)).join("\n")).toBe("");
 			});
 		});
 
@@ -207,12 +207,12 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 
 			it.each(Object.keys(FLOWS))("%s", async (flowName) => {
 				const want = whoName === "guest without a write grant" ? NOT_OWNED : "ok";
-				expect(await differences(api, who, () => want, FLOWS[flowName])).toEqual([]);
+				expect((await differences(api, who, () => want, FLOWS[flowName])).join("\n")).toBe("");
 			});
 
 			it("leaves the instance as it was when the write is refused", async () => {
 				if (whoName !== "guest without a write grant") return;
-				expect(await changed(api)).toEqual([]);
+				expect((await changed(api)).join("\n")).toBe("");
 			});
 		});
 
@@ -233,7 +233,7 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 
 			it.each(Object.keys(FLOWS))("%s", async (flowName) => {
 				const want = whoName === "guest without a write grant" ? () => NOT_OWNED : (_shape, member) => (member === "d" ? "ok" : DENIED);
-				expect(await differences(api, who, want, FLOWS[flowName])).toEqual([]);
+				expect((await differences(api, who, want, FLOWS[flowName])).join("\n")).toBe("");
 			});
 		});
 
@@ -267,7 +267,7 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 			});
 
 			it.each(Object.keys(FLOWS))("%s", async (flowName) => {
-				expect(await differences(api, who, () => null, FLOWS[flowName])).toEqual([]);
+				expect((await differences(api, who, () => null, FLOWS[flowName])).join("\n")).toBe("");
 			});
 		});
 	});
