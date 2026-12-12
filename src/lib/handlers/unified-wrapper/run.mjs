@@ -5333,6 +5333,11 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (forked()) return apply(current());
 			// A node the run wrote is the run's own: the change is made on it, by its own checks.
 			if (local && real !== undefined) return apply(real);
+			// Writing a setter is a write at its path, held to the ownership and access rules as a write to a data member is.
+			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade && viewAccessor(real, prop) !== null) {
+				const holder = nodeWrapperOf(real);
+				if (holder !== null) assertOwnedWrite(holder, prop);
+			}
 			// A setter the module's object holds runs with the view as `this`, so what it writes stays in the run.
 			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade) {
 				const accessor = viewAccessor(real, prop);
