@@ -194,6 +194,28 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 			});
 		});
 
+		// No rule names the member: the module's own standing decides, as it does for the data member. A module in its own mount
+		// without a write grant owns nothing of the mount that holds the objects.
+		describe("no rule naming the member", () => {
+			let api;
+			beforeAll(async () => {
+				api = await boot(who.grant ? [{ caller: who.caller, target: "m.**:write", effect: "allow" }] : [], "allow");
+			});
+			afterAll(async () => {
+				await api?.shutdown?.();
+			});
+
+			it.each(Object.keys(FLOWS))("%s", async (flowName) => {
+				const want = whoName === "guest without a write grant" ? NOT_OWNED : "ok";
+				expect(await differences(api, who, () => want, FLOWS[flowName])).toEqual([]);
+			});
+
+			it("leaves the instance as it was when the write is refused", async () => {
+				if (whoName !== "guest without a write grant") return;
+				expect(await changed(api)).toEqual([]);
+			});
+		});
+
 		// A deny on the object itself: the setter is refused as a call of the object that holds it, a data member beneath stays
 		// writable, as the deny on the exact path of a file does not cover what is beneath it.
 		describe("a deny on the object holding the member", () => {
