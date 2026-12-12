@@ -1230,12 +1230,13 @@ export function WaitingLayer(Base) {
 						const queued = extensible ? queuedMember(prop) : null;
 						// A member the reader deleted through the stand-in is described as gone, scanned name or
 						// not (#1248): the removal is queued for the load, and the descriptor answers as the
-						// loaded folder's will. A member the stand-in's own target holds (`length`, `name`) is
-						// answered with what the target holds: what remains under that name is the stand-in's
-						// own — the stand-in's `length` and `name` (LIFECYCLE.md) — not the member's, so a gone
-						// member hands the member's stand-in out to no one.
+						// loaded folder's will — the stand-in's own `length` and `name` included (#1260), as `in` and
+						// the listing answer them. One the target holds fixed is described, as the invariants require.
 						if (queued !== null) {
-							if (queued.deleted) return hasOwn(target, prop) ? Reflect.getOwnPropertyDescriptor(target, prop) : undefined;
+							if (queued.deleted) {
+								const own = Reflect.getOwnPropertyDescriptor(target, prop);
+								return own !== undefined && !own.configurable ? own : undefined;
+							}
 							if (!hasOwn(target, prop)) return queued.member;
 							// A member the reader wrote or defined stands over the stand-in's own (`length`, `name`):
 							// what they wrote is described, as the loaded folder's member is (#1249 review). A member
@@ -1268,7 +1269,15 @@ export function WaitingLayer(Base) {
 						if (node !== STAND_IN_UNLOADED && node !== null && node !== undefined) return RESTART_FORWARD_TRAPS.ownKeys(node, target);
 						// A closed stand-in lists exactly what its target holds (proxy invariant), as it did.
 						const entry = extensible ? standInEntry() : null;
-						if (entry === null || entry.names == null) return Reflect.ownKeys(target);
+						// What is the target's own (`length`, `name`) is not listed once the reader deleted it (#1260); one
+						// the target holds fixed stays, as the invariants require.
+						// A closed target lists every own member it holds (proxy invariant): the deletions of the code listing leave the
+						// list only while the target is open.
+						const uw_targetKeys = filterList(
+							Reflect.ownKeys(target),
+							(key) => !extensible || !Reflect.getOwnPropertyDescriptor(target, key).configurable || queuedMember(key)?.deleted !== true
+						);
+						if (entry === null || entry.names == null) return uw_targetKeys;
 						// The scan's names come first, in the scan's order, as the loaded folder lists them; the
 						// target's own keys — a function's `length` and `name`, and anything held on it — come
 						// after, in their place when the scan names them too (#1248). A member the reader deleted
@@ -1298,7 +1307,6 @@ export function WaitingLayer(Base) {
 								break;
 							}
 						}
-						const uw_targetKeys = Reflect.ownKeys(target);
 						const uw_targetListed =
 							!uw_scanHoldsMember || entry.self === true
 								? uw_targetKeys
