@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T10:58:00-08:00 (1797101880)
+ *	@Last modified time: 2026-12-12T13:50:41-08:00 (1797112241)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -566,8 +566,8 @@ describe.each(CONFIGS)("a value's own inspect hook runs on the value it belongs 
 
 	describe("after a reload", () => {
 		for (const how of ["api.slothlet.api.reload()", "api.slothlet.reload()"]) {
-			// A reload of the base on a lazy instance loads the file that makes an `AbortController` again, which the
-			// capability rule for `vm` refuses while the permission system is on, whatever the hook is; that one row is left out.
+			// Left out with permissions on, lazy, for a reload of the base: under vitest the reload is refused at vitest's own
+			// compile step (the capability rule for `vm`), whatever the hook is. In plain Node the same reload loads.
 			const row = permissions && mode === "lazy" && how === "api.slothlet.api.reload()" ? it.skip : it;
 			row(`${how}: a file's value and a root write print as their twins`, async () => {
 				for (const name of RED) api[`rl_${name}`] = make[name]();

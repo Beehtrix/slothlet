@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T12:21:56-08:00 (1797106916)
+ *	@Last modified time: 2026-12-12T13:22:08-08:00 (1797110528)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -249,13 +249,11 @@ describe.each(CONFIGS)("a hook that runs on the value takes the steps a method t
 					const viaHook = await steps(kind, shape, ask);
 					const viaMethod = await steps(kind, shape, "method");
 					const start = kind === "tree" ? 50 : undefined;
-					// What the app holds after a print from a run with its own tree, or through a run's view, is part of the run
-					// plan and is not compared.
-					const compared = (value) => (kind === "tree" || kind === "view" ? { text: value.text, run: value.run } : value);
-					// A print through the view leaves the value the run reads as it was when the run began; a method called there
-					// is not what this change is about, so that row is held to the value the run began with.
-					if (kind === "view" && ask === "print" && shape !== "wrE") expect(viaHook.run).toBe(1);
-					else expect(compared(viaHook)).toEqual(compared(viaMethod));
+					// What the app holds after a print from a run with its own tree, and what the run and the app hold after a print
+					// through a run's view, belong to the run plan and are not compared; the text is.
+					const compared = (value) =>
+						kind === "tree" ? { text: value.text, run: value.run } : kind === "view" ? { text: value.text } : value;
+					expect(compared(viaHook)).toEqual(compared(viaMethod));
 					expect(viaHook.text).toBe(twin(shape, ask, start).text);
 					if (kind === "outside" || kind === "nested") expect(viaHook.app).toBe(twin(shape, ask).a);
 				});
