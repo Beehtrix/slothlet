@@ -701,7 +701,13 @@ api.zz.count === 7; // true
 
 ## Changes Before a Node Loads
 
-In lazy mode, reading a member of a node that has not loaded yet hands back a stand-in for it until it loads.
+In lazy mode, reading a member of a node that has not loaded yet hands back a stand-in for it until it loads. Reading the folder itself (`api.data`) or its `typeof` doesn't load it. Reading a member starts the load but doesn't wait for it, so that read still hands back the stand-in. Awaiting the node or calling into it waits for the load. The stand-in is a value, so `??`, `||` and `if` treat it as one, even when the loaded node has no such member. Await the node first when the code needs the real value:
+
+```javascript
+// api/data/obj2.mjs has no member `rg`
+api.data.obj2.rg ?? null; // the stand-in, not null: `data` hasn't finished loading
+(await api.data.obj2).rg ?? null; // null, as in eager mode
+```
 
 Calling something that isn't a function throws at once in eager mode. In lazy mode, if its folder hasn't loaded yet, the call is queued and its promise rejects with the same `TypeError`.
 
