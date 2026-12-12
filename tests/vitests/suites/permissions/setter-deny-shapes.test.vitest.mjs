@@ -234,7 +234,7 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 				await api?.shutdown?.();
 			});
 
-			it.skipIf(whoName === "guest without a write grant").each(Object.keys(FLOWS))("%s", async (flowName) => {
+			(whoName === "guest without a write grant" ? it.skip : it).each(Object.keys(FLOWS))("%s", async (flowName) => {
 				const want = (shape, member) => (member === "d" && shape.path.length === 2 ? "ok" : DENIED);
 				const found = await differences(api, who, want, FLOWS[flowName], { routes: ["assign", "reflect"], compare: false });
 				expect(found.join("\n")).toBe("");
