@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T10:06:46-08:00 (1797098806)
+ *	@Last modified time: 2026-12-12T12:38:47-08:00 (1797107927)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -172,7 +172,7 @@ let trustedRootOwn,
 	resolveWrapper,
 	snapshotBarrier,
 	definesOnInstance,
-	frontsLiveValue;
+	liveReceiver;
 /** The proxy registry's accessors (see `Values.#proxyRegistry`), set when the class is defined. */
 let registeredWrapper, isRegisteredProxy, registerProxy;
 /** The registered `UnifiedWrapper`: the only class this layer's constructor builds for. @type {Function|undefined} */
@@ -2889,14 +2889,18 @@ function inspectLabel(text) {
  * What `this` is in the hook a node's value holds under `util.inspect.custom` (#1395). A node fronting a value a
  * module keeps whole (a class instance, a built-in, an emitter, a value grafted at runtime) runs it on the value
  * itself, whose state a proxy cannot read; any other node (a plain object, a function or a class) runs it on the
- * node, which holds the object's members, as a method called on it does.
+ * node, which holds the object's members, as a method called on it does. It is the one decision a method call makes
+ * (see `liveReceiver` in `traps`), with the steps that go with it: a node of a run's own tree that holds members the
+ * run gave it stays the receiver, and the runs open save the node before the hook runs on the value.
  * @param {object} wrapper - The node's wrapper.
- * @returns {object} The receiver.
+ * @param {*} [thisArg] - What the hook was read through: the node, or a view of it.
+ * @returns {*} The receiver.
  * @private
  */
-function inspectReceiver(wrapper) {
-	const internal = wrapper.____slothletInternal;
-	return frontsLiveValue(wrapper) ? layerUnderlying(internal.impl) : internal.proxy;
+function inspectReceiver(wrapper, thisArg = wrapper.____slothletInternal.proxy) {
+	const receiver = liveReceiver(thisArg, wrapper);
+	const impl = wrapper.____slothletInternal.impl;
+	return receiver === impl ? layerUnderlying(impl) : receiver;
 }
 
 /**
@@ -2930,10 +2934,19 @@ function ownHookShown(wrapper, hook, receiver, args) {
 	const result = Reflect.apply(hook, receiver, args);
 	if (result === null || result !== internal.proxy) return result;
 	const members = wrapper.___inspectMembers();
-	if (hasOwn(members, INSPECT_CUSTOM)) members[INSPECT_CUSTOM] = returningThis(hook);
-	if (typeof internal.impl !== "function") return members;
+	// Held as the other displays are, while the members stand: a node that reads as itself through a member is shown as
+	// the very object the render is walking, which marks the repeat (see stableShown).
+	const listed = () => {
+		const shown = {};
+		for (let ofIndex = 0, ofList = Reflect.ownKeys(members); ofIndex < ofList.length; ofIndex++)
+			shown[ofList[ofIndex]] = members[ofList[ofIndex]];
+		if (hasOwn(shown, INSPECT_CUSTOM)) shown[INSPECT_CUSTOM] = returningThis(hook);
+		return shown;
+	};
+	if (typeof internal.impl !== "function") return stableShown(internal.impl ?? wrapper, members, listed);
 	const shownImpl = isCompositionLayer(internal.impl) ? layerUnderlying(internal.impl) : internal.impl;
-	return Reflect.ownKeys(members).length === 0 ? codeLabel(shownImpl) : membersOnForm(shownImpl, members);
+	if (Reflect.ownKeys(members).length === 0) return codeLabel(shownImpl);
+	return stableShown(internal.impl ?? wrapper, members, () => membersOnForm(shownImpl, listed()));
 }
 
 /**
@@ -3389,7 +3402,7 @@ export function ValuesLayer(Base) {
 				Base.define("is", { wrapper: (value) => value !== null && typeof value === "object" && #brand in value });
 				Base.linkLayer(this, (methods, registered) => {
 					definesOnInstance = methods.rules.definesOnInstance;
-					frontsLiveValue = methods.rules.frontsLiveValue;
+					liveReceiver = methods.traps.liveReceiver;
 					snapshotBarrier = methods.run.snapshotBarrier;
 					realClass = registered;
 					moduleKey = methods.module.key;
