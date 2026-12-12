@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T19:25:45-08:00 (1797045945)
+ *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -35,7 +35,13 @@ import { internals as brandRecordInternals } from "#handlers/unified-wrapper/bra
 import { isNode, util, EventEmitter } from "#helpers/platform";
 import { isCompositionLayer, layerForwards, layerHeldKeys, layerUnderlying } from "#helpers/composition";
 import { SlothletError } from "#errors";
-import { refuseNamespaceClose } from "#helpers/structure-close";
+import {
+	refuseNamespaceClose,
+	refuseStructureClose,
+	refusesStructureClose,
+	isFixedDefinition,
+	isStructureWrapper
+} from "#helpers/structure-close";
 import { isFrameworkReservedKey } from "#helpers/reserved-keys";
 import { combineCeilings, identityCeilings } from "#handlers/trusted-root";
 import { absorbsFrameworkName, isFrameworkInternal, isFrameworkMarkerKey } from "#handlers/framework-internals";
@@ -83,7 +89,8 @@ const { UNATTRIBUTED_READER } = capabilityContextInternals("lib/handlers/unified
  * Bindings of the other parts of the wrapper this file uses, taken from the wrapper's method table when the chain is
  * registered (see `WrapperBase.link`), before any wrapper exists.
  */
-let trustedRootOwn,
+let moduleObjectOf,
+	trustedRootOwn,
 	releaseReplacedImplRecords,
 	handedLeafFunctions,
 	frameDefiner,
@@ -2463,7 +2470,21 @@ function forwardHandlerTo(trapHandler, resolveLive, wrapper) {
 			handedAccessKey = null;
 			handedAccess = null;
 			rulesShared.handedEntry = null;
-			return forward(resolveLive(), a, b, c, nameOf ?? d);
+			const live = resolveLive();
+			// A reference kept from before the node loaded reaches the node through here: closing it, or defining a member of it
+			// non-configurable, is judged as it is on the node itself, so what the node refuses it refuses too.
+			if (
+				(trap === "preventExtensions" || (trap === "defineProperty" && isFixedDefinition(live, b, c))) &&
+				refusesStructureClose(wrapper.____slothlet) &&
+				!MapMethods.has(FRAMEWORK_WRITES, wrapper) &&
+				isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper)
+			)
+				refuseStructureClose(
+					wrapper.____slothlet,
+					trap === "preventExtensions" ? "Closing an api node" : "A non-configurable definition on an api node",
+					wrapper.____slothletInternal.apiPath
+				);
+			return forward(live, a, b, c, nameOf ?? d);
 		};
 	}
 }
@@ -2613,6 +2634,7 @@ export function RulesLayer(Base) {
 					SlothletTypeError = methods.uw.SlothletTypeError;
 					trustedRootOwn = methods.uw.trustedRootOwn;
 					releaseReplacedImplRecords = methods.module.releaseReplacedImplRecords;
+					moduleObjectOf = methods.module.objectOf;
 					registeredWrapper = methods.values.registeredWrapper;
 					isWrapper = methods.brand.isWrapper;
 				});

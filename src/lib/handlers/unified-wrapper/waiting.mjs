@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T11:00:24-08:00 (1797102024)
+ *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -217,6 +217,13 @@ function flushDeferredChanges(deferred) {
 		if (!pending) continue;
 		const index = ArrayMethods.indexOf(pending, change);
 		if (index === -1) continue;
+		// The node the change waits on has not loaded: made now, the walk below it would meet the stand-in that queued the change and
+		// make it on that, which neither lands on the node nor reports a refusal. It stays queued, no longer waiting for the call, and
+		// the load makes it (see replayStandInChanges), where a closing of structure is refused and reported.
+		if (!holder.____slothletInternal.state.materialized) {
+			change.after = null;
+			continue;
+		}
 		listSplice(pending, index, 1);
 		if (pending.length === 0) {
 			holder.____slothletInternal.pendingChanges = null;
