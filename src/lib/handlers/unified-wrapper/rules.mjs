@@ -35,6 +35,7 @@ import { internals as brandRecordInternals } from "#handlers/unified-wrapper/bra
 import { isNode, util, EventEmitter } from "#helpers/platform";
 import { isCompositionLayer, layerForwards, layerHeldKeys, layerUnderlying } from "#helpers/composition";
 import { SlothletError } from "#errors";
+import { refuseNamespaceClose } from "#helpers/structure-close";
 import { isFrameworkReservedKey } from "#helpers/reserved-keys";
 import { combineCeilings, identityCeilings } from "#handlers/trusted-root";
 import { absorbsFrameworkName, isFrameworkInternal, isFrameworkMarkerKey } from "#handlers/framework-internals";
@@ -535,6 +536,8 @@ function frameworkViewOf(member, slothlet, reader, path) {
 		},
 		preventExtensions(target) {
 			refuseEnded();
+			// Closing the namespace, or anything below it, is refused whatever the instance's options say.
+			if (path === "slothlet" || StringMethods.startsWith(path, "slothlet.")) refuseNamespaceClose("Closing the framework namespace", path);
 			refuseChange(null);
 			return asReader(() => Reflect.preventExtensions(target));
 		},
