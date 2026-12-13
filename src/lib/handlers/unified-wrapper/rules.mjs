@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T08:57:40-08:00 (1797094660)
+ *	@Last modified time: 2026-12-13T14:04:51-08:00 (1797199491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2186,6 +2186,8 @@ function hostChangeNode(wrapper) {
 	const apiPath = internal.apiPath;
 	if (typeof apiPath !== "string" || apiPath === "" || apiPath === "slothlet" || StringMethods.startsWith(apiPath, "slothlet.")) return 0;
 	const epoch = internal.epoch;
+	// A node a reload re-pointed holds no change of the instance's tree: its writes land on the successor (#1302).
+	if (internal.repointed === true) return 0;
 	const instanceEpoch = slothlet[INSTANCE_FIELD]("_treeEpoch");
 	if (epoch !== instanceEpoch && epoch !== slothlet._treeEpoch) return 0;
 	if (!hostOnInstance(slothlet, wrapper)) return 0;
@@ -2207,6 +2209,8 @@ function hostChangeNode(wrapper) {
 function noteNodeChange(wrapper, trap, propChain, b, c) {
 	const internal = wrapper.____slothletInternal;
 	if (internal.invalid === true || internal.removed === true) return;
+	// A node a reload re-pointed carries no change into the instance's tree (#1302).
+	if (internal.repointed === true) return;
 	const apiPath = internal.apiPath;
 	if (typeof apiPath !== "string" || apiPath === "" || apiPath === "slothlet" || StringMethods.startsWith(apiPath, "slothlet.")) return;
 	const slothlet = wrapper.____slothlet;

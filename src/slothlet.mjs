@@ -2336,8 +2336,11 @@ class Slothlet {
 	 */
 	loadAsCaller(load, wrapper) {
 		// A node of a tree a copy owns loads into that tree's set: its new nodes, ownership and metadata are the copy's.
+		// A node a reload re-pointed loads into no copy's set, however its epoch reads (#1302): it never loads again.
 		const entry =
-			wrapper !== undefined && this._treeCopies !== 0 ? MapMethods.get(this.#treeSets, wrapper.____slothletInternal?.epoch) : undefined;
+			wrapper !== undefined && this._treeCopies !== 0 && wrapper.____slothletInternal?.repointed !== true
+				? MapMethods.get(this.#treeSets, wrapper.____slothletInternal?.epoch)
+				: undefined;
 		if (entry !== undefined) {
 			const mark = { copyOf: this, next: entry.values, kind: "materialize", bust: entry.bust, silent: this[SILENT_BUILD]() };
 			const owner = WeakMapMethods.get(this.#treeOwners, entry.values.api);
