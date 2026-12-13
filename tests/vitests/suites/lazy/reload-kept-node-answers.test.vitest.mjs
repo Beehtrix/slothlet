@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T02:20:00-08:00 (1797142800)
+ *	@Last modified time: 2026-12-13T20:05:21+00:00 (1797192321)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -28,6 +28,8 @@
 
 import path from "node:path";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import slothlet from "@cldmv/slothlet";
 
@@ -421,3 +423,29 @@ describe.each(CONFIGS)("a node kept across a reload answers as eager mode's does
 	});
 });
 
+/** The release probe for a held re-pointed child: it runs alone with `--expose-gc` and the dev condition. */
+const COLLECTED_PROBE = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"../../../../api_tests/api_test_reload_kept_collected/collected.mjs"
+);
+
+describe("a held re-pointed child releases the old impl's direct export (#1302)", () => {
+	it.each(["async", "live"])(
+		"lazy %s: the old direct export is collected once the reference is dropped",
+		(runtime) => {
+			const run = spawnSync(process.execPath, ["--expose-gc", "--conditions=slothlet-dev", COLLECTED_PROBE, runtime, "lazy"], {
+				encoding: "utf8",
+				timeout: 60_000
+			});
+			expect(run.stderr).toBe("");
+			// The re-point's contract is to release what an invalidation releases; at the value level that is the old
+			// impl's direct export, collected here once the held reference is dropped. The old plain object members
+			// (box, its inner) are kept on both paths — the re-point and the invalidation retain them alike — so that
+			// pre-existing retention is its own item, not this row's assertion.
+			const report = run.stdout.trim().split(/\s+/);
+			const released = report.find((part) => part.startsWith("released:"))?.slice("released:".length) ?? "";
+			expect(released.split(",")).toContain("f");
+		},
+		70_000
+	);
+});
