@@ -3369,6 +3369,29 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 	// `util.inspect` describes a proxy by its target, without its traps: the shadow describes what the reader can
 	// read of the child instead, member by member through the view, leaving out what it may not read.
 	const shown = () => {
+		// One member of the members object, read through the view: an accessor is shown as one, read through the
+		// view only when inspect is asked to read getters; a hidden member stays hidden, shown only when inspect is
+		// asked for those; a member the reader may not read is left out.
+		const shownMember = (target, key) => {
+			try {
+				let descriptor = Reflect.getOwnPropertyDescriptor(view, key);
+				if (!descriptor) {
+					// A member the view reads but does not describe (a lazy node's prototype accessors keep to the impl,
+					// which the view does not mirror as descriptors) is shown as the read hands it, under the same gate.
+					const read = view[key];
+					if (read === undefined) return;
+					Reflect.defineProperty(target, key, { __proto__: null, value: read, writable: true, enumerable: true, configurable: true });
+					return;
+				}
+				const member =
+					"value" in descriptor
+						? { __proto__: null, value: view[key], writable: true }
+						: { get: descriptor.get && (() => view[key]), set: descriptor.set && ((next) => (view[key] = next)) };
+				Reflect.defineProperty(target, key, { __proto__: null, ...member, enumerable: descriptor.enumerable, configurable: true });
+			} catch (error) {
+				if (error?.code !== "PERMISSION_DENIED") throw error;
+			}
+		};
 		// A function is shown by the name the module gave it, not the name of the api path it sits at.
 		const impl = inner.____slothletInternal.impl;
 		// An instance of a class keeps its class's prototype, so it shows as one; any other object shows as plain.
@@ -3403,20 +3426,38 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 			if (typeof key === "symbol" && (key === util.inspect.custom || !inner.___hasOwnSymbolMember(key))) continue;
 			if (typeof child === "function" && SetMethods.has(FUNCTION_OWN_KEYS, key)) continue;
 			if (key === util.inspect.custom || (Arrays.isArray(child) && key === "length")) continue;
-			try {
-				const descriptor = Reflect.getOwnPropertyDescriptor(view, key);
-				if (!descriptor) continue;
-				// An accessor is shown as one, read through the view only when inspect is asked to read getters; a hidden
-				// member stays hidden, shown only when inspect is asked for those.
-				const member =
-					"value" in descriptor
-						? { __proto__: null, value: view[key], writable: true }
-						: { get: descriptor.get && (() => view[key]), set: descriptor.set && ((next) => (view[key] = next)) };
-				Reflect.defineProperty(out, key, { __proto__: null, ...member, enumerable: descriptor.enumerable, configurable: true });
-			} catch (error) {
-				if (error?.code !== "PERMISSION_DENIED") throw error;
+			shownMember(out, key);
+		}
+		// A built-in keeps its state in prototype accessors (`URL`'s `href`, `origin`, …), which plain JS prints —
+		// the members the reader may read are the prototype's own enumerable ones beside the value's own (#1401).
+		// A class's methods are not enumerable, so a plain class still shows only what it holds of its own.
+		// The prototype the members walk reads is the value's, not the handed child's: a lazy node's view hands a
+		// shell the wrapper owns (a null-prototype object with nothing of its own), whose prototype says nothing
+		// about the value — the impl's prototype is where a built-in's accessors live (#1401).
+		const childProto = proto;
+		if (childProto !== null && childProto !== Objects.prototype) {
+			for (let k = 0, protoKeys = Reflect.ownKeys(childProto); k < protoKeys.length; k++) {
+				const key = protoKeys[k];
+				if (typeof key === "symbol" || !Objects.getOwnPropertyDescriptor(childProto, key)?.enumerable) continue;
+				if (hasOwn(out, key)) continue;
+				shownMember(out, key);
 			}
 		}
+		// The members object takes the value's prototype, so it shows as the class it is — and with the prototype
+		// comes the value's own inspect hook, which Node would run on the members object (#1400): its receiver is
+		// not the value, so a hook reading private state throws (#1401), and a caller denied the member would be
+		// shown its text. The members object answers the hook with itself instead: what the reader's rules let it
+		// read, member by member, as the object shows its own. The hook is the reader's ask of the members object,
+		// not the value's member, so it is not listed and the value's hook stays out of what a read hands over.
+		Reflect.defineProperty(out, util.inspect.custom, {
+			__proto__: null,
+			value: function () {
+				return this;
+			},
+			writable: true,
+			enumerable: false,
+			configurable: true
+		});
 		return out;
 	};
 	Reflect.defineProperty(shadow, util.inspect.custom, {
