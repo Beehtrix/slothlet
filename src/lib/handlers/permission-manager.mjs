@@ -2929,18 +2929,18 @@ export class PermissionManager extends ComponentBase {
 	 */
 	checkCall(callerPath, targetPath, args = [], runtimeContext = null) {
 		if (typeof callerPath !== "string" || callerPath.length === 0) {
-			throw new this.SlothletError("INVALID_ARGUMENT", {
-				argument: "callerPath",
-				expected: "a non-empty string",
-				received: typeof callerPath
-			});
+			throw new this.SlothletError(
+				"INVALID_ARGUMENT",
+				{ argument: "callerPath", expected: "a non-empty string", received: typeof callerPath },
+				{ hint: "HINT_INVALID_ARGUMENT_PATH" }
+			);
 		}
 		if (typeof targetPath !== "string" || targetPath.length === 0) {
-			throw new this.SlothletError("INVALID_ARGUMENT", {
-				argument: "targetPath",
-				expected: "a non-empty string",
-				received: typeof targetPath
-			});
+			throw new this.SlothletError(
+				"INVALID_ARGUMENT",
+				{ argument: "targetPath", expected: "a non-empty string", received: typeof targetPath },
+				{ hint: "HINT_INVALID_ARGUMENT_PATH" }
+			);
 		}
 		// `null`/`undefined` both mean "no arguments", as on every other optional bag in the api.
 		const callArgs = args == null ? [] : args;
