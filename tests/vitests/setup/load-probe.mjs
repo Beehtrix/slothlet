@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T02:43:33-08:00 (1797072213)
+ *	@Last modified time: 2026-12-12T18:10:10-08:00 (1797127810)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -31,15 +31,41 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 if (process.argv[2] === "--child") {
-	/** @param {{ base?: string, mode: string, runtime?: string, permissions?: object, adds?: Array<{name: string, path: string}>, member?: string, chain?: Array<string>, target?: Array<string>, leaf?: string, leafValue?: string, writeKey?: string, writeValue?: number, invoke?: {member: string, method: string, withMember: string}, run?: {member: Array<string>, chain: Array<string>, target?: Array<string>, leaf: string, leafValue: string, writeKey: string, writeValue: number} }} spec What to load and ask. */
+	/** @param {{ base?: string, mode: string, runtime?: string, permissions?: object, adds?: Array<{name: string, path: string}>, reloads?: {path: string, rounds: number}, release?: {file: string, rounds: number, member?: string}, member?: string, chain?: Array<string>, target?: Array<string>, leaf?: string, leafValue?: string, writeKey?: string, writeValue?: number, invoke?: {member: string, method: string, withMember: string}, run?: {member: Array<string>, chain: Array<string>, target?: Array<string>, leaf: string, leafValue: string, writeKey: string, writeValue: number} }} spec What to load and ask. */
 	const spec = JSON.parse(process.argv[3]);
 	const { default: slothlet } = await import("@cldmv/slothlet");
+	// A release ask runs where the collection can be forced: the child is started with `--expose-gc` (the parent
+	// asks for it), so `globalThis.gc` is here and the answer is the count of nodes nothing let go of.
+	if (spec.release) {
+		const { resolveWrapper } = await import("#handlers/unified-wrapper");
+		const api = await slothlet({ mode: "eager", runtime: "live", silent: true });
+		const references = [];
+		for (let round = 0; round < spec.release.rounds; round++) {
+			await api.slothlet.api.add(spec.release.member ?? "made", spec.release.file);
+			references.push(new WeakRef(resolveWrapper(api[spec.release.member ?? "made"])));
+			await api.slothlet.api.remove(spec.release.member ?? "made");
+		}
+		await api.shutdown();
+		// The finalizer and weak-cell jobs the removals and the shutdown scheduled get a macrotask, then the
+		// collection is forced twice: nothing of the removed mounts may be left (#1375).
+		await new Promise((resolve) => setImmediate(resolve));
+		globalThis.gc();
+		globalThis.gc();
+		let kept = 0;
+		for (const reference of references) if (reference.deref() !== undefined) kept++;
+		console.log(`PROBE_RESULT ${JSON.stringify({ kept, rounds: references.length })}`);
+		// The answer is on a pipe: a macrotask lets it flush before the child ends.
+		await new Promise((resolve) => setImmediate(resolve));
+		process.exit(0);
+	}
 	const config = { mode: spec.mode, silent: true };
 	if (spec.base) config.base = spec.base;
 	if (spec.runtime) config.runtime = spec.runtime;
 	if (spec.permissions) config.permissions = spec.permissions;
 	const api = await slothlet(config);
 	for (const { name, path } of spec.adds ?? []) await api.slothlet.api.add(name, path);
+	// A reload ask runs its rounds before anything is answered, so the row asks through the reloaded tree.
+	if (spec.reloads) for (let round = 0; round < spec.reloads.rounds; round++) await api.slothlet.api.reload(spec.reloads.path);
 	const followFrom = (start, chain) => {
 		let value = start;
 		for (const key of chain) value = value[key];
@@ -81,14 +107,15 @@ if (process.argv[2] === "--child") {
 
 /**
  * Run the load probe for one spec, in a child process that cannot outlive `timeoutMs`.
- * @param {{ base?: string, mode: string, runtime?: string, permissions?: object, adds?: Array<{name: string, path: string}>, member?: string, chain?: Array<string>, target?: Array<string>, leaf?: string, leafValue?: string, writeKey?: string, writeValue?: number, invoke?: {member: string, method: string, withMember: string}, run?: {member: Array<string>, chain: Array<string>, target?: Array<string>, leaf: string, leafValue: string, writeKey: string, writeValue: number} }} spec What to load and ask.
+ * @param {{ base?: string, mode: string, runtime?: string, permissions?: object, adds?: Array<{name: string, path: string}>, reloads?: {path: string, rounds: number}, release?: {file: string, rounds: number, member?: string}, member?: string, chain?: Array<string>, target?: Array<string>, leaf?: string, leafValue?: string, writeKey?: string, writeValue?: number, invoke?: {member: string, method: string, withMember: string}, run?: {member: Array<string>, chain: Array<string>, target?: Array<string>, leaf: string, leafValue: string, writeKey: string, writeValue: number} }} spec What to load and ask.
  * @param {number} [timeoutMs] The kill deadline, default 5s.
  * @returns {Promise<{timedOut: boolean, code: number|null, answer: object|null, stderr: string}>} What the child answered.
  */
 export function runLoadProbe(spec, timeoutMs = 5000) {
 	const script = fileURLToPath(import.meta.url);
 	return new Promise((resolvePromise) => {
-		const child = spawn(process.execPath, ["--conditions", "slothlet-dev", script, "--child", JSON.stringify(spec)], {
+		// `--expose-gc` so a release ask can force the collection it counts; every other ask ignores it.
+		const child = spawn(process.execPath, ["--expose-gc", "--conditions", "slothlet-dev", script, "--child", JSON.stringify(spec)], {
 			timeout: timeoutMs,
 			killSignal: "SIGKILL",
 			stdio: ["ignore", "pipe", "pipe"]

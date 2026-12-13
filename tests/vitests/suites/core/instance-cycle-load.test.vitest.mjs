@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T03:49:08-08:00 (1797076148)
+ *	@Last modified time: 2026-12-12T18:11:04-08:00 (1797127864)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -34,8 +34,6 @@ process.env.SLOTHLET_INTERNAL_TEST_MODE = "true";
 
 import { describe, it, expect } from "vitest";
 import { resolve } from "node:path";
-import slothlet from "@cldmv/slothlet";
-import { resolveWrapper } from "#handlers/unified-wrapper";
 import { runLoadProbe } from "../../setup/load-probe.mjs";
 
 const SELF_CYCLE = resolve("api_tests/api_test_instance_self_cycle");
@@ -54,12 +52,15 @@ const PLAIN_DEFAULT = resolve("api_tests/api_test_plain_default_cycle");
 const PLAIN_NS = resolve("api_tests/api_test_plain_ns_cycle");
 const PLAIN_ARRAY = resolve("api_tests/api_test_plain_array_cycle");
 const PLAIN_PROTO = resolve("api_tests/api_test_plain_proto_cycle");
+const PLAIN_PROTO_FILE = resolve("api_tests/api_test_plain_proto_cycle/made.mjs");
 const PLAIN_GETTER = resolve("api_tests/api_test_plain_getter_cycle");
 const PLAIN_MAP = resolve("api_tests/api_test_plain_map_cycle");
 const SELF_CYCLE_FILE = resolve("api_tests/api_test_instance_self_cycle/box.mjs");
 const PLAIN_CYCLE_FILE = resolve("api_tests/api_test_plain_self_cycle/plain.mjs");
 const SHARED_TWO_FILES = resolve("api_tests/api_test_instance_shared_two_files");
 const PLAIN_SHARED_TWO_FILES = resolve("api_tests/api_test_plain_shared_two_files");
+const SHARED_BACK = resolve("api_tests/api_test_instance_shared_back");
+const PLAIN_SHARED_BACK = resolve("api_tests/api_test_plain_shared_back");
 
 /** The questions asked through the plain object's cycle and through the instance's. */
 const QUESTIONS = { leaf: "s", leafValue: "S", writeKey: "extra", writeValue: 1 };
@@ -316,44 +317,53 @@ describe.each(matrix)("an instance cycle loads as a plain object's cycle does �
 
 describe("the cycle's node is held by nothing once the object lets it go (#1375)", () => {
 	it("a reload keeps the cycle answering on the reloaded tree", async () => {
-		const api = await slothlet({ base: SELF_CYCLE, mode: "eager", runtime: "live", silent: true });
-		// 20 rounds, as a snapshot-reading consumer reloads; each builds the module's new instance.
-		for (let round = 0; round < 20; round++) await api.slothlet.api.reload("box");
+		// The reloads are asked in a child process under a hard timeout: when the record is missing the reload
+		// never finishes, and the row must fail, not hang the run (#1375). 20 rounds, as a snapshot-reading
+		// consumer reloads; each builds the module's new instance.
+		const probe = await runLoadProbe({
+			base: SELF_CYCLE,
+			mode: "eager",
+			runtime: "live",
+			reloads: { path: "box", rounds: 20 },
+			member: "box",
+			chain: ["parent"],
+			...QUESTIONS
+		});
 		// The reloaded tree answers through the cycle as the first build did.
-		expect(api.box.parent).toBe(api.box);
-		expect(api.box.s).toBe("S");
-		await api.shutdown();
+		expect(probe.timedOut).toBe(false);
+		expect(probe.answer).toEqual({ identity: true, read: true, write: true });
 	});
 
-	it("the record is no retainer once the api lets the node go: a removed node and a shut-down one are collected", async ({ skip }) => {
-		if (typeof globalThis.gc !== "function") {
-			skip(true, "needs --expose-gc (NODE_OPTIONS=--expose-gc) to force the collection");
-			return;
-		}
-		// The fixture is the object with a prototype of its own: it is no module's object (#746), so its node is held
-		// by the cycle record and the api tree, and by nothing else — a reload reuses the node (measured: the wrapper
-		// and its impl both stay), so the record's release shows where it matters, at the ends of the node's life.
-		// The weak references are taken in a scope that also holds the apis and returns only them, so no frame of
-		// this test holds a node past the return.
-		const references = await (async () => {
-			const api = await slothlet({ base: PLAIN_PROTO, mode: "eager", runtime: "live", silent: true });
-			const removed = new WeakRef(resolveWrapper(api.made));
-			await api.slothlet.api.remove("made");
-			// A second api, shut down: its node's record goes where the shutdown gives the module-object records up
-			// (see releaseModuleObjectNodes), so the tree the shutdown let go of is collectible.
-			const closing = await slothlet({ base: PLAIN_PROTO, mode: "eager", runtime: "live", silent: true });
-			const current = new WeakRef(resolveWrapper(closing.made));
-			expect(current.deref()).toBeTruthy();
-			await api.shutdown();
-			await closing.shutdown();
-			return { removed, current };
-		})();
-		// The finalizer and weak-cell jobs the shutdowns scheduled get a macrotask to run in, then the collection
-		// is forced: nothing of either api — node or cycle record — may be left.
-		await new Promise((resolve) => setImmediate(resolve));
-		globalThis.gc();
-		globalThis.gc();
-		expect(references.removed.deref()).toBeUndefined();
-		expect(references.current.deref()).toBeUndefined();
+	it("the record is no retainer once the api lets the node go: every mount added and removed is collected", async () => {
+		// The child is started with --expose-gc (see runLoadProbe): the collection is forced there, where no frame
+		// of this run holds a node. The fixture is the object with a prototype of its own: it is no module's object
+		// (#746), so its node is held by the cycle record and the api tree, and by nothing else — the record's
+		// release on remove is what lets each removed mount's node go.
+		const probe = await runLoadProbe({ release: { file: PLAIN_PROTO_FILE, rounds: 20 } });
+		expect(probe.timedOut).toBe(false);
+		expect(probe.answer).toEqual({ kept: 0, rounds: 20 });
+	});
+});
+
+describe.each(matrix)("a member that refers back to the box answers the box at the path read — $mode, $runtime", ({ mode, runtime }) => {
+	/** @type {{ mode: string, runtime: string, leaf: string, leafValue: string, writeKey: string, writeValue: number }} */
+	const spec = { mode, runtime, ...QUESTIONS };
+
+	it("the shared instance's child.back is the box at the path read, as the plain object's is", async () => {
+		const plain = await runLoadProbe({
+			...spec,
+			base: PLAIN_SHARED_BACK,
+			member: "one",
+			chain: ["box", "child", "back"],
+			target: ["one", "box"]
+		});
+		const one = await runLoadProbe({ ...spec, base: SHARED_BACK, member: "one", chain: ["box", "child", "back"], target: ["one", "box"] });
+		const two = await runLoadProbe({ ...spec, base: SHARED_BACK, member: "two", chain: ["box", "child", "back"], target: ["two", "box"] });
+		expect(plain.timedOut).toBe(false);
+		expect(one.timedOut).toBe(false);
+		expect(two.timedOut).toBe(false);
+		expect(plain.answer).not.toBeNull();
+		expect(one.answer).toEqual(plain.answer);
+		expect(two.answer).toEqual(plain.answer);
 	});
 });
