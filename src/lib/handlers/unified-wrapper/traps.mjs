@@ -2242,13 +2242,15 @@ export function TrapsLayer(Base) {
 					// symbol is not one, and the wrapper has no answer of its own for it.
 					// One the node inherits from a prototype set on it, or one the value holds or inherits — a class
 					// instance's getter on its class's prototype, whose node does not own its prototype (#1377) — is read
-					// below, as a member by any other key is. The check is the `in` answer's own (see the has trap), read
-					// from descriptors, so nothing of the value runs.
+					// below, as a member by any other key is. The check decides from descriptors, so nothing of the value
+					// runs: a plain read runs no `has` trap (#1377 review). A module's own Proxy is not asked here at all —
+					// a plain read of it runs only its get trap, and the read below takes that path.
 					if (
 						typeof prop === "symbol" &&
+						!isModuleProxy(wrapperInternal.impl) &&
 						!wrapper.___hasOwnSymbolMember(prop) &&
 						!inheritsSymbol(wrapper, prop) &&
-						!onImpl(wrapper, (impl) => wrapper.___implHas(impl, prop))
+						!wrapper.___symbolOnImpl(prop)
 					)
 						return undefined;
 					if (prop === "length" && !memberShadowsWrapperProp) {
