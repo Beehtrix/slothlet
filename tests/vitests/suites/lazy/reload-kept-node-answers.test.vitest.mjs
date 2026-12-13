@@ -20,8 +20,9 @@
  * @description
  * Fixture (written at run time): `ns/a.mjs` (a file with named exports), `deep/inner/a.mjs` (a file in a folder in a
  * folder), `callf/index.mjs` (a callable folder), `def.mjs` (a default object), `arr.mjs` (a default array),
- * `inst.mjs` (a default class instance), `change/later.mjs` and `members/moving.mjs` (rewritten between the load and
- * the reload). Eager mode is the reference: whatever it answers after the same reload, lazy mode answers too.
+ * `inst.mjs` (a default class instance), `flat/x.mjs` (a flattened function leaf), `change/later.mjs` and
+ * `members/moving.mjs` (rewritten between the load and the reload). Eager mode is the reference: whatever it answers
+ * after the same reload, lazy mode answers too.
  * @module tests/vitests/suites/lazy/reload-kept-node-answers
  */
 
@@ -36,6 +37,7 @@ const BASE = path.join(ROOT, "api");
 /** The files, as `<path>: <content>`. */
 const FILES = {
 	"ns/a.mjs": 'export function f() {\n\treturn "ns-f";\n}\nexport const v = "ns-v";\n',
+	"flat/x.mjs": 'export function x() {\n\treturn "flat-x";\n}\n',
 	"deep/inner/a.mjs": 'export function f() {\n\treturn "deep-f";\n}\nexport const v = "deep-v";\n',
 	"callf/index.mjs": 'export default () => "callf-call";\n',
 	"def.mjs": 'export default {\n\tf() {\n\t\treturn "def-f";\n\t},\n\tv: "def-v"\n};\n',
@@ -248,6 +250,18 @@ const SHAPES = [
 				keys: attempt(() => JSON.stringify(Object.keys(node)))
 			};
 		}
+	},
+	{
+		name: "a flattened function leaf",
+		path: "flat.x",
+		parent: "flat",
+		walk: async (api) => api.flat.x,
+		steps: async (node) => {
+			await node;
+			return {
+				call: attempt(() => classify(node()))
+			};
+		}
 	}
 ];
 
@@ -406,3 +420,4 @@ describe.each(CONFIGS)("a node kept across a reload answers as eager mode's does
 		await reloadAndCompare(MEMBERS_SHAPE, kept, "members.moving");
 	});
 });
+
