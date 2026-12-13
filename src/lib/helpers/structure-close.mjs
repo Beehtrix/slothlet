@@ -96,13 +96,17 @@ export function isFixedDefinition(holder, prop, descriptor) {
 
 /**
  * Whether a function node holds a member that is not one of the function's own: a node composed from another file or
- * folder. A member of the function's own value (a static member) has an export path under `default`.
+ * folder. A member of the function's own value — a static member, or a member of one — comes from the function's own
+ * file and extends the function's own export path: a default export's members sit under `default`, a named export's
+ * under its own name. A node from another file is composed, whatever its path names.
  * @param {object} wrapper - The node's wrapper.
  * @param {Function} [resolveWrapper] - Turns a node into its wrapper.
  * @returns {boolean}
  */
 function holdsOtherValues(wrapper, resolveWrapper) {
 	if (typeof resolveWrapper !== "function") return false;
+	const own = wrapper.____slothletInternal?.exportPath;
+	const ownFile = wrapper.____slothletInternal?.filePath;
 	let keys;
 	try {
 		keys = Reflect.ownKeys(wrapper);
@@ -120,8 +124,17 @@ function holdsOtherValues(wrapper, resolveWrapper) {
 		if (descriptor === undefined || !("value" in descriptor)) continue;
 		const child = resolveWrapper(descriptor.value);
 		if (child === null || child === undefined) continue;
-		const path = child.____slothletInternal?.exportPath;
-		if (!(Arrays.isArray(path) && path[0] === "default" && path.length > 1)) return true;
+		const internal = child.____slothletInternal;
+		const path = internal?.exportPath;
+		// A member of the function's own value comes from the function's own file: its export path extends the
+		// function's own, and its file is the function's. A node from another file is composed, whatever its path.
+		const isOwn =
+			Arrays.isArray(path) &&
+			internal?.filePath === ownFile &&
+			(Arrays.isArray(own)
+				? path.length > own.length && ArrayMethods.every(own, (segment, position) => path[position] === segment)
+				: path[0] === "default" && path.length > 1);
+		if (!isOwn) return true;
 	}
 	return false;
 }
