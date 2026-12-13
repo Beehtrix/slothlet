@@ -214,9 +214,11 @@ describe.each(matrix)("a loaded function node's deleted own keys beside a plain 
 
 	// #1427 is an eager-mode bug: a lazy reload answers the reloaded file's keys, so the row only fails eager.
 	(mode === "eager" ? it.fails : it)("after a reload both keys are back, as a fresh plain function's are (#1427)", async () => {
-		// Fails for its own reason, not this fix's (#1427): an eager reload re-evaluates the module and fronts a
-		// fresh function that holds both keys, but the delete's queued unlist survives the reload and still
-		// withholds them from the listing.
+		// Fails for its own reason, not this fix's (#1427): a plain function's name and length are configurable
+		// and deletable, and an eager reload re-evaluates the module and fronts a fresh function holding both
+		// keys (the no-delete control lists them). What persists across the reload is the delete's queued unlist
+		// on the wrapper — it survives the reload and still withholds the keys the fresh value holds, so the
+		// listing contradicts the value it fronts.
 		const node = await prepare("fn");
 		await api.slothlet.api.reload("ns.fn");
 		const fresh = await plainOf("fn");
