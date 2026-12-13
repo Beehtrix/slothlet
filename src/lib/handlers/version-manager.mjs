@@ -31,6 +31,7 @@ import { internals as brandRecordInternals } from "#handlers/unified-wrapper/bra
 import { ComponentBase } from "#factories/component-base";
 import { internals as frameworkInternalsInternals } from "#handlers/framework-internals";
 import { identityCeilings } from "#handlers/trusted-root";
+import { refuseStructureClose } from "#helpers/structure-close";
 import { MODULE_ID_SEPARATOR } from "#handlers/metadata";
 import { FORK, writeTarget } from "#helpers/flow-stores";
 import {
@@ -1233,6 +1234,12 @@ export class VersionManager extends ComponentBase {
 			 * @returns {boolean} `false`: the node stays open.
 			 */
 			preventExtensions() {
+				// A version dispatcher is closed like any api node's structure is: refused, unless the instance was created
+				// with the freeze option on. It stays refused either way (#1071) — the dispatcher answers for every version
+				// at its path and cannot hold a closed object's invariants — but with the option on the refusal is the
+				// engine's own TypeError for `Object.preventExtensions` (the trap answers false, as on next), and with it
+				// off the structure's own refusal answers, as closing any node's structure does.
+				refuseStructureClose(manager.slothlet, "Closing a version dispatcher", logicalPath);
 				return false;
 			},
 
