@@ -3446,18 +3446,46 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 		// The members object takes the value's prototype, so it shows as the class it is — and with the prototype
 		// comes the value's own inspect hook, which Node would run on the members object (#1400): its receiver is
 		// not the value, so a hook reading private state throws (#1401), and a caller denied the member would be
-		// shown its text. The members object answers the hook with itself instead: what the reader's rules let it
-		// read, member by member, as the object shows its own. The hook is the reader's ask of the members object,
-		// not the value's member, so it is not listed and the value's hook stays out of what a read hands over.
-		Reflect.defineProperty(out, util.inspect.custom, {
+		// shown its text. The members object answers the hook itself: to a reader that may not read or call the
+		// node, the members its rules let it read; to one that may, the value's own answer — the hook run on the
+		// value, as the host's ask of it runs it (#1425), or, for a built-in with none, Node's own formatting of
+		// the value, as plain JS prints it (#1401 review). The hook stands on a prototype of the members object's
+		// own, which the walk does not show, so it is no member of it and stays out of a showHidden listing.
+		const hookProto = Objects.create(Reflect.getPrototypeOf(out));
+		Reflect.defineProperty(hookProto, util.inspect.custom, {
 			__proto__: null,
-			value: function () {
-				return this;
+			value: function (depth, options, inspect = util.inspect) {
+				try {
+					return asKept(() => {
+						const hook = inner.___valueInspectHook();
+						if (hook !== null) {
+							// The value's own hook runs on the value, as the host's ask of it does (#1425): what it
+							// answers is the plain JS print. A reader that may not call the node is refused first.
+							enforceCodeMember(inner, hook, null);
+							return inner.___runAccessor(() => Reflect.apply(hook, impl, arguments), undefined, [], true);
+						}
+						// A built-in with no hook prints as Node formats the value (#1401 review), as plain JS prints
+						// it; any other value is shown member by member, as the reader's rules let it read.
+						if (
+							impl !== null &&
+							typeof impl === "object" &&
+							!util.types.isProxy(impl) &&
+							(dataKind(impl) !== null || impl[Symbol.toStringTag] !== undefined)
+						) {
+							return inspect(impl, options);
+						}
+						return out;
+					});
+				} catch (error) {
+					if (error?.code !== "PERMISSION_DENIED") throw error;
+					return out;
+				}
 			},
 			writable: true,
 			enumerable: false,
 			configurable: true
 		});
+		Reflect.setPrototypeOf(out, hookProto);
 		return out;
 	};
 	Reflect.defineProperty(shadow, util.inspect.custom, {
