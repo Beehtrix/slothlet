@@ -214,30 +214,26 @@ describe.each(combos)(
 		// With no context at all a change made by module code the host runs keeps being refused as `CONTEXT_NOT_ACTIVE_SELF`
 		// (the code is documented): only the reads, `has` and a module's change to its own member are compared there.
 		const outside = where === "outside both";
-		// A change made below another module's member, in a run or a scope, is refused either way; only the code of the refusal
-		// differs from an ordinary call (`CONTEXT_NOT_ACTIVE_SELF` where the call gets `LOOSE_SET_NOT_OWNED`), and it is checked
-		// for the refusal (see below). The root module owns the whole tree and is compared in full.
+		// A change made below another module's member is refused as an ordinary call of the module is (`LOOSE_SET_NOT_OWNED`), in a
+		// run or a scope too, so every route is compared in full there. The root module owns the whole tree.
 		const deep = ["in run()", "in a partial scope()", "in a full scope()", "in a nested run()"].includes(where);
 		const BELOW = ["setNested", "defineNested", "deleteNested", "memberByDescription"];
-		const compared = (who) =>
-			(outside ? [...READS, "has", "own"] : [...READS, ...CHANGES, ...OTHERS]).filter(
-				(route) => !(deep && who !== "r" && BELOW.includes(route))
-			);
+		const compared = () => (outside ? [...READS, "has", "own"] : [...READS, ...CHANGES, ...OTHERS]);
 
 		it.each(WHOS)("%s: an ordinary call gives what is written out", (who) => {
-			expect(answers(direct, who, "direct", compared(who))).toEqual(
-				Object.fromEntries(compared(who).map((route) => [route, EXPECTED[who][route]]))
+			expect(answers(direct, who, "direct", compared())).toEqual(
+				Object.fromEntries(compared().map((route) => [route, EXPECTED[who][route]]))
 			);
 		});
 
 		it.each(WHOS)("%s: the host's use of its object gives the module what an ordinary call of it gives", (who) => {
-			expect(answers(hits, who, "flow", compared(who))).toEqual(answers(direct, who, "direct", compared(who)));
+			expect(answers(hits, who, "flow", compared())).toEqual(answers(direct, who, "direct", compared()));
 		});
 
 		it.each(WHOS.flatMap((who) => KINDS.map((kind) => [who, kind])).filter(([who]) => who !== "ei"))(
 			"%s: the %s of its object gives the module what an ordinary call of it gives",
 			(who, kind) => {
-				expect(answers(hits, who, `flow-${kind}`, compared(who))).toEqual(answers(direct, who, "direct", compared(who)));
+				expect(answers(hits, who, `flow-${kind}`, compared())).toEqual(answers(direct, who, "direct", compared()));
 			}
 		);
 
