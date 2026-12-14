@@ -913,7 +913,8 @@ export class ApiManager extends ComponentBase {
 		value = unwrapSelfView(value);
 		// A node put back where it already sits (`self.w = self.w`) is the same node, as a member assigned its own value is on an
 		// object: storing it again would wrap the node in a node of its own, one level deeper for every such write.
-		if (this.#isNodeAt(value, parts)) return true;
+		const putBack = this.#putBack(value, parts, coercedPath, callerWrapper);
+		if (putBack !== null) return putBack;
 		// A member the write creates is the writing module's own once written.
 		const placed = this.writeOwnerOf(parts, callerWrapper);
 
@@ -959,23 +960,37 @@ export class ApiManager extends ComponentBase {
 	}
 
 	/**
-	 * Whether a value is the api node that sits at a path now (not a node that sat there before it was replaced).
+	 * Answer a write of the node that sits at the path written: the same node stored again is stored nothing, as it is on an
+	 * object, and answers as an assignment of a member its own value does (false for a member that cannot be written, so
+	 * the assignment throws in strict code). What sits at the path is what the writer's tree holds: the record of a
+	 * full-isolation run when the write is the run's and the run wrote there, the tree otherwise. A node that sat there
+	 * before it was replaced is a different node and is stored as it was.
 	 * @param {*} value - The value written.
 	 * @param {string[]} parts - Segments of the api path written.
-	 * @returns {boolean} True when the value is that path's own node.
+	 * @param {string} coercedPath - The api path written.
+	 * @param {object|null} callerWrapper - The writing module.
+	 * @returns {boolean|null} Whether the write was made, or null when the value is not the node at the path.
 	 * @private
 	 */
-	#isNodeAt(value, parts) {
-		if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
+	#putBack(value, parts, coercedPath, callerWrapper) {
+		if (value === null || (typeof value !== "object" && typeof value !== "function")) return null;
 		const node = resolveWrapper(value);
-		if (node === null) return false;
-		let held = this.slothlet.api;
+		if (node === null) return null;
+		const held = unifiedWrapperOwn.runHeldAt(this.slothlet.boundApi, coercedPath, parts);
+		if (held !== undefined) return !held.deleted && resolveWrapper(held.value) === node ? true : null;
+		let at = this.slothlet.api;
 		for (let index = 0; index < parts.length; index++) {
-			const member = this.#rawMember(held, parts[index]);
-			if (!member.found) return false;
-			held = member.value;
+			const member = this.#rawMember(at, parts[index]);
+			if (!member.found) return null;
+			at = member.value;
 		}
-		return resolveWrapper(held) === node;
+		if (resolveWrapper(at) !== node) return null;
+		const parent = this.ensureParentPath(this.slothlet.boundApi, parts, {
+			moduleID: callerWrapper?.____slothletInternal?.moduleID ?? null,
+			sourceFolder: callerWrapper?.____slothletInternal?.sourceFolder ?? null
+		});
+		const descriptor = Reflect.getOwnPropertyDescriptor(parent, parts[parts.length - 1]);
+		return descriptor === undefined || !("value" in descriptor) || descriptor.writable !== false;
 	}
 
 	/**
