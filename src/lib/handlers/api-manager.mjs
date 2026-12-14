@@ -7663,7 +7663,8 @@ export class ApiManager extends ComponentBase {
 					reloadGroup,
 					previousApi: previousChild,
 					ownershipBefore,
-					placement
+					placement,
+					reuse: child.____slothletInternal.mode === "lazy"
 				});
 			} finally {
 				child.____slothletInternal.state.collisionMode = originalCollisionMode;
@@ -8312,7 +8313,9 @@ export class ApiManager extends ComponentBase {
 					reloadGroup,
 					previousApi,
 					ownershipBefore,
-					placement
+					placement,
+					// A lazy mount's nodes stay the nodes through its reload, as an eager mount's do (#1446).
+					reuse: wrapper.____slothletInternal.mode === "lazy"
 				});
 
 				// Restore original collision mode
