@@ -945,6 +945,8 @@ function borrowAnswersAsItself(slothlet, wrapper, internal) {
 		pass = true;
 	}
 	if (!pass && VIEW_TRAP_DEPTH === 0 && HOST_CHANGE_DEPTH === 0 && runShared.RUN_WRITE === null) return false;
+	// A node a reload re-pointed is no run's borrowed node, however its epoch reads (#1302).
+	if (internal.repointed === true) return false;
 	const borrowed = borrowedOf(slothlet);
 	if (borrowed === null) return false;
 	const top = topKeyOfPath(internal.apiPath);
@@ -1019,6 +1021,8 @@ function keyBorrowed(slothlet, own, key) {
  */
 function borrowedByReader(wrapper) {
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is no run's borrowed node, however its epoch reads (#1302).
+	if (internal.repointed === true) return false;
 	const borrowed = borrowedOf(wrapper.____slothlet);
 	if (borrowed === null) return false;
 	const top = topKeyOfPath(internal.apiPath);
@@ -1119,6 +1123,8 @@ function mirrorHostChange(wrapper, trap, prop, given) {
 	if (trap !== "set" && trap !== "defineProperty" && trap !== "deleteProperty") return;
 	if (HOST_RUN === null) return;
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is no run's borrowed node: its writes land on the successor (#1302).
+	if (internal.repointed === true) return;
 	const apiPath = internal.apiPath;
 	const top = topKeyOfPath(apiPath);
 	if (top === null || StringMethods.includes(apiPath, "Symbol(")) return;
@@ -3409,6 +3415,8 @@ function fillPrototype(wrapper) {
  * @private
  */
 function inRunTree(wrapper) {
+	// A node a reload re-pointed is no node of a run's own tree, however its epoch reads (#1302).
+	if (wrapper.____slothletInternal.repointed === true) return false;
 	return (wrapper.____slothletInternal.epoch ?? 0) < 0;
 }
 
@@ -3797,6 +3805,8 @@ function startNodeOf(node, snap) {
 	const wrapper = nodeWrapperOf(node);
 	if (wrapper === null) return node;
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is of no tree a run started on (#1302): it answers the forwarding, not the start tree.
+	if (internal.repointed === true) return node;
 	// A node of the tree the run started on (or of any tree but a copy) answers for itself.
 	if ((internal.epoch ?? 0) >= 0 || typeof internal.apiPath !== "string" || internal.apiPath === "") return node;
 	const segments = splitText(internal.apiPath, ".");
@@ -4222,6 +4232,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		const wrapper = nodeWrapperOf(node);
 		const epoch = wrapper === null ? 0 : (wrapper.____slothletInternal.epoch ?? 0);
 		if (epoch >= 0) return undefined;
+		// A node a reload re-pointed is of no outer run's own tree, however its epoch reads (#1302).
+		if (wrapper !== null && wrapper.____slothletInternal.repointed === true) return undefined;
 		const owner = slothlet._runTreeSnapshot?.(epoch) ?? null;
 		if (owner === null) return undefined;
 		for (let at = snap; at.parent !== null; at = at.parent) {
