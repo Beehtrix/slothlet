@@ -1279,8 +1279,23 @@ export function MaterializeLayer(Base) {
 				const seen = new WeakSet();
 				// A node and what hangs below it by its own path: a value another node holds under a key is that node's.
 				const off = (raw) => {
-					// A value the runtime wrote onto a node is the runtime's, never released here.
-					if (raw === null || WeakSetMethods.has(seen, raw) || raw.____slothletInternal.userAssigned) return;
+					if (raw === null || WeakSetMethods.has(seen, raw)) return;
+					// A value the runtime wrote onto a node is the runtime's, never released here: it holds the writer's own object.
+					// A removal still takes it out of the tree, with what hangs below it by its own path, as the removal marks it (#1452).
+					if (raw.____slothletInternal.userAssigned) {
+						if (!removed) return;
+						WeakSetMethods.add(seen, raw);
+						raw.____slothletInternal.removed = true;
+						const writtenPath = raw.____slothletInternal.apiPath;
+						for (let ofKey = 0, ofKeys = Reflect.ownKeys(raw); ofKey < ofKeys.length; ofKey++) {
+							if (isFrameworkReservedKey(ofKeys[ofKey])) continue;
+							const held = Objects.getOwnPropertyDescriptor(raw, ofKeys[ofKey]);
+							if (held === undefined || !("value" in held)) continue;
+							const child = resolveWrapper(held.value);
+							if (child !== null && child.____slothletInternal.apiPath === `${writtenPath}.${String(ofKeys[ofKey])}`) off(child);
+						}
+						return;
+					}
 					WeakSetMethods.add(seen, raw);
 					const ownPath = raw.____slothletInternal.apiPath;
 					for (let ofKey = 0, ofKeys = Reflect.ownKeys(raw); ofKey < ofKeys.length; ofKey++) {
