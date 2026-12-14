@@ -3579,8 +3579,35 @@ export function ValuesLayer(Base) {
 				if (!(#brand in this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/values", import.meta.url);
 				const wrapper = this;
 				const prototype = wrapper.___nodeInherits(prop);
-				if (prototype === undefined) return prop in impl;
+				if (prototype === undefined) {
+					// An unloaded node (a lazy folder's) holds no value yet and a primitive holds no members: neither
+					// answers `in` (a primitive's read throws), so both answer no, as the has trap's guard does (#1377).
+					if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
+					return prop in impl;
+				}
 				return prototype !== null && Reflect.has(prototype, prop);
+			}
+
+			/**
+			 * Whether a symbol read on the node would be answered by the value itself, decided from descriptors along
+			 * the value's prototype chain without running any of the value's code: a plain read runs no `has` trap, so
+			 * the decision before it must not either (#1377 review). A Proxy anywhere on the chain decides nothing
+			 * here — a plain read of it takes the ordinary get path, which runs only its get trap, and the read below
+			 * takes that path.
+			 * @param {symbol} prop - The key.
+			 * @returns {boolean} Whether the read reaches the value's own answer.
+			 * @private
+			 */
+			___symbolOnImpl(prop) {
+				if (!(#brand in this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/values", import.meta.url);
+				let link = this.____slothletInternal.impl;
+				if (link === null || (typeof link !== "object" && typeof link !== "function")) return false;
+				while (link !== null) {
+					if (util.types.isProxy(link)) return true;
+					if (Objects.getOwnPropertyDescriptor(link, prop) !== undefined) return true;
+					link = Reflect.getPrototypeOf(link);
+				}
+				return false;
 			}
 
 			/**
