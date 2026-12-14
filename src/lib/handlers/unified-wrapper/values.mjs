@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T12:38:47-08:00 (1797107927)
+ *	@Last modified time: 2026-12-13T22:33:43-08:00 (1797230023)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -175,6 +175,7 @@ let trustedRootOwn,
 	liveReceiver;
 /** The proxy registry's accessors (see `Values.#proxyRegistry`), set when the class is defined. */
 let registeredWrapper, isRegisteredProxy, registerProxy;
+let isClassInstance;
 /** The registered `UnifiedWrapper`: the only class this layer's constructor builds for. @type {Function|undefined} */
 let realClass;
 
@@ -2960,22 +2961,137 @@ function ownHookShown(wrapper, hook, receiver, args) {
  * @returns {*} What is shown.
  * @private
  */
+/**
+ * The members of a node shown on a form of the value's own: an instance of a class shows as the class it is, as
+ * plain JS prints one and as the members object a view's walk builds does, so a print through the node's own
+ * showing keeps the class's name (#1400). Any other value's members show as they are.
+ * @param {object} members - The node's members, as the ask read them.
+ * @param {*} impl - The value the node fronts.
+ * @returns {object} What is shown.
+ * @private
+ */
+function membersOnInstance(members, impl) {
+	if (impl === null || typeof impl !== "object" || util.types.isProxy(impl) || !isClassInstance(impl)) return members;
+	const proto = Reflect.getPrototypeOf(impl);
+	if (proto === null || proto === Objects.prototype) return members;
+	// The prototype is carried only when nothing of its own would reach the reader through it: every member the
+	// chain holds beside the class's tag is already one of the members the walk read for this reader, so the
+	// inheritance adds the class's name and nothing more. Where the chain holds more, the members show as they
+	// are — carrying the prototype would put members under the showing that no read of the node was gated for
+	// (#632), a method of the class's among them.
+	for (let link = proto; link !== null && link !== Objects.prototype; link = Reflect.getPrototypeOf(link)) {
+		const keys = Reflect.ownKeys(link);
+		for (let ofIndex = 0; ofIndex < keys.length; ofIndex++) {
+			const key = keys[ofIndex];
+			if (key === Symbol.toStringTag) continue;
+			if (hasOwn(members, key)) continue;
+			const descriptor = Objects.getOwnPropertyDescriptor(link, key);
+			if (descriptor !== undefined && (descriptor.enumerable || typeof key === "symbol")) return members;
+		}
+	}
+	// A class whose tag is a getter never has it run for the members' label (#1400): the members show on a
+	// prototype of their own that answers the tag with none, so the class shows by its constructor's name,
+	// which reads the same, and the getter stays unrun for whoever is printed to. A tag the class holds as a
+	// value is read as it is, which runs no code of anyone's.
+	const shownProto = Objects.create(proto);
+	{
+		let link = proto;
+		while (link !== null && link !== Objects.prototype) {
+			const tag = Objects.getOwnPropertyDescriptor(link, Symbol.toStringTag);
+			if (tag !== undefined) {
+				if ("get" in tag || "set" in tag) {
+					Reflect.defineProperty(shownProto, Symbol.toStringTag, {
+						__proto__: null,
+						value: undefined,
+						writable: true,
+						enumerable: false,
+						configurable: true
+					});
+				}
+				break;
+			}
+			link = Reflect.getPrototypeOf(link);
+		}
+	}
+	const shown = Objects.create(shownProto);
+	for (let ofIndex = 0, ofList = Reflect.ownKeys(members); ofIndex < ofList.length; ofIndex++) {
+		const key = ofList[ofIndex];
+		Reflect.defineProperty(shown, key, { __proto__: null, ...Reflect.getOwnPropertyDescriptor(members, key), configurable: true });
+	}
+	return shown;
+}
+
 function inspectShown(wrapper, args, forModule = wrapper.___inspectReaderIsModule()) {
 	const internal = wrapper.____slothletInternal;
-	// A hook the node's value holds under the symbol is the value's own (#1285): the host's ask of the value
-	// runs it, as plain JS answers it — Node reads the hook off a proxy's target, so the target's display hook
-	// hands the ask to it. A module is shown the node as before: what a module is shown never runs the value's
-	// code (#632), and a reader that cannot be told counts as one.
-	if (!forModule) {
+	// A reference kept from before the node's folder loaded stands for the node at its path, which its reads
+	// answer once that node has loaded: so does its print (#1400). One still waiting shows the waiting form.
+	if (internal.mode === "lazy" && !internal.state.materialized && (internal.impl === null || internal.impl === undefined)) {
+		const at = nodeAtPath(wrapper.____slothlet, String(internal.apiPath ?? ""));
+		const atWrapper = at === null ? null : resolveWrapper(at);
+		const atInternal = atWrapper?.____slothletInternal;
+		if (
+			atWrapper !== null &&
+			atWrapper !== wrapper &&
+			atInternal !== null &&
+			atInternal !== undefined &&
+			atInternal.impl !== null &&
+			atInternal.impl !== undefined &&
+			atInternal.state?.materialized
+		) {
+			return inspectShown(atWrapper, args, forModule);
+		}
+	}
+	// A hook the node's value holds under the symbol is the value's own (#1285): the ask of the value runs it,
+	// as plain JS answers it — Node reads the hook off a proxy's target, so the target's display hook hands the
+	// ask to it. A module's ask runs it the same way the view's does (#1400): a reader that may read and call
+	// the node is shown what the value answers, the hook run once on the node, whoever the value belongs to,
+	// as plain JS runs it on the value it prints; one that may not is shown the members, the hook unrun, as
+	// before (#632), and a reader that cannot be told counts as one. The hook never runs on the value itself
+	// for a module's ask: what the module is handed is the node, and a class instance's own state is no
+	// module's to read (#1395).
+	{
 		const own = wrapper.___valueInspectHook();
-		if (own !== null) return ownHookShown(wrapper, own, inspectReceiver(wrapper), args);
+		if (own !== null) {
+			if (!forModule) return ownHookShown(wrapper, own, inspectReceiver(wrapper), args);
+			try {
+				enforceCodeMember(wrapper, own, null);
+				// A hook a realm-intrinsic prototype supplies is the engine's own (URL, Headers...): it reads the
+				// brand the value carries, which no node does, so it runs on the value, as the value's own print
+				// does (#1400). A hook of the value's own, or one a prototype of the module's own supplies, runs
+				// once on the node (#1400): what a module is handed is the node, and its members live there.
+				const impl = internal.impl;
+				const implProto = impl !== null && typeof impl === "object" ? Reflect.getPrototypeOf(impl) : null;
+				const onTheNode = !(
+					implProto !== null &&
+					implProto !== Objects.prototype &&
+					isIntrinsic(implProto) &&
+					impl[util.inspect.custom] === own
+				);
+				return ownHookShown(wrapper, own, onTheNode ? wrapper.____slothletInternal.proxy : impl, args);
+			} catch (error) {
+				if (error?.code !== "PERMISSION_DENIED") throw error;
+			}
+		}
+	}
+	// A built-in of the engine's own prints as Node formats the value (#1400): a kind the engine brands, or one whose
+	// prototype is the realm's (URL, Headers, Map...), as plain JS prints it, for a reader that may read the node. A
+	// reader refused the node is shown the members its rules let it read, as below (#1400).
+	{
+		const impl = internal.impl;
+		if (forModule && impl !== null && typeof impl === "object" && !util.types.isProxy(impl)) {
+			const proto = Reflect.getPrototypeOf(impl);
+			if (dataKind(impl) !== null || (proto !== null && proto !== Objects.prototype && isIntrinsic(proto))) {
+				if (readGateDecision(wrapper, String(internal.apiPath ?? "")).allowed)
+					return (typeof args[2] === "function" ? args[2] : util.inspect)(impl, args[1]);
+			}
+		}
 	}
 	const childKeys = filterList(Objects.keys(wrapper), (k) => !isFrameworkReservedKey(k));
 	// A class instance the node holds as it is holds every member written or defined through the node (see
 	// definesOnInstance): it is shown as the instance, below, as it was before anything was written (#971).
 	if (childKeys.length > 0 && !internal.isCallable && !definesOnInstance(wrapper)) {
 		const members = wrapper.___inspectMembers();
-		return stableShown(internal.impl ?? wrapper, members, () => members);
+		return stableShown(internal.impl ?? wrapper, members, () => membersOnInstance(members, internal.impl));
 	}
 	// A lazy node not loaded yet shows as the function stand-in it is, `[Function: name]` — the form a module's view of
 	// it shows (#824) — not as the Proxy around it, which `util.inspect` prints as `Proxy([Function: name])`. Its members
@@ -3003,7 +3119,7 @@ function inspectShown(wrapper, args, forModule = wrapper.___inspectReaderIsModul
 	// The node's own members, read through it as the module reading them may.
 	if (typeof internal.impl !== "function") {
 		const members = wrapper.___inspectMembers();
-		return stableShown(internal.impl ?? wrapper, members, () => members);
+		return stableShown(internal.impl ?? wrapper, members, () => membersOnInstance(members, internal.impl));
 	}
 	const shownImpl = layered ? layerUnderlying(internal.impl) : internal.impl;
 	const members = wrapper.___inspectMembers();
@@ -3197,9 +3313,29 @@ function defineProxyInspect(wrapper, target) {
 	if (Arrays.isArray(target)) {
 		Objects.defineProperty(target, util.inspect.custom, {
 			__proto__: null,
-			// Shown through the node, so each element is read as the caller reading it may: the caller's `inspect`
-			// is not trusted with the backing array, which a callback that returns its argument would take.
-			value: registerInspectHook(() => {
+			// A hook of the value's own answers first, as an object's print answers its own (#1400): the reader the
+			// ask runs for is shown what the value answers, gated as a module's ask is, and one the rules refuse —
+			// or cannot be told for — is shown the members walk below, the hook unrun. The value's hook runs on the
+			// receiver a method called on the node runs on (#1400), so its `this` reads the members as it does.
+			// Shown through the node otherwise, so each element is read as the caller reading it may: the caller's
+			// `inspect` is not trusted with the backing array, which a callback that returns its argument would take.
+			value: registerInspectHook(function (...args) {
+				const own = wrapper.___valueInspectHook();
+				if (own !== null) {
+					try {
+						enforceCodeMember(wrapper, own, null);
+						// A module's ask runs the hook once on the node, whoever the value belongs to (#1400); the
+						// host's ask runs it on the receiver plain JS gives it (#1395).
+						return ownHookShown(
+							wrapper,
+							own,
+							wrapper.___inspectReaderIsModule() ? wrapper.____slothletInternal.proxy : inspectReceiver(wrapper),
+							args
+						);
+					} catch (error) {
+						if (error?.code !== "PERMISSION_DENIED") throw error;
+					}
+				}
 				const node = wrapper.____slothletInternal.proxy;
 				const shown = [];
 				for (let ofIndex = 0, ofList = Objects.keys(node); ofIndex < ofList.length; ofIndex++) {
@@ -3403,6 +3539,7 @@ export function ValuesLayer(Base) {
 				Base.linkLayer(this, (methods, registered) => {
 					definesOnInstance = methods.rules.definesOnInstance;
 					liveReceiver = methods.traps.liveReceiver;
+					isClassInstance = methods.is.classInstance;
 					snapshotBarrier = methods.run.snapshotBarrier;
 					realClass = registered;
 					moduleKey = methods.module.key;
