@@ -1877,12 +1877,6 @@ export class ApiManager extends ComponentBase {
 		wrapper.____slothletInternal.removed = true;
 		// A node a reload parked under any node of the removed subtree is gone with it (#1452).
 		wrapper.___releaseParkedChildren(true);
-		// A lazy node under the removed one that a reload reset and nothing has loaded again would load its folder from disk
-		// when a held reference touches it: it is dead with the folder, as an eager node under it is (#1452).
-		if (wrapper.____slothletInternal.state?.materialized === false && String(wrapper.____slothletInternal.apiPath ?? "") !== root) {
-			wrapper.___invalidate();
-			return;
-		}
 		for (let ofIndex = 0, ofList = Objects.keys(wrapper); ofIndex < ofList.length; ofIndex++) {
 			const key = ofList[ofIndex];
 			if (isFrameworkReservedKey(key)) continue;
@@ -1890,6 +1884,12 @@ export class ApiManager extends ComponentBase {
 			// Only nodes under the removed path: an alias stored there is another node, which stays (#625).
 			const childPath = String(child?.____slothletInternal?.apiPath ?? "");
 			if (child && StringMethods.startsWith(childPath, root + ".")) this.#markRemovedSubtree(child, visited, root);
+		}
+		// Once its members are marked (a node the runtime wrote under it is removed too, #625): a lazy node under the removed
+		// one that a reload reset and nothing has loaded again would load its folder from disk when a held reference touches
+		// it. It is dead with the folder, as an eager node under it is (#1452).
+		if (wrapper.____slothletInternal.state?.materialized === false && String(wrapper.____slothletInternal.apiPath ?? "") !== root) {
+			wrapper.___invalidate();
 		}
 	}
 
