@@ -113,49 +113,20 @@ const RULES = {
 };
 
 /**
- * What the host replaces, and how. A replaced parent that held plain data is answered in every way exactly as before; a
- * replaced grandparent or root member is a node the instance dropped, whose listing and descriptor answers are held to
- * the values only (what the rules deny is not shown), see {@link answersMatch}.
- * @type {Record<string, {replace: function(object): void, exact: boolean}>}
+ * What the host replaces, and how.
+ * @type {Record<string, function(object): void>}
  */
 const REPLACES = {
-	"the parent": {
-		replace: (api) => {
-			api.data.obj.deep = api.data.fresh().deep;
-		},
-		exact: true
+	"the parent": (api) => {
+		api.data.obj.deep = api.data.fresh().deep;
 	},
-	"the grandparent": {
-		replace: (api) => {
-			api.data.obj = api.data.fresh();
-		},
-		exact: false
+	"the grandparent": (api) => {
+		api.data.obj = api.data.fresh();
 	},
-	"the root member": {
-		replace: (api) => {
-			api.data = { obj: api.data.fresh(), fresh: api.data.fresh };
-		},
-		exact: false
+	"the root member": (api) => {
+		api.data = { obj: api.data.fresh(), fresh: api.data.fresh };
 	}
 };
-
-/**
- * Whether what a run reads after the replace matches what it read before: every answer, or for a dropped node the
- * answers that carry values (the member reads, `open`) and none showing what was denied.
- * @param {object} before - The answers before.
- * @param {object} after - The answers after.
- * @param {boolean} exact - Whether every answer has to match.
- * @returns {void}
- */
-function answersMatch(before, after, exact) {
-	if (exact) {
-		expect(after).toEqual(before);
-		return;
-	}
-	expect(after.member).toEqual(before.member);
-	expect(after.below).toEqual(before.below);
-	expect(after.open).toEqual(before.open);
-}
 
 /**
  * Open a run that holds until released, and read in it before and after `change` runs on the host.
@@ -213,23 +184,23 @@ describe.each(CONFIGS)("a run reads a replaced member's deeper path as its rules
 			return api;
 		};
 
-		describe.each(Object.entries(REPLACES))("the host replacing %s", (_what, { replace, exact }) => {
+		describe.each(Object.entries(REPLACES))("the host replacing %s", (_what, replace) => {
 			it("answers every way of reading as it did before the replace", async () => {
 				const api = await load();
 				try {
 					const { before, after } = await readAcross(api, {}, () => replace(api));
-					answersMatch(before, after, exact);
+					expect(after).toEqual(before);
 					if (permissions === RULES["a deny on the path"]) {
 						expect(before.member).toMatch(/^refused:/);
 						expect(before.below).toMatch(/^refused:/);
 						expect(after.member).toMatch(/^refused:/);
 						expect(after.below).toMatch(/^refused:/);
-						expect(after.descriptor).not.toBe(1);
+						expect(after.descriptor).toBeUndefined();
+						expect(after.keys).toEqual([]);
 						expect(after.json).not.toContain('"q"');
 						expect(after.json).not.toContain('"s"');
 						expect(JSON.stringify(after.spread)).not.toContain('"q"');
 						expect(JSON.stringify(after.spread)).not.toContain('"s"');
-						expect(after.keys).not.toContain("q");
 					} else {
 						expect(after.member).toBe(1);
 						expect(after.below).toBe(2);
@@ -245,18 +216,18 @@ describe.each(CONFIGS)("a run reads a replaced member's deeper path as its rules
 				try {
 					const innerRead = (host) => host.slothlet.context.run({}, async () => host.user.read());
 					const { before, after, nested } = await readAcross(api, {}, () => replace(api), innerRead);
-					answersMatch(before, after, exact);
-					answersMatch(before, nested, exact);
+					expect(after).toEqual(before);
+					expect(nested).toEqual(before);
 				} finally {
 					await api.shutdown();
 				}
 			});
 		});
 
-		it("answers the same under partial isolation", async () => {
+		it.each(Object.entries(REPLACES))("answers the same under partial isolation, the host replacing %s", async (_what, replace) => {
 			const api = await load();
 			try {
-				const { before, after } = await readAcross(api, { isolation: "partial" }, () => REPLACES["the parent"].replace(api));
+				const { before, after } = await readAcross(api, { isolation: "partial" }, () => replace(api));
 				expect(after).toEqual(before);
 			} finally {
 				await api.shutdown();
