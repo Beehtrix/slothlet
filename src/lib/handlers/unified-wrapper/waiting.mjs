@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T21:55:03-08:00 (1797227703)
+ *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -541,17 +541,15 @@ const RESTART_FORWARD_TRAPS = {
  * @returns {boolean} Whether it is; false too while it is not known, so the load judges a queued change where it lands.
  * @private
  */
-function standInIsStructure(wrapper, propChain, forClosing = false) {
+function standInIsStructure(wrapper, propChain) {
 	// An instance that may close its structure refuses nothing in advance.
 	if (!refusesStructureClose(wrapper.____slothlet)) return false;
 	const internal = wrapper.____slothletInternal;
 	// A stand-in for a node that has not loaded: the node itself is structure until it loads, so closing it is refused at
-	// once. A chain below it is not known yet either: a closing of it is refused too, fail closed — the load cannot be
-	// trusted to judge a queued closing (measured: the queued close answers ok and then reaches neither the node nor a
-	// refusal), and a close that lands on structure must never go through. A definition below it still waits for the
-	// load, which judges it where it lands, refusing it with WARNING_LAZY_WRITE_REFUSED if it lands on structure.
+	// once; what a chain below it reaches is not known yet, so that closing is queued, and the load judges it where it
+	// lands, refusing it with WARNING_LAZY_WRITE_REFUSED if it lands on structure.
 	if (internal.invalid) return true;
-	if (!internal.state.materialized) return forClosing || propChain.length === 0;
+	if (!internal.state.materialized) return propChain.length === 0;
 	let current = wrapper;
 	for (let index = 0; index < propChain.length; index++) {
 		let descriptor;
@@ -1238,14 +1236,8 @@ export function WaitingLayer(Base) {
 					},
 					preventExtensions(target) {
 						assertChange(null);
-						if (Reflect.isExtensible(target) && standInIsStructure(wrapper, propChain, true))
-							refuseStructureClose(
-								wrapper.____slothlet,
-								wrapper.____slothletInternal.state.materialized
-									? "STRUCTURE_CLOSE_WHERE_CLOSING_NODE"
-									: "STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED",
-								nodePath()
-							);
+						if (Reflect.isExtensible(target) && standInIsStructure(wrapper, propChain))
+							refuseStructureClose(wrapper.____slothlet, "STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED", nodePath());
 						// Freeze, seal, and preventExtensions all reach a proxy as this one operation, then define its members. The
 						// stand-in is closed as the engine closes it, and the node is closed the same way after the changes made
 						// before it: what the stand-in's target reads as once the operation is done (see lockAsStandIn).

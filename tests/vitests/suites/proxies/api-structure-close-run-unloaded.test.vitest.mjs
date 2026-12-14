@@ -18,7 +18,9 @@
  * structure to a run's view as to the instance, so with the option off the host's closing of it through the run's view, a
  * module's closing through its own `self` inside the run, and a closing through a reference kept from before the run are
  * all refused, in a full isolation as in a partial one, and a definition that would fix a member on it is refused too.
- * What the node turns out to be does not decide the answer.
+ * What the node turns out to be does not decide the answer. A close BELOW an unloaded folder is the instance's to judge,
+ * not the run's: the stand-in queues it (what is below is not known yet) and the load refuses it, reports it, and leaves
+ * the node open, as the lazy-queued suite pins for a close made outside a run.
  * @module tests/vitests/suites/proxies/api-structure-close-run-unloaded
  */
 
@@ -75,7 +77,7 @@ describe.each(RUNTIMES)("closing an unloaded lazy node through a run ($runtime)"
 		expect(Object.isExtensible(api.top)).toBe(true);
 	});
 
-	it.each(TARGETS)("Object.freeze on %s is refused in a partial isolation", async (_name, at) => {
+	it.each([TARGETS[0], TARGETS[1]])("Object.freeze on %s is refused in a partial isolation", async (_name, at) => {
 		await load();
 		const seen = await api.slothlet.context.scope({
 			context: {},
@@ -87,6 +89,31 @@ describe.each(RUNTIMES)("closing an unloaded lazy node through a run ($runtime)"
 		expect(Object.isExtensible(api.top)).toBe(true);
 	});
 
+	// The nested folder's close is not the run's to decide: it reaches the instance, whose stand-in queues it (what is
+	// below is not known yet), and the load judges it where it lands — refused, reported, the node left open — as the
+	// lazy-queued suite pins for a close made outside a run.
+	it("a close below an unloaded folder in a partial isolation is queued: the load refuses it, reports it, and the node stays open", async () => {
+		await load();
+		const seen = await api.slothlet.context.scope({
+			context: {},
+			isolation: "partial",
+			self: true,
+			fn: (view) => answer(() => Object.freeze(view.top.mid))
+		});
+		expect(seen).toBe("ok");
+		// The load is the event the queued close is judged on: loading the chain through the callable leaf applies it, and
+		// whoever awaits through the load gets the refusal, as the lazy-queued suite pins.
+		await expect(api.top.mid.deep).rejects.toMatchObject({
+			code: "LAZY_WRITE_REFUSED",
+			cause: expect.objectContaining({ code: REFUSED })
+		});
+		expect(api.slothlet.warnings.get().some((warning) => warning.code === "WARNING_LAZY_WRITE_REFUSED")).toBe(true);
+		const node = api.top.mid;
+		expect([Object.isExtensible(node), Object.isSealed(node), Object.isFrozen(node)]).toEqual([true, false, false]);
+		node.mine = 1;
+		expect(delete node.mine).toBe(true);
+	});
+
 	it.each(TARGETS)("a module's closing of %s through self inside a run is refused", async (_name, _at, path) => {
 		await load();
 		await api.closer;
@@ -95,12 +122,32 @@ describe.each(RUNTIMES)("closing an unloaded lazy node through a run ($runtime)"
 		expect(Object.isExtensible(api.top)).toBe(true);
 	});
 
-	it.each(TARGETS)("a closing through a reference kept from before the run is refused inside one", async (_name, at) => {
+	it.each([TARGETS[0], TARGETS[1]])("a closing through a reference kept from before the run is refused inside one", async (_name, at) => {
 		await load();
 		const kept = at(api);
 		const seen = await api.slothlet.context.run({}, () => answer(() => Object.freeze(kept)));
 		expect(seen).toBe(REFUSED);
 		expect(Object.isExtensible(api.top)).toBe(true);
+	});
+
+	// A reference to the unloaded folder itself held from before the run: the nested close through it reaches the
+	// instance's stand-in below the folder, which queues it; the load refuses it and reports it, and the node stays open.
+	it("a closing of a nested folder through a reference kept from before the run is queued, and the load refuses it", async () => {
+		await load();
+		const held = api.top;
+		const seen = await api.slothlet.context.run({}, () => answer(() => Object.freeze(held.mid)));
+		expect(seen).toBe("ok");
+		// The load is the event the queued close is judged on: loading the chain through the callable leaf applies it, and
+		// whoever awaits through the load gets the refusal, as the lazy-queued suite pins.
+		await expect(api.top.mid.deep).rejects.toMatchObject({
+			code: "LAZY_WRITE_REFUSED",
+			cause: expect.objectContaining({ code: REFUSED })
+		});
+		expect(api.slothlet.warnings.get().some((warning) => warning.code === "WARNING_LAZY_WRITE_REFUSED")).toBe(true);
+		const node = api.top.mid;
+		expect([Object.isExtensible(node), Object.isSealed(node), Object.isFrozen(node)]).toEqual([true, false, false]);
+		node.mine = 1;
+		expect(delete node.mine).toBe(true);
 	});
 
 	it.each([
