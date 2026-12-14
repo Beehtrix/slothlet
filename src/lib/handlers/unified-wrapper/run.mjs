@@ -3695,12 +3695,22 @@ function privateCallReceiver(node) {
  * that declares `#private` fields (see {@link privateCallReceiver}); null for any other receiver.
  * @param {*} thisArg - The receiver the method was called with.
  * @returns {object|null} The instance.
- * @private
+ * @internal
  */
 function privateCallReceiverOf(thisArg) {
 	if (thisArg === null || (typeof thisArg !== "object" && typeof thisArg !== "function")) return null;
 	if (!WeakMapMethods.has(RUN_VIEW_REALS, thisArg)) return null;
 	return privateCallReceiver(WeakMapMethods.get(RUN_VIEW_REALS, thisArg));
+}
+
+/**
+ * Whether a receiver is one of a run's views of a node (see {@link makeRunSelf}).
+ * @param {*} thisArg - The receiver.
+ * @returns {boolean} True for a run's view.
+ * @internal
+ */
+function isRunViewReceiver(thisArg) {
+	return thisArg !== null && (typeof thisArg === "object" || typeof thisArg === "function") && WeakMapMethods.has(RUN_VIEW_REALS, thisArg);
 }
 
 /**
@@ -3731,7 +3741,7 @@ function callOnRunView(method, thisArg, args) {
  * @param {object} instance - The instance it ran on.
  * @param {object} thisArg - The view it was called on.
  * @returns {*} What the caller gets.
- * @private
+ * @internal
  */
 function privateCallResult(result, instance, thisArg) {
 	if (result === null || (typeof result !== "object" && typeof result !== "function")) return result;
@@ -7012,6 +7022,9 @@ export function RunLayer(Base) {
 					runsNoModuleCode,
 					runsForHander,
 					shared: runShared,
+					isRunViewReceiver,
+					privateCallReceiverOf,
+					privateCallResult,
 					takeRunWrite,
 					snapshotPrototype,
 					runningRecord,
