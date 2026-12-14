@@ -160,7 +160,8 @@ function viewAccessor(node, prop) {
 	// traps (see ___implAccessor): nothing of the class's is the run's to run, and the node routes through the Proxy,
 	// its reads and writes alike (#1394).
 	const impl = wrapper.____slothletInternal?.impl;
-	const proxy = isCompositionLayer(impl) ? layerUnderlying(impl) : impl;
+	let proxy = impl;
+	while (isCompositionLayer(proxy)) proxy = layerUnderlying(proxy);
 	if (isModuleProxy(proxy) || isModuleStandIn(proxy)) return null;
 	const held = Reflect.getOwnPropertyDescriptor(wrapper, prop);
 	if (held !== undefined) {

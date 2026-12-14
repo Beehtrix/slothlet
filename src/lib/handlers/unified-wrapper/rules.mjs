@@ -2807,11 +2807,25 @@ export function RulesLayer(Base) {
 						// A module's own Proxy, or the stand-in slothlet hands it out as (#597), behind a composition layer or not, answers
 						// with the module's traps: reading through it is a run of the module's code (#632).
 						if (util.types.isProxy(holder)) {
-							if (isModuleProxy(holder) || isModuleStandIn(holder)) return { proxy: true };
+							if (isModuleProxy(holder) || isModuleStandIn(holder)) {
+								// A module's own Proxy behind the layer is the holder the reads and writes answer through: the
+								// accessor names it, so a key the layer does not forward (one the module deleted) still goes to
+								// the Proxy, never onto the layer's own store (#1394).
+								let resolved = holder;
+								while (isCompositionLayer(resolved)) resolved = layerUnderlying(resolved);
+								return { proxy: true, underlying: resolved };
+							}
 							// A composition layer over a plain value (named exports put onto a module's instance) answers a key it
 							// neither holds nor hides from that value, which its getters and setters then run on, as on the value
 							// itself (#632).
-							if (!layerForwards(holder, prop)) return null;
+							// A module's own Proxy under the layer is the value the node holds, and it answers every member with its
+							// traps whether the layer forwards the key now or not: a key the module deleted is still read and written
+							// through the Proxy, never onto the layer (#1394).
+							if (!layerForwards(holder, prop)) {
+								let underneath = layerUnderlying(holder);
+								while (isCompositionLayer(underneath)) underneath = layerUnderlying(underneath);
+								return isModuleProxy(underneath) || isModuleStandIn(underneath) ? { proxy: true, underlying: underneath } : null;
+							}
 							holder = layerUnderlying(holder);
 							receiver = holder;
 							continue;
@@ -2863,7 +2877,7 @@ export function RulesLayer(Base) {
 					return prototype === null ? undefined : Reflect.get(prototype, prop, outer ?? own);
 				}
 				const accessor = wrapper.___implAccessor(prop);
-				if (accessor?.proxy) return wrapper.___runAccessor(() => impl[prop], undefined, [], true);
+				if (accessor?.proxy) return wrapper.___runAccessor(() => (accessor.underlying ?? impl)[prop], undefined, [], true);
 				if (accessor)
 					return typeof accessor.descriptor.get === "function"
 						? // What the getter answers is the member the node holds, as a data member is: handed out as the member
@@ -2891,7 +2905,7 @@ export function RulesLayer(Base) {
 				const wrapper = this;
 				const impl = wrapper.____slothletInternal.impl;
 				const accessor = wrapper.___implAccessor(prop);
-				if (accessor?.proxy) return wrapper.___runAccessor(() => Reflect.set(impl, prop, value), undefined, []);
+				if (accessor?.proxy) return wrapper.___runAccessor(() => Reflect.set(accessor.underlying ?? impl, prop, value), undefined, []);
 				if (!accessor) return Reflect.set(impl, prop, value);
 				if (typeof accessor.descriptor.set !== "function") return false;
 				wrapper.___runAccessor(accessor.descriptor.set, accessor.receiver, [value]);

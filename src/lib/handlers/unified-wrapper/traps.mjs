@@ -270,6 +270,33 @@ let reservedKeysOwn,
 /** The registered `UnifiedWrapper`: the only class this layer's constructor builds for. @type {Function|undefined} */
 let realClass;
 
+/**
+ * Whether a node's impl is a module's own Proxy, or a stand-in for one, behind a composition layer or not — the same
+ * answer viewAccessor gives (see nodes.mjs): the value answers every member with its traps, so a change through the
+ * node is a change to the value the module holds (#1394).
+ * @param {*} impl - The node's impl.
+ * @returns {boolean} True for a module's own Proxy or a stand-in for one.
+ * @private
+ */
+function isModuleProxyValue(impl) {
+	let proxy = impl;
+	while (isCompositionLayer(proxy)) proxy = layerUnderlying(proxy);
+	return isModuleProxy(proxy) || isModuleStandIn(proxy);
+}
+
+/**
+ * The module's own Proxy or stand-in a node's impl is, behind every composition layer the build put over it, when the
+ * node holds one as its value: null for any other impl (#1394).
+ * @param {*} impl - The node's impl.
+ * @returns {object|Function|null} The Proxy, or null.
+ * @private
+ */
+function underlyingModuleProxy(impl) {
+	let proxy = impl;
+	while (isCompositionLayer(proxy)) proxy = layerUnderlying(proxy);
+	return isModuleProxy(proxy) || isModuleStandIn(proxy) ? proxy : null;
+}
+
 /** Whether {@link TrapsLayer} has built its class: it builds one, for the wrapper's chain. @type {boolean} */
 let built = false;
 
@@ -4429,7 +4456,11 @@ export function TrapsLayer(Base) {
 							const isLiveIdentityWrapper =
 								wrapper.____slothletInternal.deferChildAdopt ||
 								(EventEmitter && inherits(liveImpl, EventEmitter)) ||
-								isClassInstance(liveImpl);
+								isClassInstance(liveImpl) ||
+								// A module's own Proxy, or a stand-in for one, is the value the module holds: the write goes to
+								// it and its traps decide, as a write to that value does (#1394). ___writeImplMember routes it
+								// through the Proxy (see ___implAccessor), so a trap that refuses or throws is honoured.
+								isModuleProxyValue(liveImpl);
 							const hasLiveImpl =
 								!runTreeNode &&
 								isLiveIdentityWrapper &&
@@ -4467,6 +4498,9 @@ export function TrapsLayer(Base) {
 						} else if (
 							!runTreeNode &&
 							(wrapper.____slothletInternal.deferChildAdopt ||
+								// A module's own Proxy is the value the module holds: an object write goes to it and its traps
+								// decide, as one to that value does — the next read wraps what the target holds (#1394).
+								isModuleProxyValue(wrapper.____slothletInternal.impl) ||
 								(isClassInstance(wrapper.____slothletInternal.impl) &&
 									!(EventEmitter && inherits(wrapper.____slothletInternal.impl, EventEmitter))))
 						) {
@@ -4681,6 +4715,34 @@ export function TrapsLayer(Base) {
 					}
 					// A node of a run's tree changes its own copy of the array it fronts (see ownRunTreeArray).
 					if (inRunTree(wrapper)) ownRunTreeArray(wrapper);
+					// A node fronting a module's own Proxy (a stand-in for one included) deletes through the Proxy: its
+					// deleteProperty trap decides, as deleting the member from the value the node holds does (#1394). A
+					// framework-reserved key is never a member of it. What the node holds at the key is retired with the
+					// removal, as the ordinary path retires a member below — a forward it kept answers the member the
+					// Proxy no longer holds, and nothing of it is left to report.
+					const deleteProxy =
+						!isFrameworkReservedKey(prop) && !inRunTree(wrapper) ? underlyingModuleProxy(wrapper.____slothletInternal.impl) : null;
+					if (deleteProxy !== null) {
+						const removed = Reflect.deleteProperty(deleteProxy, prop);
+						wrapper.____slothletInternal.userAssignedKeys == null
+							? undefined
+							: SetMethods.delete(wrapper.____slothletInternal.userAssignedKeys, prop);
+						if (wrapper.____slothletInternal.readOnlyKeys) SetMethods.delete(wrapper.____slothletInternal.readOnlyKeys, prop);
+						if (removed && hasOwn(wrapper, prop)) {
+							const childWrapper = wrapper[prop];
+							const childWrapperRaw = resolveWrapper(childWrapper);
+							if (childWrapperRaw && !(Arrays.isArray(wrapper.____slothletInternal.impl) && isPosition(prop))) {
+								childWrapperRaw.___invalidate();
+							}
+							const descriptor = Objects.getOwnPropertyDescriptor(wrapper, prop);
+							// Wrapper-owned props are always configurable; non-configurable descriptor branch is never reached.
+							/* v8 ignore else */
+							if (descriptor?.configurable) {
+								delete wrapper[prop];
+							}
+						}
+						return removed;
+					}
 
 					// An array-backed wrapper's target is the array it was built over: a key fixed there (`length`, a
 					// sealed array's index) stays, as it would on that array, and the current array is left as is. So
@@ -5278,6 +5340,12 @@ export function TrapsLayer(Base) {
 							}
 							const runSink = takeRunWrite(wrapper, prop);
 							if (runSink !== null) return runSink({ op: "define", descriptor });
+							// A node fronting a module's own Proxy (a stand-in for one included) defines through the Proxy: its
+							// defineProperty trap decides, as a definition on the value the node holds does (#1394). The raw
+							// descriptor goes through — the Proxy holds the value itself, and reads of the member wrap it as
+							// they read anything of the module's. A run-tree node's own copy keeps its path below.
+							const defineProxy = !inRunTree(wrapper) ? underlyingModuleProxy(wrapper.____slothletInternal.impl) : null;
+							if (defineProxy !== null) return Reflect.defineProperty(defineProxy, prop, raw);
 							// A node of a run's tree defines on its own copy of the array it fronts, and holds what it defines over the
 							// live value it fronts (see runTreeHolds).
 							if (inRunTree(wrapper)) {
@@ -5474,6 +5542,15 @@ export function TrapsLayer(Base) {
 							if (internal.mode === "lazy" && !internal.state.materialized) return false;
 							internal.runPrototype = { prototype: unwrapSelfView(proto) };
 							return true;
+						}
+						// A node fronting a module's own Proxy (a stand-in for one included) sets the prototype through the
+						// Proxy: its setPrototypeOf trap decides, as a prototype set on the value the node holds does (#1394).
+						// A run-tree node's own prototype keeps its path above.
+						const prototypeProxy = !inRunTree(wrapper) ? underlyingModuleProxy(impl) : null;
+						if (prototypeProxy !== null) {
+							if (!Reflect.isExtensible(target)) return Reflect.getPrototypeOf(target) === proto;
+							if (wrapper.____slothletInternal.mode === "lazy" && !wrapper.____slothletInternal.state.materialized) return false;
+							return Reflect.setPrototypeOf(prototypeProxy, unwrapSelfView(proto));
 						}
 						// A node fronting a module's own object sets that object's prototype, which the node reports (#757); a
 						// closed node keeps the one its shell holds, as the closed object does.

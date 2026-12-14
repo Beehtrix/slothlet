@@ -158,6 +158,7 @@ let trustedRootOwn,
 	INTRINSICS,
 	isSlothletValue,
 	isModuleProxy,
+	isModuleStandIn,
 	makerOf,
 	makerInstanceID,
 	resolveWrapper,
@@ -299,7 +300,7 @@ function takeRunWrite(node, prop) {
 	if (pending === null || pending.node !== node || pending.prop !== prop) return null;
 	runShared.RUN_WRITE = null;
 	const impl = node === null || node === undefined ? null : node.____slothletInternal?.impl;
-	if (isModuleProxy(impl))
+	if (isModuleProxyValue(impl))
 		throw new node.____SlothletError("RUN_PROXY_WRITE_REFUSED", { path: segmentsOf(node.____slothletInternal.apiPath) });
 	return pending.sink;
 }
@@ -318,9 +319,22 @@ function refuseRunProxyChange(node) {
 	if (node === null || node === undefined) return;
 	const wrapper = nodeWrapperOf(node);
 	if (wrapper === null) return;
-	const impl = wrapper.____slothletInternal?.impl;
-	if (isModuleProxy(impl))
+	if (isModuleProxyValue(wrapper.____slothletInternal?.impl))
 		throw new wrapper.____SlothletError("RUN_PROXY_WRITE_REFUSED", { path: segmentsOf(wrapper.____slothletInternal.apiPath) });
+}
+
+/**
+ * Whether a node's impl is a module's own Proxy, or a stand-in for one, behind a composition layer or not — the same
+ * answer viewAccessor gives (see nodes.mjs): the value answers every member with its traps, so nothing of it is the
+ * run's to keep and nothing of it is a store to write into (#1394).
+ * @param {*} impl - The node's impl.
+ * @returns {boolean} True for a module's own Proxy or a stand-in for one.
+ * @private
+ */
+function isModuleProxyValue(impl) {
+	let proxy = impl;
+	while (isCompositionLayer(proxy)) proxy = layerUnderlying(proxy);
+	return isModuleProxy(proxy) || isModuleStandIn(proxy);
 }
 
 /**
@@ -526,6 +540,10 @@ function checkpointNodePrototypes(domain, node) {
 function runWriteSinceClosed(node, prop, op, payload, sink) {
 	const wrapper = nodeWrapperOf(node);
 	if (wrapper === null) return false;
+	// A node whose impl is a module's own Proxy is read live: the run cannot keep a change to it either when the node
+	// closed after the run started, so it is refused here as takeRunWrite refuses it while the node is open (#1394).
+	if (isModuleProxyValue(wrapper.____slothletInternal?.impl))
+		throw new wrapper.____SlothletError("RUN_PROXY_WRITE_REFUSED", { path: segmentsOf(wrapper.____slothletInternal.apiPath) });
 	assertOwnedWrite(wrapper, prop);
 	if (op === "set") return sink({ op, value: wrapper.___wrapOnSet(prop, payload) });
 	if (op === "define") return sink({ op, descriptor: payload });
@@ -7091,6 +7109,7 @@ export function RunLayer(Base) {
 					holdsDataKind = methods.holds.dataKind;
 					isSlothletValue = methods.is.slothletValue;
 					isModuleProxy = methods.is.moduleProxy;
+					isModuleStandIn = methods.is.moduleStandIn;
 					ownsPrototype = methods.values.ownsPrototype;
 					makerInstanceID = methods.nodes.makerInstanceID;
 					makerOf = methods.nodes.makerOf;
