@@ -26,8 +26,8 @@ const attempt = (fn) => {
 
 /**
  * Writes the module's own accessor and its own data member, on the shallow object and the deep instance, and reads
- * the accessor back.
- * @returns {Promise<{shallowSx: string, shallowStore: string, deepSx: string, deepStore: string, read: string|number}>} The answers.
+ * the accessor and the data member it wrote back.
+ * @returns {Promise<{shallowSx: string, shallowStore: string, deepSx: string, deepStore: string, read: string|number, readStore: string|number, readDeepStore: string|number}>} The answers.
  */
 export async function detail() {
 	const out = {};
@@ -42,6 +42,13 @@ export async function detail() {
 		read = error?.code ?? error?.name ?? "threw";
 	}
 	out.read = read;
+	for (const [name, get] of Object.entries({ readStore: () => self.m.objs.shallow.store, readDeepStore: () => self.m.objs.deep.store })) {
+		try {
+			out[name] = get();
+		} catch (error) {
+			out[name] = error?.code ?? error?.name ?? "threw";
+		}
+	}
 	return out;
 }
 

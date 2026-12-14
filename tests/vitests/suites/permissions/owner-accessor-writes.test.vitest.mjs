@@ -94,7 +94,8 @@ describe.each(matrix)("the owner grant covers a module's own accessor > $mode / 
 
 	it.each(["none", "full", "partial"])("the module's own accessor and data member write in a %s flow", async (flowName) => {
 		await boot();
-		expect(await flow(api.m.w, flowName)).toEqual(OWN_OK);
+		const { readStore: _readStore, readDeepStore: _readDeepStore, ...answered } = await flow(api.m.w, flowName);
+		expect(answered).toEqual(OWN_OK);
 		// Under full isolation a module's tree writes land in the run's own copy and never in the instance, so only
 		// the none and partial flows leave the values on the instance; the full run held them (the read back above).
 		const kept = flowName === "full" ? 1 : 9;
@@ -103,6 +104,17 @@ describe.each(matrix)("the owner grant covers a module's own accessor > $mode / 
 		expect(api.m.objs.shallow.sx).toBe(kept);
 		expect(api.m.objs.deep.sx).toBe(kept);
 	});
+
+	// Inside the run the module also reads the data members its setters wrote. Plain JavaScript answers 9 for both. In a full run
+	// the read does not show the write of a class instance's inherited setter, which is #1445, so that one row is it.fails
+	// until #1445 is fixed; the other flows hold the plain answer.
+	for (const flowName of ["none", "full", "partial"]) {
+		(flowName === "full" ? it.fails : it)(`the data members the module's setters wrote read back in a ${flowName} flow`, async () => {
+			await boot();
+			const { readStore, readDeepStore } = await flow(api.m.w, flowName);
+			expect({ readStore, readDeepStore }).toEqual({ readStore: 9, readDeepStore: 9 });
+		});
+	}
 
 	it("a control: the module reads its own accessor and data member", async () => {
 		await boot();
