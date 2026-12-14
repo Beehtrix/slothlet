@@ -69,6 +69,14 @@ function writeFixture() {
 			"export function direct(x) {",
 			"\tself.data.obj.v = x;",
 			"\treturn self.data.obj.v;",
+			"}",
+			"export function viaCreate(x) {",
+			"\tObject.create(self.holder.ref).v = x;",
+			'\treturn "written";',
+			"}",
+			"export function viaReflect(x) {",
+			'\tReflect.set(self.holder.ref, "v", x, {});',
+			'\treturn "written";',
 			"}"
 		].join("\n") + "\n"
 	);
@@ -148,6 +156,36 @@ describe.each(CONFIGS)("a setter reached through a reference stored at another p
 				});
 				expect(direct).toBe("PERMISSION_DENIED");
 				expect(viaRef).toBe("PERMISSION_DENIED");
+				expect(api.data.app()).toBe(0);
+			} finally {
+				await api.shutdown();
+			}
+		});
+
+		it.each(Object.entries(PLACES))("is refused in %s when written on an object inheriting from the reference, or given a receiver", async (_placeLabel, places) => {
+			const api = await slothlet({
+				base: writeFixture(),
+				silent: true,
+				mode,
+				runtime,
+				permissions: { mode: "on", policy: "allow", rules }
+			});
+			try {
+				await api.user;
+				await api.data;
+				await api.holder;
+				api.holder.ref = api.data.obj;
+				const attempt = (name) =>
+					inPlaces(api, places, async () => {
+						try {
+							return await api.user[name](5);
+						} catch (error) {
+							return error.code;
+						}
+					});
+				expect(await attempt("direct")).toBe("PERMISSION_DENIED");
+				expect(await attempt("viaCreate")).toBe("PERMISSION_DENIED");
+				expect(await attempt("viaReflect")).toBe("PERMISSION_DENIED");
 				expect(api.data.app()).toBe(0);
 			} finally {
 				await api.shutdown();
