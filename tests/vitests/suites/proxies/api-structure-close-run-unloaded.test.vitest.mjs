@@ -164,4 +164,37 @@ describe.each(RUNTIMES)("closing an unloaded lazy node through a run ($runtime)"
 		expect(seen).toEqual([REFUSED, false]);
 		expect("q" in api.top).toBe(false);
 	});
+
+	// Data below an unloaded file is the load's to judge, not the run's: what is below is not known yet, so the run's
+	// change queues on the file's stand-in and the load takes it where it lands — on data, as it stands. A chain below a
+	// node that has not loaded is not structure to the run, whatever the file turns out to hold.
+	it.each([
+		["freeze", (node) => Object.isFrozen(node)],
+		["seal", (node) => Object.isSealed(node)],
+		["preventExtensions", (node) => !Object.isExtensible(node)]
+	])("Object.%s on data below an unloaded file in a full run is kept, and the load takes it", async (way, held) => {
+		await load();
+		const seen = await api.slothlet.context.scope({
+			context: {},
+			isolation: "full",
+			self: true,
+			fn: (view) => answer(() => Object[way](view.data.obj2))
+		});
+		expect(seen).toBe("ok");
+		await api.data;
+		expect(held(api.data.obj2)).toBe(true);
+	});
+
+	it("a non-configurable definition on data below an unloaded file in a full run is kept, and the load takes it", async () => {
+		await load();
+		const seen = await api.slothlet.context.scope({
+			context: {},
+			isolation: "full",
+			self: true,
+			fn: (view) => [answer(() => Object.defineProperty(view.data.obj2, "q", { value: 1, configurable: false })), view.data.obj2.q]
+		});
+		expect(seen).toEqual(["ok", 1]);
+		await api.data;
+		expect("q" in api.data.obj2).toBe(true);
+	});
 });

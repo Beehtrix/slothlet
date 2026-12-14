@@ -5260,8 +5260,13 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (real === undefined) return false;
 			const wrapper = resolveWrapper(real);
 			if (wrapper === null) return false;
-			// A node that has not loaded is structure to the run as to the instance: what it turns out to be does not let a
-			// closing or a fixed definition through, exactly as a loaded folder's does not.
+			const held = wrapper.____slothletInternal;
+			// A node that has not loaded is structure to the run as to the instance when the view reads THAT node itself:
+			// what it turns out to be does not let a closing or a fixed definition through, exactly as a loaded folder's
+			// does not. A chain below it reaches what is not known yet: the change is the load's to judge, not the run's —
+			// the stand-in queues it and the load takes it where it lands, as outside a run (the view's real is the run's
+			// own copy of the node, so the view's path length against the node's own path tells the two apart).
+			if (held.mode === "lazy" && !held.state?.materialized) return parts.length === segmentsOf(held.apiPath).length;
 			return isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper);
 		};
 		/**
