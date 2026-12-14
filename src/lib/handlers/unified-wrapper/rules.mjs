@@ -607,13 +607,48 @@ const NO_STORED_VALUE = Symbol("slothlet.noStoredValue");
  * @param {object} wrapper - The node whose trap it is.
  * @param {function(...*): boolean} trap - The `set`, `defineProperty` or `deleteProperty` trap.
  * @param {?function(Array<*>): *} valueOf - The value the trap's arguments store; null for a deletion.
+ * @param {string} kind - What the trap writes: `set`, `define` or `delete`, as the write journal names it (#1486).
  * @returns {function(...*): boolean} The wrapped trap.
  * @private
  *
  * @example
- * const set = placingTrap(wrapper, setTrap, (args) => args[2]);
+ * const set = placingTrap(wrapper, setTrap, (args) => args[2], "set");
  */
-function placingTrap(wrapper, trap, valueOf) {
+function placingTrap(wrapper, trap, valueOf, kind) {
+	const place = placingTrapOf(wrapper, trap, valueOf);
+	return (...args) => {
+		const journal = wrapper.____slothlet.____writeJournal;
+		if (journal == null || journal.open <= 0 || journal.replaying) return FunctionMethods.apply(place, undefined, args);
+		const prop = args[1];
+		if ((typeof prop !== "string" && typeof prop !== "symbol") || isFrameworkReservedKey(prop) || receiverIsForeign(wrapper, args[3]))
+			return FunctionMethods.apply(place, undefined, args);
+		// A node not loaded yet loads first, so whether the member was there is known.
+		const internal = wrapper.____slothletInternal;
+		if (internal.mode === "lazy" && !internal.state.materialized && !internal.state.inFlight) wrapper.___materialize();
+		const existed = Reflect.getOwnPropertyDescriptor(wrapper, prop) !== undefined;
+		const done = FunctionMethods.apply(place, undefined, args);
+		if (done) {
+			const entry = { wrapper, key: prop, kind, existed };
+			if (kind === "set") entry.value = args[2];
+			else if (kind === "define") entry.descriptor = args[2];
+			listPush(journal.list, entry);
+		}
+		return done;
+	};
+}
+
+/**
+ * The ownership-following write `placingTrap` wraps (see there).
+ * @param {object} wrapper - The node whose trap it is.
+ * @param {function(...*): boolean} trap - The trap.
+ * @param {?function(Array<*>): *} valueOf - The value the trap's arguments store; null for a deletion.
+ * @returns {function(...*): boolean} The wrapped trap.
+ * @private
+ *
+ * @example
+ * const place = placingTrapOf(wrapper, setTrap, (args) => args[2]);
+ */
+function placingTrapOf(wrapper, trap, valueOf) {
 	return (...args) => {
 		// A write the language hands a receiver of its own (#1278) lands on that receiver: the node's paths are not
 		// what is written, so nothing is recorded for anyone on them.

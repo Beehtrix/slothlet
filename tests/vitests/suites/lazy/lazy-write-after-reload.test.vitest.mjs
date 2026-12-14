@@ -47,7 +47,7 @@ function writeHeld(version, fail = false) {
 		version === "v1"
 			? `globalThis[Symbol.for("slothlet.test.i1486.heldStarted")]?.();\nawait globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\n${fail ? 'throw new Error("held file fails");\n' : ""}`
 			: "";
-	const gated = `${gate}const traps = (globalThis[Symbol.for("slothlet.test.i1486.traps")] ??= { deletes: 0 });\nexport const px = new Proxy({}, { deleteProperty(target, key) { traps.deletes++; return Reflect.deleteProperty(target, key); } });\nexport const x = { a: { b: { c: {} } } };\nexport const wide = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => ["k" + index, {}]));\nexport function v() {\n\treturn "${version}";\n}\n`;
+	const gated = `${gate}const traps = (globalThis[Symbol.for("slothlet.test.i1486.traps")] ??= { deletes: 0 });\nexport const px = new Proxy({}, { deleteProperty(target, key) { traps.deletes++; return Reflect.deleteProperty(target, key); } });\nexport const x = { a: { b: { c: {} } } };\nexport const ax = { set y(v) { this._y = v; }, get y() { return this._y; } };\nexport const s0 = 1;\nexport const wide = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => ["k" + index, {}]));\nexport function v() {\n\treturn "${version}";\n}\n`;
 	for (const file of [path.join(HELD_ROOT, "mnt", "q", "w.mjs"), path.join(HELD_ROOT, "mnt", "r", "deep", "w.mjs")]) {
 		mkdirSync(path.dirname(file), { recursive: true });
 		writeFileSync(file, gated);
@@ -225,6 +225,164 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			await settled(held.w);
 			return held;
 		}
+
+		/**
+		 * What the same steps give on an eager twin built from the same files: queue on `w`, reload the sibling path, act on `w`,
+		 * read an answer. An error the twin's own write throws is answered as its name.
+		 * @param {function(object): void} queue - Queues the change on `w`.
+		 * @param {function(object): void} after - Acts on the successor's `w`.
+		 * @param {function(object): *} read - Reads the answer off `w`.
+		 * @returns {Promise<{answer: *, threw: (string|null)}>} The answer, and the name of what the later write threw.
+		 */
+		async function eagerAnswer(queue, after, read) {
+			rmSync(HELD_ROOT, { recursive: true, force: true });
+			writeHeld("v2");
+			const eager = await slothlet({ base: path.join(FIXTURE, "base"), mode: "eager", runtime, silent: true, diagnostics: true });
+			try {
+				await eager.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
+				queue(eager.mnt.q.w);
+				await eager.slothlet.api.reload("mnt.o");
+				let threw = null;
+				try {
+					after(eager.mnt.q.w);
+				} catch (error) {
+					threw = error?.name ?? "threw";
+				}
+				return { answer: read(eager.mnt.q.w), threw };
+			} finally {
+				await eager.slothlet.shutdown();
+			}
+		}
+
+		/**
+		 * Whether a lazy node answers as the eager twin does after the same steps, and the warnings the lazy run gave.
+		 * @param {function(object): void} queue - Queues the change.
+		 * @param {function(object): void} after - The write on the successor.
+		 * @param {function(object): *} read - Reads the answer.
+		 * @returns {Promise<{lazy: *, eager: {answer: *, threw: (string|null)}, refused: number}>} Both answers, and the refusals warned.
+		 */
+		async function againstEager(queue, after, read) {
+			await raceWithSuccessor(queue, after);
+			const refused = api.slothlet.warnings.get().filter((warning) => warning.code === "WARNING_LAZY_WRITE_REFUSED").length;
+			const lazy = read(api.mnt.q.w);
+			return { lazy, eager: await eagerAnswer(queue, after, read), refused };
+		}
+
+		it("leaves a member of a carried object where eager leaves it when the successor writes it (reload mnt.o)", async () => {
+			// The keys are read off the caller's own object, where a member taken off and put back would stand last.
+			let held;
+			const { lazy, eager } = await againstEager(
+				(w) => {
+					held = { y: "old", z: "A" };
+					w.x = held;
+				},
+				(w) => {
+					w.x.y = "B";
+				},
+				() => ({ keys: Object.keys(held), y: held.y })
+			);
+			expect(lazy).toEqual(eager.answer);
+			expect(lazy).toEqual({ keys: ["y", "z"], y: "B" });
+		});
+
+		it("leaves a member of the node where eager leaves it when the successor writes an export of the module (reload mnt.o)", async () => {
+			const { lazy, eager } = await againstEager(
+				(w) => {
+					w.k = "K";
+				},
+				(w) => {
+					w.s0 = 2;
+				},
+				(w) => Object.keys(w)
+			);
+			expect(lazy).toEqual(eager.answer);
+		});
+
+		it("calls the setter of the carried object once, as eager does, and keeps the accessor (reload mnt.o)", async () => {
+			let calls = 0;
+			const assigned = {
+				z: "A",
+				set y(value) {
+					calls++;
+				},
+				get y() {
+					return "g";
+				}
+			};
+			const { eager } = await againstEager(
+				(w) => {
+					w.x = assigned;
+				},
+				(w) => {
+					w.x.y = "B";
+				},
+				() => typeof Object.getOwnPropertyDescriptor(assigned, "y")?.set
+			);
+			expect(calls).toBe(2);
+			expect(eager.answer).toBe("function");
+			expect(typeof Object.getOwnPropertyDescriptor(assigned, "y")?.set).toBe("function");
+		});
+
+		it("warns of a carried write whose setter throws, where eager throws at the write (reload mnt.o)", async () => {
+			const assigned = {
+				set y(value) {
+					throw new Error("setter refuses");
+				}
+			};
+			const { eager, refused } = await againstEager(
+				(w) => {
+					w.x = assigned;
+				},
+				(w) => {
+					w.x.y = "B";
+				},
+				() => null
+			);
+			expect(eager.threw).toBe("Error");
+			expect(refused).toBeGreaterThan(0);
+		});
+
+		it("lands the write on the carried object through the successor's own setter, as eager does (reload mnt.o)", async () => {
+			const assigned = {};
+			const { lazy, eager } = await againstEager(
+				(w) => {
+					w.ax = assigned;
+				},
+				(w) => {
+					w.ax.y = "B";
+				},
+				() => ({ y: assigned.y, own: Object.keys(assigned) })
+			);
+			expect(lazy).toEqual(eager.answer);
+		});
+
+		it("warns of a carried write a frozen object refuses, where eager throws at the write (reload mnt.o)", async () => {
+			const { eager, refused } = await againstEager(
+				(w) => {
+					w.x = Object.freeze({ a: 1 });
+				},
+				(w) => {
+					w.x.y = "B";
+				},
+				() => null
+			);
+			expect(eager.threw).toBe("TypeError");
+			expect(refused).toBeGreaterThan(0);
+		});
+
+		it("warns of a carried write a proxy refuses by answering false, where eager throws at the write (reload mnt.o)", async () => {
+			const { eager, refused } = await againstEager(
+				(w) => {
+					w.x = new Proxy({}, { set: () => false });
+				},
+				(w) => {
+					w.x.y = "B";
+				},
+				() => null
+			);
+			expect(eager.threw).toBe("TypeError");
+			expect(refused).toBeGreaterThan(0);
+		});
 
 		/**
 		 * The order eager mode gives the members `k` and `s` when the first is written, the sibling path reloads, and the second is
