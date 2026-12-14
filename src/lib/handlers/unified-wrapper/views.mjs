@@ -3503,9 +3503,9 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 		// code of anyone's.
 		// A node the closing closed prints wrapped (#1192): the members the outer proxy shows are walked bare, with
 		// no hook of their own. Node 25+ reads a proxy target's hook through its prototype chain, so a hook on the
-		// members would be run for the wrap and the print would lose the wrap the closing's print is (#1400
-		// review) — and the walk below has already left out what the reader may not read, so the bare members are
-		// what the wrap shows.
+		// members would be run for the wrap and the print would lose the wrap the closing's print is (#1400 review)
+		// — and the walk below has already left out what the reader may not read, so the bare members are what the
+		// wrap shows.
 		if (bare) return out;
 		const hookProto = Objects.create(Reflect.getPrototypeOf(out));
 		{
