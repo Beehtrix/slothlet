@@ -90,6 +90,8 @@ describe.each([
 		it(`after a reload of ${target ?? "everything"} that no longer scans a folder of pending nodes, nothing remains once the rest loads`, async () => {
 			api = await slothlet({ base: BASE, mode: "lazy", runtime, silent: true });
 			await api.ns.x;
+			// Its folder loads, so the folders below it stand as pending nodes of their own, counted until they load.
+			await api.ns.gone.p;
 			rmSync(path.join(BASE, "ns/gone"), { recursive: true, force: true });
 			if (target === null) await api.slothlet.reload();
 			else await api.slothlet.api.reload(target);
