@@ -67,7 +67,42 @@ class Wp {
 	}
 }
 export default new Wp();
-`
+`,
+	wpw: `const C = Symbol.for("nodejs.util.inspect.custom");
+class Wpw {
+	#p = 7;
+	constructor() {
+		this.a = 1;
+	}
+	bump() {
+		this.#p++;
+		this.a++;
+		return "x" + this.#p + this.a;
+	}
+	[C]() {
+		this.#p++;
+		this.a++;
+		return "x" + this.#p + this.a;
+	}
+}
+export default new Wpw();
+`,
+	ret: `const C = Symbol.for("nodejs.util.inspect.custom");
+class Wr {
+	#p = 3;
+	constructor() {
+		this.a = 1;
+	}
+	[C]() {
+		return this.#p === 3 ? this : null;
+	}
+}
+const inst = new Wr();
+globalThis.__rawRet = inst;
+export default inst;
+`,
+	url: `export default new URL("https://example.com/a?b=1");\n`,
+	headers: `export default new Headers({ x: "1" });\n`
 };
 
 const ASKS = {
@@ -137,6 +172,72 @@ describe.each(CONFIGS)(
 			const method = await steps("wrC", "method");
 			expect(method).toEqual({ answer: "w2", run: 2, app: 1 });
 			expect(await steps("wrC", "custom")).toEqual(method);
+		});
+
+		/**
+		 * Load one shape on a fresh instance, for the rows that make their own steps.
+		 * @param {string} shape - The shape.
+		 * @returns {Promise<void>} Resolves once the shape is loaded.
+		 */
+		async function load(shape) {
+			if (api?.slothlet?.shutdown) await api.slothlet.shutdown();
+			const rules = permissions
+				? { permissions: { caller: { provenance: false }, rules: [{ caller: "nobody.**", target: "nothing.**", effect: "deny" }] } }
+				: {};
+			const dir = path.join(base, `${shape}-own`);
+			await mkdir(path.join(dir, "v"), { recursive: true });
+			await writeFile(path.join(dir, "v", `${shape}.mjs`), SOURCES[shape], "utf8");
+			api = await slothlet({ base: dir, mode, runtime, silent: true, ...rules });
+			await api.v;
+			await api.v[shape];
+		}
+
+		it("gives a hook that writes and reads a #private field what the method gives", async () => {
+			const method = await steps("wpw", "method");
+			expect(method.answer).toBe("x82");
+			expect(await steps("wpw", "custom")).toEqual(method);
+		});
+
+		it("hands a #private hook that returns this the run's view, not the instance", async () => {
+			await load("ret");
+			const got = await api.slothlet.context.scope({
+				context: {},
+				isolation: "full",
+				self: true,
+				fn: async (view) => {
+					await view.v;
+					const node = await view.v.ret;
+					const answer = node[C](2, {}, util.inspect);
+					return { view: answer === node, instance: answer === globalThis.__rawRet };
+				}
+			});
+			expect(got).toEqual({ view: true, instance: false });
+		});
+
+		it.each([
+			["url", (node) => node.href],
+			["headers", (node) => node.get("x")]
+		])("calls the hook of a %s through the run's view without throwing and leaves its value as it was", async (shape, read) => {
+			await load(shape);
+			const before = read(api.v[shape]);
+			const got = await api.slothlet.context.scope({
+				context: {},
+				isolation: "full",
+				self: true,
+				fn: async (view) => {
+					await view.v;
+					const node = await view.v[shape];
+					let threw = null;
+					try {
+						node[C](2, {}, util.inspect);
+					} catch (error) {
+						threw = error?.name ?? "threw";
+					}
+					return { threw, value: read(node) };
+				}
+			});
+			expect(got).toEqual({ threw: null, value: before });
+			expect(read(api.v[shape])).toBe(before);
 		});
 
 		it("gives a hook called on a class with a #private field what the method gives", async () => {
