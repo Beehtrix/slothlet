@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
+ *	@Last modified time: 2026-12-13T20:47:51-08:00 (1797223671)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -385,10 +385,13 @@ function runtimeTraps(contextManager, runtime) {
 			return Reflect.defineProperty(target, prop, descriptor);
 		},
 		// `self` keeps its prototype and stays extensible: it is shared, so neither change could be confined to
-		// one instance. The change is refused, after the rule for `self` as a whole has been applied.
+		// one instance. The change is refused, after the rule for `self` as a whole has been applied. A kept `self`
+		// used where no call runs refuses as a definition there does: no instance is known there, so the instance's
+		// option cannot apply.
 		setPrototypeOf() {
 			const ctx = current(null);
-			if (ctx) selfChangeTarget(ctx, null);
+			if (!ctx) throw new SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
+			selfChangeTarget(ctx, null);
 			return false;
 		},
 		preventExtensions() {
