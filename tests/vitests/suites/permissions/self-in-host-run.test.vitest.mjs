@@ -319,6 +319,56 @@ describe.each(
 	}
 );
 
+describe.each(
+	["async", "live"].flatMap((runtime) =>
+		["eager", "lazy"].flatMap((mode) =>
+			["a run()", "a full scope()", "a partial scope()", "no run"].map((where) => ({ runtime, mode, where }))
+		)
+	)
+)("a module writes self.w again, as an object is written again > $runtime / $mode / $where", ({ runtime, mode, where }) => {
+	const place = (api, fn) =>
+		where === "a run()"
+			? api.slothlet.context.run({}, fn)
+			: where === "a full scope()"
+				? api.slothlet.context.scope({ context: {}, isolation: "full", fn })
+				: where === "a partial scope()"
+					? api.slothlet.context.scope({ context: {}, isolation: "partial", fn })
+					: fn();
+	const make = () => slothlet({ base: resolve("api_tests/api_test_self_in_host_run_chain"), mode, runtime, silent: true });
+
+	it("stores what it was before, after a new value was stored", async () => {
+		const api = await make();
+		try {
+			expect(await place(api, () => api.r.act.swap())).toBe(1);
+		} finally {
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("stores a new value, then what is read there", async () => {
+		const api = await make();
+		try {
+			expect(await place(api, () => api.r.act.swapSame())).toBe(9);
+		} finally {
+			await api.slothlet.shutdown();
+		}
+	});
+
+	// In a run() or a full scope() a write to a read-only member throws for no value at all yet, the run keeping its own record of
+	// the tree (#1493): those cells stay red until that is fixed, and fail the run once they pass.
+	const readOnly = where === "a run()" || where === "a full scope()" ? it.fails : it;
+	readOnly("throws when the member is read-only, as an assignment of its own value to one does on an object", async () => {
+		const api = await make();
+		try {
+			await api.r.act.putBack();
+			Object.defineProperty(api, "w", { value: api.w, writable: false, configurable: true });
+			await expect(Promise.resolve().then(() => place(api, () => api.r.act.putBack()))).rejects.toBeInstanceOf(TypeError);
+		} finally {
+			await api.slothlet.shutdown();
+		}
+	});
+});
+
 describe.each(["async", "live"].flatMap((runtime) => ["eager", "lazy"].map((mode) => ({ runtime, mode }))))(
 	"the host's own code in run() reads self as the host > $runtime / $mode",
 	({ runtime, mode }) => {
