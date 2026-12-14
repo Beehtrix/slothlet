@@ -3797,6 +3797,37 @@ export function TrapsLayer(Base) {
 					// Keep this trap consistent with ownKeys: a key withheld there must not be describable
 					// here either, or `Object.keys()` and `Object.entries()` would disagree. Non-configurable
 					// own keys of the target are exempt (proxy invariant) — see ownKeysTrap.
+					// A wrap-on-set live view (#495) over an object that holds the member non-configurable holds it so on its shell too:
+					// the proxy's invariants are checked against the shell, so the member is described as the object describes it.
+					const liveHeld = wrapper.____slothletInternal.deferChildAdopt === true ? wrapper.____slothletInternal.impl : null;
+					if (
+						liveHeld !== null &&
+						liveHeld !== undefined &&
+						(typeof liveHeld === "object" || typeof liveHeld === "function") &&
+						!Arrays.isArray(liveHeld) &&
+						!util.types.isProxy(liveHeld) &&
+						!MapMethods.has(FRAMEWORK_WRITES, wrapper) &&
+						!inRunTree(wrapper) &&
+						Reflect.isExtensible(target)
+					) {
+						const implHeld = Reflect.getOwnPropertyDescriptor(liveHeld, prop);
+						const shellHeld = implHeld === undefined || implHeld.configurable ? undefined : Reflect.getOwnPropertyDescriptor(target, prop);
+						if (implHeld !== undefined && !implHeld.configurable && (shellHeld === undefined || shellHeld.configurable)) {
+							Reflect.defineProperty(
+								target,
+								prop,
+								"value" in implHeld
+									? {
+											__proto__: null,
+											value: shellValue(wrapper, prop),
+											writable: implHeld.writable,
+											enumerable: implHeld.enumerable,
+											configurable: false
+										}
+									: { __proto__: null, get: implHeld.get, set: implHeld.set, enumerable: implHeld.enumerable, configurable: false }
+							);
+						}
+					}
 					let ownDesc = Objects.getOwnPropertyDescriptor(target, prop);
 					// A lazy folder that loaded as a namespace has no `length` or `name` of a function, as the eager node has none:
 					// its function target's own only stood in while it loaded. Nor has a folder still to load one whose removal is queued
