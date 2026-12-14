@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T21:15:42-08:00 (1797052542)
+ *	@Last modified time: 2026-12-14T10:01:55-08:00 (1797271315)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -369,8 +369,44 @@ function unwrapSelfView(value) {
 		if (instead !== null && MapMethods.has(instead, value)) return MapMethods.get(instead, value);
 		return viewsShared.frontTarget?.(value) ?? hostCopy;
 	}
-	if (WeakSetMethods.has(GUARD_VIEWS, value)) return WeakMapMethods.get(capturedViewTargets, value);
-	return WeakMapMethods.get(SELF_VIEW_NODES, value) ?? WeakMapMethods.get(SELF_MEMBER_VIEWS, value)?.value ?? value;
+	// A view `self` handed out stands for its node, and a view that only holds changes to its reader — a
+	// held view, a guard view — stands for the node it was captured over: the node is what is stored when
+	// the view is written into the api (#625). The capture unwraps transitively, a capture over a capture
+	// down to the node at the end (#1394 round 3): a node held through one reads and writes as the node
+	// itself, its own traps deciding. A permission-gated capture is not unwrapped: it is the reader's own
+	// identity for the node, and a method handing it back hands the same view back (#590).
+	let unwrapped = WeakMapMethods.get(SELF_VIEW_NODES, value) ?? WeakMapMethods.get(SELF_MEMBER_VIEWS, value)?.value ?? value;
+	for (;;) {
+		if (!WeakSetMethods.has(GUARD_VIEWS, unwrapped)) break;
+		const captured = WeakMapMethods.get(capturedViewTargets, unwrapped);
+		if (captured === undefined) break;
+		unwrapped = captured;
+	}
+	return unwrapped;
+}
+
+/**
+ * What a write into the api holds in place of a view: the node the view stands for. A view stored into the
+ * api is its node — a captured view, permission-gated or not, included (#625, #1394 round 3): reads and
+ * writes through the member are the node's own, its traps deciding. The capture unwraps transitively, a
+ * capture over a capture down to the node at the end. Storage sites only: a view handed BACK to its reader
+ * keeps its identity ({@link unwrapStoredView} unwraps; {@link unwrapSelfView} does not for a captured view).
+ * @param {*} value - The value a write stores.
+ * @returns {*} The node behind it, or the value as it is.
+ * @internal
+ */
+function unwrapStoredView(value) {
+	if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+	let unwrapped = value;
+	for (;;) {
+		const captured =
+			WeakMapMethods.get(SELF_VIEW_NODES, unwrapped) ??
+			WeakMapMethods.get(SELF_MEMBER_VIEWS, unwrapped)?.value ??
+			WeakMapMethods.get(capturedViewTargets, unwrapped);
+		if (captured === undefined) break;
+		unwrapped = captured;
+	}
+	return unwrapped;
 }
 
 /**
@@ -3993,6 +4029,7 @@ export function ViewsLayer(Base) {
 					RUN_VIEWS,
 					HOST_FRONTS,
 					unwrapSelfView,
+					unwrapStoredView,
 					SELF_MEMBER_VIEWS,
 					INTRINSIC_HAS_INSTANCE,
 					NODE_MEMBER,

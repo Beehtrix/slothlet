@@ -575,7 +575,9 @@
 		"PERMISSION_BASELINE_REASON_VITEST_PLUGIN_ABSENT": "vitest の設定に slothlet の @cldmv/slothlet/vite プラグインがないまま vitest で実行しています。",
 		"PERMISSION_BASELINE_REASON_ASYNC_CONTEXT_FRAME_OFF_REMOVE_FLAG": "Node の AsyncContextFrame がオフのため、Node は AsyncLocalStorage の値をモジュールのコードが届く非同期リソースに保持します。Node のフラグと {env} から {flag} を外してください。",
 		"INVALID_CONFIG_UNKNOWN_KEY": "{where} に不明なキー '{key}' があります。slothlet v4 にこのオプションはありません。 [{path|list}]",
-		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "キーの綴りを確認してください。slothlet v3 向けのコードは npx @cldmv/slothlet-migrate で v4 の名前に移行できます。"
+		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "キーの綴りを確認してください。slothlet v3 向けのコードは npx @cldmv/slothlet-migrate で v4 の名前に移行できます。",
+		"API_DELEGATION_CYCLE_REFUSED": "'{path}' は変更できません: ノードがさらにノードへ委譲し、それが再び同じノードへ戻るため、ノードが互いを保持する連鎖を解決できる深さを超えています。そのメンバーは、それを保持するノード上で変更してください。",
+		"HINT_API_DELEGATION_CYCLE_REFUSED": "モジュールが別のキーに渡したノードは、渡し元のノードを前に置き、そのそれぞれが自分の値を前に置きます。すでに通過したノードに戻る連鎖は解決できません。メンバーは、ノードがそれを保持する場所で変更してください。"
 	},
 	"metadata": {
 		"code": "ja-jp",

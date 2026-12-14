@@ -575,7 +575,9 @@
 		"PERMISSION_BASELINE_REASON_VITEST_PLUGIN_ABSENT": "exécution sous vitest sans le plugin @cldmv/slothlet/vite de slothlet dans la configuration de vitest.",
 		"PERMISSION_BASELINE_REASON_ASYNC_CONTEXT_FRAME_OFF_REMOVE_FLAG": "AsyncContextFrame de Node est désactivé : Node garde le contenu d'un AsyncLocalStorage sur des ressources asynchrones que le code d'un module peut atteindre. Retirez {flag} des options de Node et de {env}.",
 		"INVALID_CONFIG_UNKNOWN_KEY": "Clé inconnue '{key}' dans {where}. Ce n'est pas une option de slothlet v4. [{path|list}]",
-		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Vérifiez que la clé n'a pas de faute de frappe. Le code écrit pour slothlet v3 peut passer aux noms de v4 avec npx @cldmv/slothlet-migrate."
+		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Vérifiez que la clé n'a pas de faute de frappe. Le code écrit pour slothlet v3 peut passer aux noms de v4 avec npx @cldmv/slothlet-migrate.",
+		"API_DELEGATION_CYCLE_REFUSED": "Impossible de modifier '{path}' : le nœud renvoie à des nœuds qui renvoient à lui, au-delà de la profondeur qu'une chaîne de nœuds se contenant mutuellement peut résoudre. Modifiez le membre sur le nœud qui le contient.",
+		"HINT_API_DELEGATION_CYCLE_REFUSED": "Un nœud qu'un module a remis sous une autre clé renvoie au nœud d'où il vient, et chacun renvoie à sa propre valeur ; une chaîne qui revient à un nœud déjà parcouru ne peut être résolue. Modifiez le membre là où le nœud le contient."
 	},
 	"metadata": {
 		"code": "fr-fr",

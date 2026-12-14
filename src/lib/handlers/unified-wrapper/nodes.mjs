@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T20:31:59-08:00 (1797222719)
+ *	@Last modified time: 2026-12-14T10:01:54-08:00 (1797271314)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -112,7 +112,7 @@ let trustedRootOwn,
 	isRestartStale,
 	standInNode,
 	isClassInstance,
-	isModuleStandIn,
+	moduleProxyRoute,
 	resolveWrapper,
 	registeredWrapper,
 	isWrapper,
@@ -158,11 +158,10 @@ function viewAccessor(node, prop) {
 	if (wrapper === null || isFrameworkReservedKey(prop)) return null;
 	// A module's own Proxy — or a stand-in for one, behind a composition layer or not — answers every member with its
 	// traps (see ___implAccessor): nothing of the class's is the run's to run, and the node routes through the Proxy,
-	// its reads and writes alike (#1394).
+	// its reads and writes alike (#1394). A member a layer holds itself is the node's own (see moduleProxyRoute), so
+	// its accessor answers as on next (#1394 round 3).
 	const impl = wrapper.____slothletInternal?.impl;
-	let proxy = impl;
-	while (isCompositionLayer(proxy)) proxy = layerUnderlying(proxy);
-	if (isModuleProxy(proxy) || isModuleStandIn(proxy)) return null;
+	if (moduleProxyRoute(impl, prop) !== null) return null;
 	const held = Reflect.getOwnPropertyDescriptor(wrapper, prop);
 	if (held !== undefined) {
 		if ("value" in held) return null;
@@ -2090,7 +2089,7 @@ export function NodesLayer(Base) {
 					standInNode = methods.stand.inNode;
 					defineAdoptedAccessor = methods.materialize.defineAdoptedAccessor;
 					isClassInstance = methods.is.classInstance;
-					isModuleStandIn = methods.is.moduleStandIn;
+					moduleProxyRoute = methods.is.moduleProxyRoute;
 					resolveWrapper = methods.uw.resolveWrapper;
 					dropLeafFileRefs = methods.uw.dropLeafFileReferences;
 					trustedRootOwn = methods.uw.trustedRootOwn;
