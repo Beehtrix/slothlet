@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T12:21:56-08:00 (1797106916)
+ *	@Last modified time: 2026-12-12T18:03:27-08:00 (1797127407)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2240,8 +2240,19 @@ export function TrapsLayer(Base) {
 					}
 					// A symbol the module's value holds as its own key is a member, as in plain JS (`obj[sym]`); any other
 					// symbol is not one, and the wrapper has no answer of its own for it.
-					// One the node inherits from a prototype set on it is read below, as a member by any other key is.
-					if (typeof prop === "symbol" && !wrapper.___hasOwnSymbolMember(prop) && !inheritsSymbol(wrapper, prop)) return undefined;
+					// One the node inherits from a prototype set on it, or one the value holds or inherits — a class
+					// instance's getter on its class's prototype, whose node does not own its prototype (#1377) — is read
+					// below, as a member by any other key is. The check decides from descriptors, so nothing of the value
+					// runs: a plain read runs no `has` trap (#1377 review). A module's own Proxy is not asked here at all —
+					// a plain read of it runs only its get trap, and the read below takes that path.
+					if (
+						typeof prop === "symbol" &&
+						!isModuleProxy(wrapperInternal.impl) &&
+						!wrapper.___hasOwnSymbolMember(prop) &&
+						!inheritsSymbol(wrapper, prop) &&
+						!wrapper.___symbolOnImpl(prop)
+					)
+						return undefined;
 					if (prop === "length" && !memberShadowsWrapperProp) {
 						// Return actual function length from impl
 						const impl = wrapperInternal.impl;

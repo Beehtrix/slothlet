@@ -2721,10 +2721,14 @@ function registerInspectHook(hook) {
  */
 function isRestartStale(wrapper) {
 	const slothlet = wrapper.____slothlet;
+	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed forwards to the node at its path in whatever tree reads it (#1302): its epoch reads
+	// below every live one, and no tree copy answers for it — the flag is what the copy-epoch checks read, since a
+	// run's first tree copy is epoch -1 as well.
+	if (internal.repointed === true) return true;
 	// While copies hold trees of their own (#876), a node answers for the tree of the code reading it: the reading
 	// code's tree is the one whose epoch it reads, so a node of any other tree forwards to the node at its path there.
 	if (slothlet._treeCopies !== 0) {
-		const internal = wrapper.____slothletInternal;
 		const epoch = internal.epoch;
 		// The tree being built for the reader's set (a restart's, while it builds) answers as itself too.
 		if (epoch === slothlet._treeEpoch || epoch === slothlet._buildEpoch) return false;
@@ -3716,8 +3720,35 @@ export function ValuesLayer(Base) {
 				if (!(#brand in this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/values", import.meta.url);
 				const wrapper = this;
 				const prototype = wrapper.___nodeInherits(prop);
-				if (prototype === undefined) return prop in impl;
+				if (prototype === undefined) {
+					// An unloaded node (a lazy folder's) holds no value yet and a primitive holds no members: neither
+					// answers `in` (a primitive's read throws), so both answer no, as the has trap's guard does (#1377).
+					if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
+					return prop in impl;
+				}
 				return prototype !== null && Reflect.has(prototype, prop);
+			}
+
+			/**
+			 * Whether a symbol read on the node would be answered by the value itself, decided from descriptors along
+			 * the value's prototype chain without running any of the value's code: a plain read runs no `has` trap, so
+			 * the decision before it must not either (#1377 review). A Proxy anywhere on the chain decides nothing
+			 * here — a plain read of it takes the ordinary get path, which runs only its get trap, and the read below
+			 * takes that path.
+			 * @param {symbol} prop - The key.
+			 * @returns {boolean} Whether the read reaches the value's own answer.
+			 * @private
+			 */
+			___symbolOnImpl(prop) {
+				if (!(#brand in this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/values", import.meta.url);
+				let link = this.____slothletInternal.impl;
+				if (link === null || (typeof link !== "object" && typeof link !== "function")) return false;
+				while (link !== null) {
+					if (util.types.isProxy(link)) return true;
+					if (Objects.getOwnPropertyDescriptor(link, prop) !== undefined) return true;
+					link = Reflect.getPrototypeOf(link);
+				}
+				return false;
 			}
 
 			/**

@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T04:22:10-08:00 (1797078130)
+ *	@Last modified time: 2026-12-13T13:01:36-08:00 (1797195696)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4083,17 +4083,30 @@ export class PermissionManager extends ComponentBase {
 	 * Ownership is the registry's CURRENT owner of each exact path — the module whose contribution is
 	 * live there after collision handling (the initial load's base module, or the moduleID of an
 	 * `api.add()`). Matching by owner rather than by path keeps a shared mount honest: a second module
-	 * merged into the same namespace owns its own leaves, not the first module's. A path with no
-	 * ownership entry grants nothing (fail closed) — the grant never climbs to an ancestor namespace,
-	 * whose current owner under a shared mount is whichever module registered it last. The framework's
-	 * reserved roots (`slothlet.*`, `shutdown`, `destroy`) are registered to the base module as part of
-	 * the composed tree, but they are framework surface, not module code, so they are never granted.
+	 * merged into the same namespace owns its own leaves, not the first module's. A path the registry
+	 * never recorded is the nearest registered ancestor's: registration does not read a getter, so an
+	 * accessor's path is recorded nowhere, and the grant covers the module's own accessor exactly as it
+	 * covers its own data member (#1361 review). The climb stops at the first live claim, so it never
+	 * reaches past one, and an ancestor another module owns grants nothing. A path with no ownership
+	 * entry above it at all grants nothing (fail closed). The framework's reserved roots (`slothlet.*`,
+	 * `shutdown`, `destroy`) are registered to the base module as part of the composed tree, but they
+	 * are framework surface, not module code, so they are never granted.
 	 */
 	#sharedOwner(callerPath, targetPath) {
 		if (SetMethods.has(FRAMEWORK_ROOTS, splitText(String(targetPath), ".", 1)[0])) return null;
 		const callerOwner = this.#callerOwner(callerPath);
 		if (callerOwner === null) return null;
-		return this.slothlet.handlers.ownership.getCurrentOwner(targetPath)?.moduleID === callerOwner ? callerOwner : null;
+		const ownership = this.slothlet.handlers.ownership;
+		let owner = ownership.getCurrentOwner(targetPath)?.moduleID ?? null;
+		for (
+			let cut = StringMethods.lastIndexOf(targetPath, ".");
+			owner === null && cut > 0;
+			cut = StringMethods.lastIndexOf(targetPath, ".")
+		) {
+			targetPath = StringMethods.slice(targetPath, 0, cut);
+			owner = ownership.getCurrentOwner(targetPath)?.moduleID ?? null;
+		}
+		return this.#sameOwner(callerOwner, owner) ? callerOwner : null;
 	}
 
 	/**

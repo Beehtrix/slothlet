@@ -2,12 +2,12 @@
  *
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/proxies/api-node-heir-readonly-own-tree.test.vitest.mjs
- *	@Date: 2026-12-12T01:00:00-08:00 (1797066000)
+ *	@Date: 2026-12-11T22:20:26-08:00 (1797056426)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T05:37:23-08:00 (1797082643)
+ *	@Last modified time: 2026-12-13T14:17:25-08:00 (1797200245)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
