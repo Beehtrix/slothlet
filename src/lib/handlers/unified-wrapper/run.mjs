@@ -3863,6 +3863,49 @@ function nodeVersion(node, snap) {
 }
 
 /**
+ * The plain objects standing for the saved versions of nodes the instance dropped, by version (see {@link droppedContent}).
+ * @type {WeakMap<object, object>}
+ * @private
+ */
+const DROPPED_CONTENT = new WeakMap();
+
+/**
+ * What a node the instance dropped held when a run started, as a plain object: the members its saved version holds,
+ * a child node among them as the object its own saved version makes. A dropped node keeps nothing of its own to read,
+ * so this is the content its path stood for.
+ * @param {*} node - The dropped node.
+ * @param {object} snap - The run's snapshot.
+ * @param {number} [depth=0] - How deep the content is read.
+ * @returns {object|null} The content, or null when the node has no saved version.
+ * @internal
+ */
+function droppedContent(node, snap, depth = 0) {
+	const version = depth > 32 ? null : nodeVersion(node, snap);
+	if (version === null) return null;
+	let made = WeakMapMethods.get(DROPPED_CONTENT, version);
+	if (made !== undefined) return made;
+	made = {};
+	WeakMapMethods.set(DROPPED_CONTENT, version, made);
+	for (let index = 0, list = mapEntriesToArray(version.members); index < list.length; index++) {
+		const key = list[index][0];
+		const held = list[index][1];
+		if (held.accessor !== undefined || held.live === true || !("value" in held)) continue;
+		let value = held.value;
+		// A function node stays the node: only a node standing for an object is read as its content.
+		if (typeof value === "object" && isApiNode(unwrapSelfView(value)))
+			value = droppedContent(unwrapSelfView(value), snap, depth + 1) ?? value;
+		Reflect.defineProperty(made, key, {
+			__proto__: null,
+			value,
+			enumerable: held.enumerable === true,
+			writable: true,
+			configurable: true
+		});
+	}
+	return made;
+}
+
+/**
  * The prototype of a class a function node fronts (its function's own `prototype`), as the module holds it, or null.
  * @param {*} node - The node.
  * @returns {object|null} The prototype.
@@ -4679,10 +4722,26 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (host || typeof prop !== "string" || value === null || typeof value !== "object" || Arrays.isArray(value)) return value;
 			const permissionManager = slothlet.handlers?.permissionManager;
 			if (!permissionManager?.isEnabled() || !permissionManager.isReadGatingEnabled()) return value;
-			if (isApiNode(value) || WeakMapMethods.has(RUN_OF_VIEW, value) || builtinBehind(value) !== null || util.types.isProxy(value))
+			// A run that wrote here, or beneath, or holds a tree of its own (or runs inside such a run), reads what it wrote.
+			const at = keyOf(concatLists(parts, [prop]));
+			for (let outer = run; outer !== null && outer !== undefined; outer = outer.parent) {
+				if (outer.forked || MapMethods.has(outer.entries, at) || MapMethods.has(outer.below, at)) return value;
+			}
+			// A node the instance dropped holds nothing to read: the content it held when the run started is what is held.
+			const dropped = isApiNode(unwrapSelfView(value)) ? nodeWrapperOf(unwrapSelfView(value)) : null;
+			const behind = dropped === null ? value : snap === null ? null : droppedContent(dropped, snap);
+			if (
+				behind === null ||
+				typeof behind !== "object" ||
+				Arrays.isArray(behind) ||
+				isApiNode(behind) ||
+				WeakMapMethods.has(RUN_OF_VIEW, behind) ||
+				builtinBehind(behind) !== null ||
+				util.types.isProxy(behind)
+			)
 				return value;
 			const holder = atInstanceRoot ? null : nodeWrapperOf(real);
-			return heldView(slothlet, concatLists(parts, [prop]), value, holder?.____slothletInternal?.filePath ?? null);
+			return heldView(slothlet, concatLists(parts, [prop]), behind, holder?.____slothletInternal?.filePath ?? null);
 		};
 		// The instance's root as of the run's start, when the instance changed it since (a member replaced, added or
 		// deleted): the members its api held then. Null while it is as it was, and for every view but the root's.
