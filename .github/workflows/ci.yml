@@ -280,8 +280,9 @@ jobs:
             # Node coverage runs in the coverage job; the real-browser (vitest browser-mode) coverage runs as one leg per
             # engine, each on its own runner before it, and the job merges every leg's report into coverage/ so the !isNode
             # arms are counted (coverage:merge reads coverage/ and every coverage-browser-<engine>/). Only Chromium collects v8
-            # coverage; Firefox and WebKit run the suite and leave an empty report. Ordinary pushes and PRs run the Chromium
-            # leg; pushes to next and release PRs (pull_request with base master) add Firefox and WebKit.
+            # coverage; Firefox and WebKit run the suite and leave an empty report. The coverage jobs, and so the legs, run
+            # only on pushes to the default branch, next and hotfixes and on release PRs. Those run the Chromium leg; pushes
+            # to next and release PRs (pull_request with base master) add Firefox and WebKit.
             coverage_command: ${{ github.event.inputs.coverage_command || 'npm run coverage:node' }}
             browser_coverage_browsers: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/next') || (github.event_name == 'pull_request' && github.base_ref == 'master')) && '["chromium","firefox","webkit"]' || '["chromium"]' }}
             browser_coverage_install_command: "npx playwright install --with-deps $COVERAGE_BROWSER"
