@@ -1263,16 +1263,46 @@ export function MaterializeLayer(Base) {
 			}
 
 			/**
-			 * Invalidate the nodes a reload parked on this one that no load took back, and forget them (#1446).
+			 * Invalidate the nodes a reload parked on this one that no load took back, and forget them, with what hangs below
+			 * each by its own path (#1446). A removal marks them removed, so a reference held to one stays dead whatever is added
+			 * at its path afterwards (#1452).
+			 * @param {boolean} [removed=false] - The node is being removed.
+			 * @param {string|null} [onlyKey=null] - Release only the node parked under this key.
 			 * @returns {void}
 			 * @private
 			 */
-			___releaseParkedChildren() {
+			___releaseParkedChildren(removed = false, onlyKey = null) {
 				const parked = this.____slothletInternal.parkedChildren ?? null;
 				if (parked === null) return;
-				this.____slothletInternal.parkedChildren = null;
-				for (let ofIndex = 0, ofList = mapEntriesToArray(parked); ofIndex < ofList.length; ofIndex++) {
-					const proxy = WeakRefMethods.deref(ofList[ofIndex][1]);
+				const entries = mapEntriesToArray(parked);
+				if (onlyKey === null) this.____slothletInternal.parkedChildren = null;
+				const seen = new WeakSet();
+				// A node and what hangs below it by its own path: a value another node holds under a key is that node's.
+				const off = (raw) => {
+					// A value the runtime wrote onto a node is the runtime's, never released here.
+					if (raw === null || WeakSetMethods.has(seen, raw) || raw.____slothletInternal.userAssigned) return;
+					WeakSetMethods.add(seen, raw);
+					const ownPath = raw.____slothletInternal.apiPath;
+					for (let ofKey = 0, ofKeys = Reflect.ownKeys(raw); ofKey < ofKeys.length; ofKey++) {
+						if (isFrameworkReservedKey(ofKeys[ofKey])) continue;
+						const held = Objects.getOwnPropertyDescriptor(raw, ofKeys[ofKey]);
+						if (held === undefined || !("value" in held)) continue;
+						const child = resolveWrapper(held.value);
+						if (child !== null && child.____slothletInternal.apiPath === `${ownPath}.${String(ofKeys[ofKey])}`) off(child);
+					}
+					raw.___releaseParkedChildren(removed);
+					if (removed) raw.____slothletInternal.removed = true;
+					// No longer re-pointed: it is a dead node of the live tree, as a removed one is, not a forwarder to its path.
+					if (raw.____slothletInternal.repointed === true && raw.____slothletInternal.repointedEpoch !== undefined) {
+						raw.____slothletInternal.epoch = raw.____slothletInternal.repointedEpoch;
+					}
+					raw.____slothletInternal.repointed = false;
+					raw.___invalidate();
+				};
+				for (let ofIndex = 0; ofIndex < entries.length; ofIndex++) {
+					if (onlyKey !== null && entries[ofIndex][0] !== onlyKey) continue;
+					if (onlyKey !== null) MapMethods.delete(parked, onlyKey);
+					const proxy = WeakRefMethods.deref(entries[ofIndex][1]);
 					const raw = proxy ? resolveWrapper(proxy) : null;
 					// A value the runtime wrote onto a node holds the writer's own object (adoption moved its members onto the node), which an
 					// invalidation would empty: it is the runtime's, never released here.
@@ -1282,7 +1312,7 @@ export function MaterializeLayer(Base) {
 						raw.____slothletInternal.invalid !== true &&
 						!raw.____slothletInternal.userAssigned
 					)
-						raw.___invalidate();
+						off(raw);
 				}
 			}
 

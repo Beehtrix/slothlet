@@ -3148,6 +3148,9 @@ export class ApiManager extends ComponentBase {
 		// The removed node's wrapper is invalidated below regardless.
 		this.#beforeRootChange(current);
 		frameworkWrite(current, () => Reflect.deleteProperty(current, finalKey));
+		// A node a reload parked under the removed key, that something still holds, is gone too: re-pointed, it would
+		// forward to whatever is added at the path later (#1452).
+		resolveWrapper(current)?.___releaseParkedChildren(true, finalKey);
 
 		// AFTER deletion, clean up wrapper state for removed proxy
 		// An alias removal leaves the target's wrapper alone.
@@ -3168,6 +3171,7 @@ export class ApiManager extends ComponentBase {
 				// The removed node and every node under it are gone: code they made, a function handed out among it, has
 				// no standing left (#625), as a removed module's has none.
 				this.#markRemovedSubtree(wrapper);
+				wrapper.___releaseParkedChildren(true);
 				// Set impl to null to prevent stale access
 				if (wrapper.____slothletInternal.impl !== undefined) {
 					wrapper.____slothletInternal.impl = null;
