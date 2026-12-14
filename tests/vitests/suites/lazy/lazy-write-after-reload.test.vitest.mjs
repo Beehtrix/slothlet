@@ -47,10 +47,17 @@ function writeHeld(version, fail = false) {
 		version === "v1"
 			? `globalThis[Symbol.for("slothlet.test.i1486.heldStarted")]?.();\nawait globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\n${fail ? 'throw new Error("held file fails");\n' : ""}`
 			: "";
-	const gated = `${gate}export const x = {};\nexport function v() {\n\treturn "${version}";\n}\n`;
+	const gated = `${gate}const traps = (globalThis[Symbol.for("slothlet.test.i1486.traps")] ??= { deletes: 0 });\nexport const px = new Proxy({}, { deleteProperty(target, key) { traps.deletes++; return Reflect.deleteProperty(target, key); } });\nexport const x = { a: { b: { c: {} } } };\nexport const wide = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => ["k" + index, {}]));\nexport function v() {\n\treturn "${version}";\n}\n`;
 	for (const file of [path.join(HELD_ROOT, "mnt", "q", "w.mjs"), path.join(HELD_ROOT, "mnt", "r", "deep", "w.mjs")]) {
 		mkdirSync(path.dirname(file), { recursive: true });
 		writeFileSync(file, gated);
+	}
+	for (const name of ["a", "b"]) {
+		mkdirSync(path.join(HELD_ROOT, name), { recursive: true });
+		writeFileSync(
+			path.join(HELD_ROOT, name, `${name}.mjs`),
+			`import { self } from "@cldmv/slothlet/runtime";\nexport function start() {\n\tvoid self.mnt.q.w;\n}\nexport function write() {\n\tself.mnt.q.w.x.y = "B";\n}\n`
+		);
 	}
 	writeFileSync(path.join(HELD_ROOT, "mnt", "r", "plain.mjs"), "export function plain() {\n\treturn 1;\n}\n");
 	mkdirSync(path.join(HELD_ROOT, "mnt", "o"), { recursive: true });
@@ -219,6 +226,28 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			return held;
 		}
 
+		/**
+		 * The order eager mode gives the members `k` and `s` when the first is written, the sibling path reloads, and the second is
+		 * written, on the same fixture.
+		 * @param {function(object): void} queue - Writes the first member on the node's `w`.
+		 * @param {function(object): void} after - Writes the second.
+		 * @returns {Promise<string[]>} The two keys in the order the node lists them.
+		 */
+		async function eagerOrder(queue, after) {
+			rmSync(HELD_ROOT, { recursive: true, force: true });
+			writeHeld("v2");
+			const eager = await slothlet({ base: path.join(FIXTURE, "base"), mode: "eager", runtime, silent: true, diagnostics: true });
+			try {
+				await eager.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
+				queue(eager.mnt.q.w);
+				await eager.slothlet.api.reload("mnt.o");
+				after(eager.mnt.q.w);
+				return Object.keys(eager.mnt.q.w).filter((key) => key === "k" || key === "s");
+			} finally {
+				await eager.slothlet.shutdown();
+			}
+		}
+
 		it("follows the successor when the load it was waiting on fails (reload mnt.o)", async () => {
 			const held = await raceWithSuccessor(
 				() => {},
@@ -265,6 +294,252 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 				}
 			);
 			expect(api.mnt.q.w.acc).toBe("B");
+		});
+
+		it("keeps the order the members were made in: the queued one before the successor's (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.k = "K";
+				},
+				(w) => {
+					w.s = "S";
+				}
+			);
+			const order = Object.keys(api.mnt.q.w).filter((key) => key === "k" || key === "s");
+			expect(order).toEqual(["k", "s"]);
+			expect(order).toEqual(
+				await eagerOrder(
+					(w) => {
+						w.k = "K";
+					},
+					(w) => {
+						w.s = "S";
+					}
+				)
+			);
+		});
+
+		// #1518: taking an object-valued member off through the node ends the node held at it, so its order is not kept yet.
+		it.fails("keeps the order of members that hold objects, and the node the successor holds at its member (reload mnt.o)", async () => {
+			let heldS;
+			await raceWithSuccessor(
+				(w) => {
+					w.k = { n: 1 };
+				},
+				(w) => {
+					w.s = { m: 2 };
+					heldS = w.s;
+				}
+			);
+			const order = Object.keys(api.mnt.q.w).filter((key) => key === "k" || key === "s");
+			expect(order).toEqual(["k", "s"]);
+			expect(order).toEqual(
+				await eagerOrder(
+					(w) => {
+						w.k = { n: 1 };
+					},
+					(w) => {
+						w.s = { m: 2 };
+					}
+				)
+			);
+			// The reorder takes no node off: what was held at the member is what the member answers.
+			expect(api.mnt.q.w.s).toBe(heldS);
+			expect({ ...api.mnt.q.w.s }).toEqual({ m: 2 });
+		});
+
+		it("takes nothing off an object that is a proxy when it puts members in order (reload mnt.o)", async () => {
+			delete globalThis[Symbol.for("slothlet.test.i1486.traps")];
+			await raceWithSuccessor(
+				(w) => {
+					w.px.k = "K";
+				},
+				(w) => {
+					w.px.s = "S";
+				}
+			);
+			expect(globalThis[Symbol.for("slothlet.test.i1486.traps")].deletes).toBe(0);
+			expect(api.mnt.q.w.px.s).toBe("S");
+		});
+
+		it("leaves a member held fixed where it is when it puts members in order (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x.k = "K";
+				},
+				(w) => {
+					Object.defineProperty(w.x, "fixed", { value: 1, enumerable: true, configurable: false });
+					w.x.s = "S";
+				}
+			);
+			expect(api.mnt.q.w.x.fixed).toBe(1);
+			expect(api.mnt.q.w.x.s).toBe("S");
+		});
+
+		it("leaves an object that takes no new member as it is when it puts members in order (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x.k = "K";
+				},
+				(w) => {
+					w.x.s = "S";
+					Object.preventExtensions(w.x);
+				}
+			);
+			expect(api.mnt.q.w.x.s).toBe("S");
+			expect(Object.isExtensible(api.mnt.q.w.x)).toBe(false);
+		});
+
+		/**
+		 * One module starts the gated load, another writes below a carried member on the successor, and a write deny names one of
+		 * them: the replayed write lands as the module that made it, whoever finishes the load.
+		 * @param {string} starter - The module that starts the load, so finishes it.
+		 * @param {string} writer - The module that writes on the successor.
+		 * @param {string} denied - The module the write deny names.
+		 * @returns {Promise<void>}
+		 */
+		async function modulesRace(starter, writer, denied) {
+			rmSync(HELD_ROOT, { recursive: true, force: true });
+			writeHeld("v1");
+			let open;
+			globalThis[HELD_GATE] = new Promise((resolve) => {
+				open = resolve;
+			});
+			api = await slothlet({
+				base: path.join(FIXTURE, "base"),
+				mode: "lazy",
+				runtime,
+				silent: true,
+				diagnostics: true,
+				permissions: {
+					caller: { provenance: false },
+					policy: "allow",
+					rules: [
+						// A module's own load is code the module runs: opened to every caller, as the permission suites with live loads do.
+						{ caller: "**", target: "capability:code", effect: "allow" },
+						// Both modules may write below the carried member; the one the deny names may not.
+						{ caller: "a.**", target: "mnt.q.w.x.**:write", effect: "allow" },
+						{ caller: "b.**", target: "mnt.q.w.x.**:write", effect: "allow" },
+						{ caller: `${denied}.**`, target: "mnt.q.w.x.**:write", effect: "deny" }
+					]
+				}
+			});
+			await api.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
+			await api.slothlet.api.add("a", path.join(HELD_ROOT, "a"), { id: "a" });
+			await api.slothlet.api.add("b", path.join(HELD_ROOT, "b"), { id: "b" });
+			await api.mnt;
+			await startGatedLoad(() => api[starter].start());
+			api.mnt.q.w.x.z = "A";
+			writeHeld("v2");
+			await api.slothlet.api.reload("mnt.o");
+			await api.mnt.q.w.v();
+			await api[writer].write();
+			delete globalThis[HELD_GATE];
+			open();
+			await settled(api.mnt.q.w);
+		}
+
+		it("lands a write module a made on the successor when module b, which a deny names, finishes the load (reload mnt.o)", async () => {
+			await modulesRace("b", "a", "b");
+			expect(api.mnt.q.w.x.y).toBe("B");
+		});
+
+		it("lands a write module b made on the successor when module a, which a deny names, finishes the load (reload mnt.o)", async () => {
+			await modulesRace("a", "b", "a");
+			expect(api.mnt.q.w.x.y).toBe("B");
+		});
+
+		it("refuses with a warning a queued write the successor's frozen member can no longer take (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x.z = "A";
+				},
+				(w) => {
+					Object.freeze(w.x);
+				}
+			);
+			// Lazy cannot keep plain order across the reload: the successor closes before the load it waited on ends.
+			expect(Object.isFrozen(api.mnt.q.w.x)).toBe(true);
+			expect(api.mnt.q.w.x.z).toBeUndefined();
+			expect(api.slothlet.warnings.get().filter((warning) => warning.code === "WARNING_LAZY_WRITE_REFUSED").length).toBeGreaterThan(0);
+		});
+
+		it("puts what the successor wrote two levels below a carried member on it, in order (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x.a = { b: { c: "A" } };
+				},
+				(w) => {
+					w.x.a.b.d = "B";
+				}
+			);
+			expect({ ...api.mnt.q.w.x.a.b }).toEqual({ c: "A", d: "B" });
+		});
+
+		it("puts what the successor wrote below a whole carried object on it (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x = { a: { b: { c: "A" } } };
+				},
+				(w) => {
+					w.x.a.b.d = "B";
+				}
+			);
+			expect({ ...api.mnt.q.w.x.a.b }).toEqual({ c: "A", d: "B" });
+		});
+
+		it("puts what the successor wrote three levels below a carried object on it (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x = { a: { b: { c: { e: "A" } } } };
+				},
+				(w) => {
+					w.x.a.b.c.d = "B";
+				}
+			);
+			expect({ ...api.mnt.q.w.x.a.b.c }).toEqual({ e: "A", d: "B" });
+		});
+
+		it("puts a thousand writes the successor made below a carried object on it (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.wide = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => ["k" + index, { z: 1 }]));
+				},
+				(w) => {
+					for (let index = 0; index < 1000; index++) w.wide["k" + index].y = 1;
+				}
+			);
+			const wide = api.mnt.q.w.wide;
+			expect(Object.keys(wide).filter((key) => wide[key].y === 1)).toHaveLength(1000);
+		});
+
+		it("lands the successor's write on the object the caller assigned (reload mnt.o)", async () => {
+			const assigned = { z: "A" };
+			await raceWithSuccessor(
+				(w) => {
+					w.x = assigned;
+				},
+				(w) => {
+					w.x.y = "B";
+				}
+			);
+			expect(assigned.y).toBe("B");
+			expect(Object.keys(assigned)).toEqual(["z", "y"]);
+		});
+
+		it("lands the successor's write on a cyclic object through its own cycle (reload mnt.o)", async () => {
+			const cyclic = {};
+			cyclic.self = cyclic;
+			await raceWithSuccessor(
+				(w) => {
+					w.x = cyclic;
+				},
+				(w) => {
+					w.x.y = "B";
+				}
+			);
+			expect(cyclic.y).toBe("B");
+			expect(api.mnt.q.w.x.self.y).toBe("B");
 		});
 
 		it("follows the successor for a node loading below a loaded node while its path reloads (reload mnt.o)", async () => {

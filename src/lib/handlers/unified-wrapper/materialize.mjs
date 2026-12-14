@@ -80,6 +80,7 @@ let trustedRootOwn,
 	dataKind,
 	snapshotBarrier,
 	PENDING_CHANGES,
+	NODE_TARGETS,
 	dropRefusedChanges,
 	ASSIGNED_DATA,
 	holdsAssignedData,
@@ -451,14 +452,17 @@ function keepsItsObject(value, raw = value) {
 }
 
 /**
- * The writes carried to a loaded node, less every member the node has written or changed itself since, at any depth (#1486).
- * @param {object} carried - The writes the node it was carried from held.
- * @param {object|null} current - The writes the loaded node holds.
- * @returns {object} The writes to carry.
+ * The writes carried to a loaded node, less every member the node has written or changed itself since, at any depth
+ * (#1486), and the writes the node made that go on again after the carried ones, so the members stand in the order the
+ * code made them.
+ * @param {object} carried - The writes the node the writes came from held (the shape `___runtimeWrites()` answers).
+ * @param {object|null} current - The writes the loaded node holds, or null when it records none.
+ * @param {object|null} node - The loaded node, raw wrapper, whose own members show an accessor defined on it.
+ * @returns {{carried: object, reapply: object|null}} The writes to carry, and the node's own to put on again after them.
  * @private
  *
  * @example
- * carried = withoutWrittenSince(carried, node.___runtimeWrites());
+ * const { carried: kept, reapply } = withoutWrittenSince(carried, node.___runtimeWrites(), node);
  */
 function withoutWrittenSince(carried, current, node) {
 	// A node with no write of its own recorded can still hold an accessor defined on it.
@@ -499,7 +503,16 @@ function withoutWrittenSince(carried, current, node) {
 			if (inner.reapply !== null) MapMethods.set(reChildren, key, inner.reapply);
 		}
 	}
-	const reapply = reChildren.size === 0 ? null : { own: new Map(), changed: new Map(), children: reChildren, after: new Set() };
+	// The node's own members go on again after the carried ones, so a member the queued change made stands before one the node made.
+	const reOwn = new Map();
+	const reAfter = new Set();
+	for (let index = 0, list = mapEntriesToArray(current.own); index < list.length; index++) {
+		if (MapMethods.has(own, list[index][0]) || MapMethods.has(changed, list[index][0])) continue;
+		MapMethods.set(reOwn, list[index][0], list[index][1]);
+		SetMethods.add(reAfter, list[index][0]);
+	}
+	const reapply =
+		reChildren.size === 0 && reOwn.size === 0 ? null : { own: reOwn, changed: new Map(), children: reChildren, after: reAfter };
 	return { carried: { ...carried, own, changed, children }, reapply };
 }
 
@@ -541,8 +554,158 @@ function carryWritesToPath(wrapper) {
 		carried = sifted.carried;
 		reapply = sifted.reapply;
 	}
-	node.___keepRuntimeWrites(carried);
-	if (reapply !== null) node.___keepRuntimeWrites(reapply);
+	// Read before the carried writes replace the members they were made below: afterwards those members are gone.
+	const replay = reapply === null ? null : writesToReplay(node, reapply);
+	const refused = [];
+	node.___keepRuntimeWrites(carried, refused);
+	if (replay !== null) replayWrites(node, replay);
+	for (let index = 0; index < refused.length; index++) refuseCarriedWrite(refused[index].node, refused[index].key);
+}
+
+/**
+ * Report a carried write the node it goes onto refuses (#1486): the node at its path was closed (frozen, sealed, or made
+ * non-extensible) after the write was queued and before the load it waited on ended, so the write, made first in plain
+ * JS order, cannot go on now. It is reported with the warning a queued change the node refuses gives (#653), so it is
+ * not dropped silently. No await rejects for it: the node has loaded, so no stand-in is left to carry the refusal.
+ * @param {object} node - The raw wrapper that refused the write.
+ * @param {string|symbol} key - The member.
+ * @returns {void}
+ * @private
+ *
+ * @example
+ * refuseCarriedWrite(xRaw, "z"); // WARNING_LAZY_WRITE_REFUSED for m.q.w.x.z
+ */
+function refuseCarriedWrite(node, key) {
+	const base = String(node.____slothletInternal.apiPath ?? "");
+	const apiPath = typeof key === "symbol" || base === "" ? base : `${base}.${key}`;
+	const path = filterList(splitText(apiPath, "."), (segment) => segment !== "");
+	new node.____SlothletWarning("WARNING_LAZY_WRITE_REFUSED", { path, operation: "set" });
+}
+
+/**
+ * The value a write puts in place, as the caller handed it: an object or function assigned through a node is held as a
+ * node over the caller's own value (wrap-on-set, #329), and a write replayed through a node lands that value, as the
+ * first write did.
+ * @param {*} value - A member's value as a node answers it.
+ * @returns {*} The value to write.
+ * @private
+ */
+function assignedValue(value) {
+	const raw = value !== null && (typeof value === "object" || typeof value === "function") ? resolveWrapper(value) : null;
+	return raw !== null && raw.____slothletInternal.userAssigned === true && raw.____slothletInternal.deferChildAdopt
+		? raw.____slothletInternal.impl
+		: value;
+}
+
+/**
+ * The writes a loaded node made below the members a carried write then put in place (#1486), as the operations that
+ * made them, read through the node before the carried writes go on: each member assigned or defined as the node answers
+ * it, and each member taken off. The path of each is from the node; the replay walks it on the member put in place.
+ * @param {object} node - The loaded node's raw wrapper.
+ * @param {object} reapply - What `withoutWrittenSince` found written below the carried members.
+ * @returns {Array<{path: Array<string|symbol>, key: (string|symbol), kind: string, value?: *, descriptor?: PropertyDescriptor}>}
+ *   The operations, in the order the node lists them.
+ * @private
+ *
+ * @example
+ * const replay = writesToReplay(node, reapply); // [{ path: ["x"], key: "y", kind: "set", value: "B" }]
+ */
+function writesToReplay(node, reapply) {
+	const ops = [];
+	const seen = new Set();
+	const walk = (prior, writes, path) => {
+		if (prior === null || (typeof prior !== "object" && typeof prior !== "function") || SetMethods.has(seen, prior)) return;
+		SetMethods.add(seen, prior);
+		const member = (key) => {
+			const descriptor = Reflect.getOwnPropertyDescriptor(prior, key);
+			if (descriptor === undefined) return { path, key, kind: "delete" };
+			if ("value" in descriptor && descriptor.writable && descriptor.enumerable && descriptor.configurable)
+				return { path, key, kind: "set", value: descriptor.value };
+			return { path, key, kind: "define", descriptor };
+		};
+		for (let index = 0, list = mapEntriesToArray(writes.own); index < list.length; index++) {
+			const op = member(list[index][0]);
+			// A member the node made stands after the ones the carried writes made, as the code made them in that order (#1257). A member
+			// holding an object stays where it is: taking it off through the node would end the node it is held as (#1486).
+			const held = op.kind === "set" ? op.value : op.descriptor?.value;
+			if (
+				writes.after != null &&
+				SetMethods.has(writes.after, list[index][0]) &&
+				(held === null || (typeof held !== "object" && typeof held !== "function"))
+			)
+				op.reorder = true;
+			listPush(ops, op);
+		}
+		for (let index = 0, list = writes.changed ? mapEntriesToArray(writes.changed) : []; index < list.length; index++)
+			if (!MapMethods.has(writes.own, list[index][0])) listPush(ops, member(list[index][0]));
+		for (let index = 0, list = writes.children ? mapEntriesToArray(writes.children) : []; index < list.length; index++) {
+			const key = list[index][0];
+			if (MapMethods.has(writes.own, key) || (writes.changed && MapMethods.has(writes.changed, key))) continue;
+			const descriptor = Reflect.getOwnPropertyDescriptor(prior, key);
+			if (descriptor !== undefined && "value" in descriptor) walk(descriptor.value, list[index][1], concatLists(path, [key]));
+		}
+	};
+	walk(node.____slothletInternal.proxy ?? node, reapply, []);
+	return ops;
+}
+
+/**
+ * Whether a member can be taken off an object and put back to stand last: not when the object is a proxy (taking it off would
+ * run the module's trap), takes no new member (it could not be put back), or holds the member fixed.
+ * @param {object} target - The member's holder as the node answers it.
+ * @param {string|symbol} key - The member.
+ * @returns {boolean} True when it can be taken off and put back.
+ * @private
+ *
+ * @example
+ * if (canTakeOff(target, "s")) Reflect.deleteProperty(target, "s");
+ */
+function canTakeOff(target, key) {
+	const raw = resolveWrapper(target);
+	const impl = raw === null ? target : raw.____slothletInternal.impl;
+	if (impl !== null && impl !== undefined && (typeof impl === "object" || typeof impl === "function") && util.types.isProxy(impl))
+		return false;
+	if (!Reflect.isExtensible(target)) return false;
+	const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+	return descriptor === undefined || descriptor.configurable === true;
+}
+
+/**
+ * Make the writes `writesToReplay` read again, through the node, after the carried writes (#1486): plain JS order, the
+ * write made last stands. Each goes through the member put in place as an assignment, definition or deletion made on
+ * it, so it lands where that same write would have, on the caller's own object, at any depth, and through its cycles.
+ * A write the member refuses is left out, as the language leaves it.
+ * @param {object} node - The loaded node's raw wrapper.
+ * @param {Array<object>} ops - The operations.
+ * @returns {void}
+ * @private
+ *
+ * @example
+ * replayWrites(node, replay);
+ */
+function replayWrites(node, ops) {
+	const top = node.____slothletInternal.proxy ?? node;
+	for (let index = 0; index < ops.length; index++) {
+		const op = ops[index];
+		let target = top;
+		for (let step = 0; step < op.path.length && target !== undefined; step++) {
+			const descriptor =
+				target !== null && (typeof target === "object" || typeof target === "function")
+					? Reflect.getOwnPropertyDescriptor(target, op.path[step])
+					: undefined;
+			target = descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
+		}
+		if (target === undefined || target === null || (typeof target !== "object" && typeof target !== "function")) continue;
+		if (op.reorder === true && canTakeOff(target, op.key)) Reflect.deleteProperty(target, op.key);
+		if (op.kind === "delete") Reflect.deleteProperty(target, op.key);
+		else if (op.kind === "set") Reflect.set(target, op.key, assignedValue(op.value));
+		else
+			Reflect.defineProperty(
+				target,
+				op.key,
+				"value" in op.descriptor ? { __proto__: null, ...op.descriptor, value: assignedValue(op.descriptor.value) } : op.descriptor
+			);
+	}
 }
 
 /**
@@ -667,6 +830,7 @@ export function MaterializeLayer(Base) {
 					membrane = methods.membrane.membrane;
 					PENDING_CHANGES = methods.waiting.PENDING_CHANGES;
 					dropRefusedChanges = methods.waiting.dropRefusedChanges;
+					NODE_TARGETS = methods.nodes.NODE_TARGETS;
 					createNamedProxyTarget = methods.uw.createNamedProxyTarget;
 					hasThenMember = methods.has.thenMember;
 					isAwaitableThen = methods.is.awaitableThen;
@@ -1763,10 +1927,10 @@ export function MaterializeLayer(Base) {
 							// nothing to carry, so a reference held to the node still follows the node now at its path.
 							const waitingRepoint = this.____slothletInternal.repointAfterLoad ?? null;
 							this.____slothletInternal.repointAfterLoad = null;
-							if (waitingRepoint !== null && !this.____slothletInternal.state.materialized) waitingRepoint(false);
-							// CRITICAL: Always clear inFlight flag and promise reference
+							// CRITICAL: Always clear inFlight flag and promise reference, before anything that can throw runs
 							this.____slothletInternal.state.inFlight = false;
 							this.____slothletInternal.materializationPromise = null;
+							if (waitingRepoint !== null && !this.____slothletInternal.state.materialized) waitingRepoint(false);
 						}
 					},
 					this
@@ -2163,10 +2327,12 @@ export function MaterializeLayer(Base) {
 			 * until it does. A member written over one of the module's own keeps the written value, as in eager mode. The
 			 * nodes below that the module no longer has take theirs with them.
 			 * @param {{own: Map<string|symbol, PropertyDescriptor>, children: Map<string|symbol, object>}|null} writes - The members.
+			 * @param {Array<{node: object, key: string|symbol}>|null} [refused=null] - Where to put a member a node closed since the
+			 *   write was made refuses (a node that takes no new member), with the node that refused it; null leaves it out without a word.
 			 * @returns {void}
 			 * @private
 			 */
-			___keepRuntimeWrites(writes) {
+			___keepRuntimeWrites(writes, refused = null) {
 				if (writes === null || this.____slothletInternal.invalid) return;
 				if (this.____slothletInternal.mode === "lazy" && !this.____slothletInternal.state.materialized) {
 					const kept = this.____slothletInternal.keptWrites;
@@ -2203,7 +2369,15 @@ export function MaterializeLayer(Base) {
 					const current = Reflect.getOwnPropertyDescriptor(this, key);
 					if (current !== undefined && !current.configurable) continue;
 					if (entry[1].configurable && (current === undefined || SetMethods.has(writes.after, key))) SetMethods.add(placeLast, key);
-					Reflect.defineProperty(this, key, entry[1]);
+					// A node closed since the write was made takes no new member (#1486): the write is not the node's, and is no
+					// assigned key of it. The carry reports it (see refuseCarriedWrite).
+					const target = WeakMapMethods.get(NODE_TARGETS, this);
+					const closed = target !== undefined && target !== this && !Reflect.isExtensible(target) && !hasOwn(target, key);
+					if (closed || !Reflect.defineProperty(this, key, entry[1])) {
+						SetMethods.delete(placeLast, key);
+						if (refused !== null) listPush(refused, { node: this, key });
+						continue;
+					}
 					if (resolveWrapper(entry[1].value)?.____slothletInternal?.userAssigned !== true)
 						SetMethods.add((this.____slothletInternal.userAssignedKeys ??= new Set()), key);
 				}
@@ -2219,7 +2393,7 @@ export function MaterializeLayer(Base) {
 					const descriptor = Reflect.getOwnPropertyDescriptor(this, entry[0]);
 					const value = descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
 					const child = value !== null && (typeof value === "object" || typeof value === "function") ? resolveWrapper(value) : null;
-					if (child !== null && child.____slothlet === this.____slothlet) child.___keepRuntimeWrites(entry[1]);
+					if (child !== null && child.____slothlet === this.____slothlet) child.___keepRuntimeWrites(entry[1], refused);
 				}
 			}
 
