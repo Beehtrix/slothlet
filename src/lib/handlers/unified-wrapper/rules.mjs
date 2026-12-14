@@ -1673,7 +1673,11 @@ function readsNothingBeneath(wrapper, targetPath, callerOverride, kept = null, a
 	const unwrappedData = memberNode === null && (holdsAssignedData(wrapper) || isPlainData(plainMember));
 	// A node built under an object the host assigned is data, whatever flags its own construction left on it.
 	let underAssigned = false;
-	if (memberNode !== null && !memberNode.____slothletInternal.isCallable && !isDataMemberNode(memberNode)) {
+	const standsForObject =
+		memberNode === null
+			? member !== null && typeof member === "object"
+			: !memberNode.____slothletInternal.isCallable && !isDataMemberNode(memberNode);
+	if (standsForObject) {
 		const segs = splitText(String(targetPath), ".");
 		for (let i = 1; i < segs.length && !underAssigned; i++) {
 			const above = nodeAtPath(wrapper.____slothlet, ArrayMethods.join(copyList(segs, 0, i), "."));

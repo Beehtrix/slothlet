@@ -3932,13 +3932,19 @@ function nodeSource(node) {
  * @returns {void}
  * @private
  */
-function markHeldNode(wrapper, depth) {
+function markHeldNode(wrapper, depth, module = null) {
 	if (wrapper === null || wrapper.____slothletInternal.heldNode === true || depth > 64) return;
 	wrapper.____slothletInternal.heldNode = true;
+	// A node standing for what a module's data held is that module's, as the live node it stood for was.
+	if (module !== null) {
+		if (!wrapper.____slothletInternal.moduleID) wrapper.____slothletInternal.moduleID = module.moduleID;
+		if (!wrapper.____slothletInternal.filePath) wrapper.____slothletInternal.filePath = module.filePath;
+	}
 	for (let index = 0, keys = Reflect.ownKeys(wrapper); index < keys.length; index++) {
 		const described = Reflect.getOwnPropertyDescriptor(wrapper, keys[index]);
 		const value = described !== undefined && "value" in described ? described.value : undefined;
-		if (value !== null && (typeof value === "object" || typeof value === "function")) markHeldNode(resolveWrapper(value), depth + 1);
+		if (value !== null && (typeof value === "object" || typeof value === "function"))
+			markHeldNode(resolveWrapper(value), depth + 1, module);
 	}
 }
 
@@ -4858,19 +4864,34 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const at = keyOf(concatLists(parts, [prop]));
 			let node = MapMethods.get(byPath, at);
 			if (node === undefined) {
-				if (atInstanceRoot) {
-					// At the root the node is made as the root's own member: the dropped node stands in for the root while it is made, so
-					// its path (and the path of everything below it) starts at the member's name.
-					const internal = parent.____slothletInternal;
-					const path = internal.apiPath;
-					internal.apiPath = "";
-					try {
-						node = parent.___createChildWrapper(prop, content);
-					} finally {
-						internal.apiPath = path;
+				// A node standing for what the run held is no new member: it emits no event and registers no owner.
+				slothlet.____quietBuild = (slothlet.____quietBuild ?? 0) + 1;
+				try {
+					if (atInstanceRoot) {
+						// At the root the node is made as the root's own member: the dropped node stands in for the root while it is made, so
+						// its path (and the path of everything below it) starts at the member's name.
+						const internal = parent.____slothletInternal;
+						const path = internal.apiPath;
+						internal.apiPath = "";
+						try {
+							node = parent.___createChildWrapper(prop, content);
+						} finally {
+							internal.apiPath = path;
+						}
+					} else node = parent.___createChildWrapper(prop, content);
+				} finally {
+					slothlet.____quietBuild -= 1;
+				}
+				if (node !== null && node !== undefined) {
+					// The module the member stood in: the nearest node above it that one built, whose file is the file its code runs from.
+					const old = dropped?.____slothletInternal;
+					let module = old?.filePath ? { moduleID: old.moduleID ?? null, filePath: old.filePath } : null;
+					for (let length = parts.length; length >= 1 && module === null; length--) {
+						const above = resolveWrapper(nodeAtPath(slothlet, copyList(parts, 0, length)))?.____slothletInternal;
+						if (above?.filePath) module = { moduleID: above.moduleID ?? null, filePath: above.filePath };
 					}
-				} else node = parent.___createChildWrapper(prop, content);
-				if (node !== null && node !== undefined) markHeldNode(resolveWrapper(node), 0);
+					markHeldNode(resolveWrapper(node), 0, module);
+				}
 				MapMethods.set(byPath, at, node);
 			}
 			return node === content || node === null || node === undefined ? value : selfView(node);
