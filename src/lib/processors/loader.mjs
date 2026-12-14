@@ -1779,7 +1779,11 @@ export class Loader extends ComponentBase {
 		const reload = MapMethods.get(this.#reloads, `${moduleID ?? ""}`);
 		// Only the live loader records a reload (#1453): a copy's loader that holds no record asks the loader of the tree it
 		// was copied from, so a run nested in a run reads the file as the reload left it.
-		if (reload === undefined) return this.#copySource?.reloadStampOf?.(filePath, moduleID) ?? null;
+		if (reload === undefined) {
+			// A copy's tree that imported the file already reads it as it did: only one that never imported it asks.
+			if (MapMethods.has(this.#importSeqs, `${filePath}\u0000${moduleID ?? ""}`)) return null;
+			return this.#copySource?.reloadStampOf?.(filePath, moduleID) ?? null;
+		}
 		const imported = MapMethods.get(this.#importSeqs, `${filePath}\u0000${moduleID ?? ""}`);
 		return imported === undefined || imported < reload.seq ? reload.stamp : null;
 	}
