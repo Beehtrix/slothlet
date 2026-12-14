@@ -62,3 +62,35 @@ export function restore() {
 export async function read() {
 	return self.w.t.value;
 }
+
+/**
+ * Put `self.w` back after a new value was stored at it: a write of what it was before.
+ * @returns {Promise<number>} The value read at `self.w.t` after both writes.
+ */
+export async function swap() {
+	const before = self.w;
+	self.w = { t: { value: 9 } };
+	self.w = before;
+	return self.w.t.value;
+}
+
+/**
+ * Store a new value at `self.w`, then store what is read there once more.
+ * @returns {Promise<number>} The value read at `self.w.t` after both writes.
+ */
+export async function swapSame() {
+	self.w = { t: { value: 9 } };
+	const now = self.w;
+	self.w = now;
+	return self.w.t.value;
+}
+
+/**
+ * Put `self.w` back where it already sits, in strict mode (modules are).
+ * @returns {boolean} True when the assignment did not throw.
+ */
+export function putBack() {
+	const node = self.w;
+	self.w = node;
+	return true;
+}

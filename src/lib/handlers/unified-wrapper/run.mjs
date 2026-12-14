@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T05:37:23-08:00 (1797082643)
+ *	@Last modified time: 2026-12-13T14:04:51-08:00 (1797199491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -249,7 +249,7 @@ function mayWritePath(slothlet, writer, parts) {
  * makes it: the node (a wrapper, or the instance's bound api for the root), the member, and where the change goes
  * instead of the node. The node's own trap checks the change as it checks any change, and stores it there in place of
  * the node only once every check has passed (see {@link takeRunWrite}).
- * @type {{node: object, prop: string|symbol, sink: function(object): boolean}|null}
+ * @type {{node: object, prop: string|symbol, sink: function(object): boolean, held: function(string[]): (object|undefined)|null}|null}
  * @private
  */
 const runShared = {
@@ -266,17 +266,34 @@ const runShared = {
  * @param {function(object): boolean} sink - Takes the change (`{op, value}`, `{op, descriptor}`, `{op: "prototype",
  *   prototype}` or `{op: "close"}`); returns its answer.
  * @param {function(): *} change - Makes the change on the node.
+ * @param {function(string[]): ({value: *, deleted: boolean}|undefined)|null} [held=null] - What the run holds of its own at an
+ *   api path (see {@link runHeldAt}).
  * @returns {*} What `change` returned.
  * @internal
  */
-function runWrite(node, prop, sink, change) {
+function runWrite(node, prop, sink, change, held = null) {
 	const previous = runShared.RUN_WRITE;
-	runShared.RUN_WRITE = { node, prop, sink };
+	runShared.RUN_WRITE = { node, prop, sink, held };
 	try {
 		return change();
 	} finally {
 		runShared.RUN_WRITE = previous;
 	}
+}
+
+/**
+ * What the run making the change pending on this node and member holds of its own at an api path: the value it wrote
+ * there (`deleted` when it removed it), or undefined when the run wrote nothing there and the tree is what it reads.
+ * @param {object} node - The wrapper (or bound api) the change is made on.
+ * @param {string|symbol|null} prop - The member.
+ * @param {string[]} parts - Segments of the api path.
+ * @returns {{value: *, deleted: boolean}|undefined} What the run holds there.
+ * @internal
+ */
+function runHeldAt(node, prop, parts) {
+	const pending = runShared.RUN_WRITE;
+	if (pending === null || pending.node !== node || pending.prop !== prop || pending.held === null) return undefined;
+	return pending.held(parts);
 }
 
 /**
@@ -898,6 +915,8 @@ function borrowAnswersAsItself(slothlet, wrapper, internal) {
 		pass = true;
 	}
 	if (!pass && VIEW_TRAP_DEPTH === 0 && HOST_CHANGE_DEPTH === 0 && runShared.RUN_WRITE === null) return false;
+	// A node a reload re-pointed is no run's borrowed node, however its epoch reads (#1302).
+	if (internal.repointed === true) return false;
 	const borrowed = borrowedOf(slothlet);
 	if (borrowed === null) return false;
 	const top = topKeyOfPath(internal.apiPath);
@@ -972,6 +991,8 @@ function keyBorrowed(slothlet, own, key) {
  */
 function borrowedByReader(wrapper) {
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is no run's borrowed node, however its epoch reads (#1302).
+	if (internal.repointed === true) return false;
 	const borrowed = borrowedOf(wrapper.____slothlet);
 	if (borrowed === null) return false;
 	const top = topKeyOfPath(internal.apiPath);
@@ -1072,6 +1093,8 @@ function mirrorHostChange(wrapper, trap, prop, given) {
 	if (trap !== "set" && trap !== "defineProperty" && trap !== "deleteProperty") return;
 	if (HOST_RUN === null) return;
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is no run's borrowed node: its writes land on the successor (#1302).
+	if (internal.repointed === true) return;
 	const apiPath = internal.apiPath;
 	const top = topKeyOfPath(apiPath);
 	if (top === null || StringMethods.includes(apiPath, "Symbol(")) return;
@@ -3362,6 +3385,8 @@ function fillPrototype(wrapper) {
  * @private
  */
 function inRunTree(wrapper) {
+	// A node a reload re-pointed is no node of a run's own tree, however its epoch reads (#1302).
+	if (wrapper.____slothletInternal.repointed === true) return false;
 	return (wrapper.____slothletInternal.epoch ?? 0) < 0;
 }
 
@@ -3750,6 +3775,8 @@ function startNodeOf(node, snap) {
 	const wrapper = nodeWrapperOf(node);
 	if (wrapper === null) return node;
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is of no tree a run started on (#1302): it answers the forwarding, not the start tree.
+	if (internal.repointed === true) return node;
 	// A node of the tree the run started on (or of any tree but a copy) answers for itself.
 	if ((internal.epoch ?? 0) >= 0 || typeof internal.apiPath !== "string" || internal.apiPath === "") return node;
 	const segments = splitText(internal.apiPath, ".");
@@ -4175,6 +4202,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		const wrapper = nodeWrapperOf(node);
 		const epoch = wrapper === null ? 0 : (wrapper.____slothletInternal.epoch ?? 0);
 		if (epoch >= 0) return undefined;
+		// A node a reload re-pointed is of no outer run's own tree, however its epoch reads (#1302).
+		if (wrapper !== null && wrapper.____slothletInternal.repointed === true) return undefined;
 		const owner = slothlet._runTreeSnapshot?.(epoch) ?? null;
 		if (owner === null) return undefined;
 		for (let at = snap; at.parent !== null; at = at.parent) {
@@ -4197,6 +4226,18 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		return held === CURRENT ? null : held;
 	};
 	const keyOf = (parts) => ArrayMethods.join(parts, RUN_PATH_SEPARATOR);
+	/**
+	 * What this run wrote at an api path, as the run reads it: nothing when it wrote nothing there.
+	 * @param {string[]} fullParts - Segments of the api path.
+	 * @returns {{value: *, deleted: boolean}|undefined} What it holds.
+	 */
+	const heldAt = (fullParts) => {
+		const members = MapMethods.get(run.entries, keyOf(listCopy(fullParts, 0, fullParts.length - 1)));
+		const entry = members === undefined ? undefined : MapMethods.get(members, fullParts[fullParts.length - 1]);
+		if (entry === undefined) return undefined;
+		if (entry.op === "delete") return { value: undefined, deleted: true };
+		return { value: entry.op === "define" ? entry.descriptor.value : entry.value, deleted: false };
+	};
 	/**
 	 * What a view of the node at a path stands for, the same for every view of it whoever read it: the node's wrapper,
 	 * or what the view reads through when that is no node (an object the run wrote, a namespace only the run wrote).
@@ -5397,7 +5438,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				// A namespace only the run wrote: a write below it is checked as a write at its full path.
 				const path = ArrayMethods.join(concatLists(parts, [String(prop)]), ".");
 				if (op === "set" && typeof prop === "string") {
-					runWrite(slothlet.boundApi, path, sink, () => apiManager.setOwnedProperty(path, payload, writers()));
+					runWrite(slothlet.boundApi, path, sink, () => apiManager.setOwnedProperty(path, payload, writers()), heldAt);
 					return true;
 				}
 				const writing = writers();
@@ -5407,8 +5448,12 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			}
 			if (atInstanceRoot && op === "set" && typeof prop === "string") {
 				// A write at the root is the one a top-level `self.X = …` makes: through `setOwnedProperty`.
-				runWrite(slothlet.boundApi, String(prop), sink, () =>
-					apiManager.setOwnedProperty(String(prop), unwrapSelfView(payload), writers())
+				runWrite(
+					slothlet.boundApi,
+					String(prop),
+					sink,
+					() => apiManager.setOwnedProperty(String(prop), unwrapSelfView(payload), writers()),
+					heldAt
 				);
 				return true;
 			}
@@ -7001,6 +7046,7 @@ export function RunLayer(Base) {
 					runsForHander,
 					shared: runShared,
 					takeRunWrite,
+					runHeldAt,
 					snapshotPrototype,
 					runningRecord,
 					runSelfAt,
