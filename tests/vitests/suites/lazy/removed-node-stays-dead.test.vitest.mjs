@@ -145,6 +145,55 @@ describe.each(CONFIGS)("a reference to a removed node stays dead (#1452) > $name
 		expect(lazy.api.d1.d2).not.toBe(kept.d2);
 	});
 
+	it("a kept ref, remove ns.x, then add a different folder at ns.x with no reload: the old refs stay dead", async () => {
+		/**
+		 * Build one instance with `ns/x/leaf.mjs` and a separate folder `other-x/leaf.mjs` answering "readd".
+		 * @param {string} m - Instance mode.
+		 * @returns {Promise<{api: object, other: string}>} The instance and the folder to add.
+		 */
+		async function build(m) {
+			const root = makeTestTmpDirSync("removed-node-stays-dead-readd");
+			roots.push(root);
+			mkdirSync(path.join(root, "base", "ns", "x"), { recursive: true });
+			mkdirSync(path.join(root, "other-x"), { recursive: true });
+			writeFileSync(path.join(root, "base", "ns", "x", "leaf.mjs"), LEAF("v1"));
+			writeFileSync(path.join(root, "base", "ns", "sib.mjs"), LEAF("sib"));
+			writeFileSync(path.join(root, "other-x", "leaf.mjs"), LEAF("readd"));
+			const api = await slothlet({
+				base: path.join(root, "base"),
+				mode: m,
+				runtime,
+				silent: true,
+				api: { mutations: { add: true, remove: true, reload: true } }
+			});
+			opened.push(api);
+			return { api, other: path.join(root, "other-x") };
+		}
+		const refsOf = async (api) => {
+			expect(await api.ns.x.leaf.f()).toBe("v1");
+			return { ns: api.ns, x: api.ns.x, leaf: api.ns.x.leaf };
+		};
+		const probe = async (refs) => ({
+			x: await attempt(() => refs.x.leaf.f()),
+			leaf: await attempt(() => refs.leaf.f())
+		});
+		const one = await build(mode);
+		const twin = await build("eager");
+		const kept = await refsOf(one.api);
+		const twinKept = await refsOf(twin.api);
+		for (const { api, other } of [one, twin]) {
+			await api.slothlet.api.remove("ns.x");
+			await api.slothlet.api.add("ns.x", other);
+		}
+		const got = await probe(kept);
+		expect(got).toEqual(await probe(twinKept));
+		expect(got.x).not.toBe("readd");
+		expect(got.leaf).not.toBe("readd");
+		expect(await one.api.ns.x.leaf.f()).toBe("readd");
+		expect(one.api.ns.x).not.toBe(kept.x);
+		expect(one.api.ns.x.leaf).not.toBe(kept.leaf);
+	});
+
 	it("a reload after the remove, with nothing re-added, leaves the kept references dead (the removed state wins over a re-point)", async () => {
 		const lazy = await open(mode);
 		const twin = await open("eager");
