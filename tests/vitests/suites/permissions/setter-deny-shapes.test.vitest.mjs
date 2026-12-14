@@ -126,12 +126,12 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 	 * Run every member of every shape through every route in a flow, and answer what differs from `expected`.
 	 * @param {object} api - The api.
 	 * @param {object} who - A caller of `WHO`.
-	 * @param {function(object, string): (string|null)} expected - The answer wanted for a member of a shape, null to only
-	 *   compare the setters with the data member.
+	 * @param {function(object, string, string): (string|null)} expected - The answer wanted for a member of a shape written by a
+	 *   route, null to only compare the setters with the data member.
 	 * @param {function(object, object, string[]): Promise<string>} flow - The flow.
-	 * @param {{routes?: string[], compare?: boolean, holderCall?: boolean, skipHeld?: function(object, string): boolean}} [options] -
-	 *   The routes to write by, whether the setters are also compared with the data member, whether the rules let the caller
-	 *   call the holding object, and the members whose value is not read back after an allowed write.
+	 * @param {{routes?: string[], compare?: boolean, skipHeld?: function(object, string): boolean, only?: function(object, string, string): boolean}} [options] -
+	 *   The routes to write by, whether the setters are also compared with the data member, the members whose value is not read
+	 *   back after an allowed write, and the writes to run (every one by default).
 	 * @returns {Promise<string[]>} A line for each answer that differs.
 	 */
 	const differences = async (
@@ -139,17 +139,17 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 		who,
 		expected,
 		flow,
-		{ routes = ROUTES, compare = true, holderCall = true, skipHeld = () => false } = {}
+		{ routes = ROUTES, compare = true, skipHeld = () => false, only = () => true } = {}
 	) => {
 		const out = [];
 		for (const shape of SHAPES) {
 			for (const route of routes) {
 				const seen = {};
 				for (const member of MEMBERS) {
-					if (!routesOf({ shape, member }).includes(route)) continue;
+					if (!routesOf({ shape, member }).includes(route) || !only(shape, member, route)) continue;
 					const got = JSON.parse(await flow(api, who, [shape.path.slice(), member, route]));
 					seen[member] = got;
-					const want = expected(shape, member);
+					const want = expected(shape, member, route);
 					if (want !== null && got.code !== want) out.push(`${shape.name} / ${member} / ${route}: got ${got.code}, want ${want}`);
 					if (want !== null && want !== "ok" && got.after !== 1 && got.after !== "unreadable")
 						out.push(`${shape.name} / ${member} / ${route}: refused but holds ${got.after}`);
@@ -164,11 +164,7 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 				}
 				for (const member of MEMBERS) {
 					if (!compare || !seen[member] || !seen.d || member === "d") continue;
-					// Where the rules give the caller no call of the holding object, a setter the data member is allowed may be refused as a
-					// call of it (docs/PERMISSIONS.md line ~316) or run; which of the two is not fixed by the docs, so either answer holds.
-					const open = !holderCall && seen.d.code === "ok";
-					const wanted = open ? ["ok", DENIED] : [seen.d.code];
-					if (!wanted.includes(seen[member].code))
+					if (seen[member].code !== seen.d.code)
 						out.push(`${shape.name} / ${member} / ${route}: ${seen[member].code}, the data member answers ${seen.d.code}`);
 				}
 			}
@@ -196,10 +192,10 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 	 * Boot a fresh api, run one flow on it, and answer the differences.
 	 * @param {{rules: Array<object>, policy: string}} setup - What to boot with.
 	 * @param {object} who - A caller of `WHO`.
-	 * @param {function(object, string): (string|null)} expected - See `differences`.
+	 * @param {function(object, string, string): (string|null)} expected - See `differences`.
 	 * @param {string} flowName - A key of `FLOWS`.
-	 * @param {{routes?: string[], compare?: boolean, holderCall?: boolean, untouched?: boolean}} [options] - `untouched` also
-	 *   checks the instance holds what it did before the flow.
+	 * @param {{routes?: string[], compare?: boolean, only?: function(object, string, string): boolean, untouched?: boolean}} [options] -
+	 *   `untouched` also checks the instance holds what it did before the flow.
 	 * @returns {Promise<string>} The differences, one a line.
 	 */
 	const inFlow = async ({ rules, policy }, who, expected, flowName, { untouched = false, ...options } = {}) => {
@@ -255,8 +251,13 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 			});
 		});
 
-		// An allow on the member beneath a deny of everything below its object, and the default policy deny. The rules give the caller
-		// no call of the holding object, so a setter whose data member is allowed is held only to ok or PERMISSION_DENIED.
+		// The rules give the caller no call of the holding object (only a grant's `m.**:write` lets it read it), so a setter is held to
+		// that call as well as to the rules of its own path (docs/PERMISSIONS.md line ~316, "Write Permissions"):
+		// - assigning or Reflect.set-ing a setter is refused (`PERMISSION_DENIED`), whatever the rules say of the member's path;
+		// - defining or deleting a member of a plain object answers as the data member beside it does;
+		// - defining a member on a class instance shadows an inherited one, so it is held to the read of the holder: refused under a
+		//   deny of the object's members, allowed to the module whose `m.**:write` grant reads it under policy deny.
+		// A module without a write grant is held to ownership first, as for the data member.
 		describe.each([
 			["an allow on the member beneath a deny of the object's members", "allow"],
 			["policy deny with an allow on each member", "deny"],
@@ -277,8 +278,37 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 					: [])
 			];
 
-			it.each(Object.keys(FLOWS))("%s", { timeout: 60000 }, async (flowName) => {
-				expect(await inFlow({ rules, policy }, who, () => null, flowName, { holderCall: false })).toBe("");
+			// What the data member answers: no write without its read, so the owner of a policy deny with no rule on the member
+			// cannot write it, and the grant's `m.**:write` reads it for the guest.
+			const dataAnswer =
+				whoName === "guest without a write grant"
+					? NOT_OWNED
+					: whoName === "owner" && title.startsWith("policy deny with no rule")
+						? DENIED
+						: "ok";
+			const holderRead = who.grant && !title.startsWith("an allow") ? "ok" : DENIED;
+			const expected = (shape, member, route) => {
+				if (member === "d" || whoName === "guest without a write grant") return dataAnswer;
+				if (route === "assign" || route === "reflect") return DENIED;
+				if (route === "define" && shape.instance) return holderRead;
+				return dataAnswer;
+			};
+			// An instance's setter assigned in a full run, or one the module opens, runs no setter: the run's copy takes an own data
+			// property and the write is answered ok (#1445). Plain JavaScript refuses it as it does outside a run.
+			const assignsSetter = (shape, member, route) => shape.instance && member !== "d" && (route === "assign" || route === "reflect");
+			const held1445 = (flowName) =>
+				who.grant && !title.startsWith("an allow") && flowName !== "none" && flowName !== "a partial run the host opens";
+
+			describe.each(Object.keys(FLOWS))("%s", (flowName) => {
+				it("every write but a class instance's setter assigned", { timeout: 60000 }, async () => {
+					const only = (shape, member, route) => !assignsSetter(shape, member, route);
+					expect(await inFlow({ rules, policy }, who, expected, flowName, { only, compare: false })).toBe("");
+				});
+
+				// #1445: the setter does not run in a full run or run.self, so the write is answered ok.
+				(held1445(flowName) ? it.fails : it)("a class instance's setter assigned", { timeout: 60000 }, async () => {
+					expect(await inFlow({ rules, policy }, who, expected, flowName, { only: assignsSetter, compare: false })).toBe("");
+				});
 			});
 		});
 	});
