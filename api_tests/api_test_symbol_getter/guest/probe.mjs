@@ -57,7 +57,12 @@ export function parity(...parts) {
 	try {
 		sym = node.SIZE;
 	} catch (error) {
-		return { sym: outcome(() => { throw error; }), size: outcome(() => node.size) };
+		return {
+			sym: outcome(() => {
+				throw error;
+			}),
+			size: outcome(() => node.size)
+		};
 	}
 	return { sym: outcome(() => node[sym]), size: outcome(() => node.size) };
 }
