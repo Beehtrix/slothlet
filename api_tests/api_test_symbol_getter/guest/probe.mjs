@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T18:02:33-08:00 (1797127353)
+ *	@Last modified time: 2026-12-13T17:28:29-08:00 (1797211709)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -57,7 +57,12 @@ export function parity(...parts) {
 	try {
 		sym = node.SIZE;
 	} catch (error) {
-		return { sym: outcome(() => { throw error; }), size: outcome(() => node.size) };
+		return {
+			sym: outcome(() => {
+				throw error;
+			}),
+			size: outcome(() => node.size)
+		};
 	}
 	return { sym: outcome(() => node[sym]), size: outcome(() => node.size) };
 }
