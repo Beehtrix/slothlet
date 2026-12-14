@@ -1034,10 +1034,7 @@ export class ApiManager extends ComponentBase {
 		const internal = callerWrapper.____slothletInternal;
 		const callerPath = String(internal?.apiPath ?? "");
 		const targetPath = ArrayMethods.join(parts, ".");
-		const { exists, accessor, filePath, value, inherited, holder } = this.#memberAt(parts, inFlight);
-		// A member held as an accessor is read by running its getter, which no read gate checks: the write is held to the
-		// ownership and write rules alone, as reading it is to none.
-		if (accessor) return;
+		const { exists, accessor, filePath, value, inherited, setter, holder } = this.#memberAt(parts, inFlight);
 		const runtimeContext = this.slothlet.contextManager?.tryGetContext?.(this.slothlet.instanceID)?.context ?? null;
 		const callerFilePath = internal?.filePath ?? null;
 		// A deny naming an object member of a module's data exactly covers what the member holds, for reads (see
@@ -1059,9 +1056,17 @@ export class ApiManager extends ComponentBase {
 				throw new this.SlothletError("PERMISSION_DENIED", { caller: callerPath, target: segmentsOf(path) });
 			}
 		};
+		// A member held as an accessor takes a write under the rules of its own path, as a data member does: a deny that takes
+		// the member's access away (no suffix, `:read`, `:access`, `:full`) refuses it, and a `:call` deny does not.
+		if (accessor) return check(targetPath, filePath, false, true);
 		// A member the value inherits, or one the language reads off it by itself, changes how the value behaves: shadowing
 		// it is a write to the value, held to the access of the node that holds it.
-		if (inherited) return check(ArrayMethods.join(copyList(parts, 0, parts.length - 1), "."), filePath);
+		if (inherited) {
+			check(ArrayMethods.join(copyList(parts, 0, parts.length - 1), "."), filePath);
+			// A setter the value inherits runs on a write to the member, so the member's own path decides it as an own accessor's.
+			if (setter) check(targetPath, filePath, false, true);
+			return;
+		}
 		// A member created inside a value a module holds (a data object, an array, a function or class, a prototype)
 		// changes that value: it is held to the access of the value, as reading or calling it would be decided. A member
 		// created on a node or at a mount point is not.
@@ -1234,7 +1239,7 @@ export class ApiManager extends ComponentBase {
 	 * @param {string[]} parts - Segments of the api path.
 	 * @param {{moduleID: string, prior: Map<string, *>}|null} [inFlight=null] - An add in flight whose content is being
 	 *   checked (see {@link ApiManager#ownsPath}).
-	 * @returns {{exists: boolean, accessor: boolean, filePath: string|null, value: *, inherited: boolean, holder: *}}
+	 * @returns {{exists: boolean, accessor: boolean, filePath: string|null, value: *, inherited: boolean, setter: boolean, holder: *}}
 	 *   Whether the member exists, whether it is held as an accessor, the node's source file, the member's value, and, for
 	 *   a member that does not exist, whether its holder inherits one of that name or the language reads it off the holder
 	 *   by itself ({@link PROTOCOL_KEYS}), and the holder itself (undefined when the walk stopped above it).
@@ -1259,7 +1264,14 @@ export class ApiManager extends ComponentBase {
 							: false;
 					const owned = this.#recordedHeld(ArrayMethods.join(parts, "."), inFlight);
 					if (!owned && (reachable || SetMethods.has(PROTOCOL_KEYS, parts[index]))) {
-						return { exists: false, accessor: false, filePath, value: undefined, inherited: true };
+						return {
+							exists: false,
+							accessor: false,
+							filePath,
+							value: undefined,
+							inherited: true,
+							setter: reachable && this.#inheritsSetter(holder, parts[index])
+						};
 					}
 				}
 				if (index === parts.length - 1 && index > 0) holder = node;
@@ -1275,6 +1287,23 @@ export class ApiManager extends ComponentBase {
 		const reached = exists;
 		if (!exists) exists = this.#recordedHeld(ArrayMethods.join(parts, "."), inFlight);
 		return { exists, accessor: false, filePath, value: reached ? node : undefined, inherited: false, holder };
+	}
+
+	/**
+	 * Whether a value inherits a setter for a member: a class instance holds its accessors on the prototype. What every object
+	 * inherits from the language (`Object.prototype`) is not looked at.
+	 *
+	 * @param {object|Function} holder - The value.
+	 * @param {string} key - The member.
+	 * @returns {boolean} Whether the first prototype that holds `key` holds a setter for it.
+	 * @private
+	 */
+	#inheritsSetter(holder, key) {
+		for (let proto = Reflect.getPrototypeOf(holder); proto !== null && proto !== Objects.prototype; proto = Reflect.getPrototypeOf(proto)) {
+			const descriptor = Reflect.getOwnPropertyDescriptor(proto, key);
+			if (descriptor) return typeof descriptor.set === "function";
+		}
+		return false;
 	}
 
 	/**
