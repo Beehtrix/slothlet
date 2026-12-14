@@ -1875,6 +1875,14 @@ export class ApiManager extends ComponentBase {
 		if (!wrapper || WeakSetMethods.has(visited, wrapper)) return;
 		WeakSetMethods.add(visited, wrapper);
 		wrapper.____slothletInternal.removed = true;
+		// A node a reload parked under any node of the removed subtree is gone with it (#1452).
+		wrapper.___releaseParkedChildren(true);
+		// A lazy node under the removed one that a reload reset and nothing has loaded again would load its folder from disk
+		// when a held reference touches it: it is dead with the folder, as an eager node under it is (#1452).
+		if (wrapper.____slothletInternal.state?.materialized === false && String(wrapper.____slothletInternal.apiPath ?? "") !== root) {
+			wrapper.___invalidate();
+			return;
+		}
 		for (let ofIndex = 0, ofList = Objects.keys(wrapper); ofIndex < ofList.length; ofIndex++) {
 			const key = ofList[ofIndex];
 			if (isFrameworkReservedKey(key)) continue;
