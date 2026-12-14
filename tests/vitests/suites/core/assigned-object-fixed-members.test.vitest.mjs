@@ -85,7 +85,7 @@ export function runSteps(target, which) {
 		out.accessor = attempt(() => Reflect.defineProperty(target, "g", { get: () => 2 }));
 		out.after = ["k", "d", "g"].map((key) => describeMember(target, key));
 	} else if (which === "configurable") {
-		out.free = attempt(() => Object.defineProperty(target, "a", { value: 5, configurable: true }) === target);
+		out.free = attempt(() => Object.defineProperty(target, "a", { value: 5, writable: true, enumerable: true, configurable: true }) === target);
 		out.freeDescribed = describeMember(target, "a");
 		out.freeDeleted = attempt(() => delete target.a);
 	}
