@@ -82,7 +82,6 @@ describe.each(configs)("a definition on an object assigned below the root takes 
 	afterEach(async () => {
 		if (api?.shutdown) await api.shutdown();
 		api = null;
-		await new Promise((r) => setTimeout(r, 30));
 	});
 
 	/**

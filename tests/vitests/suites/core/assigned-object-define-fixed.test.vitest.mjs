@@ -183,7 +183,6 @@ describe.each(configs)("a definition that fixes a member, and a new member, of a
 	afterEach(async () => {
 		if (api?.shutdown) await api.shutdown();
 		api = null;
-		await new Promise((r) => setTimeout(r, 30));
 	});
 
 	/**
