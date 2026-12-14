@@ -252,4 +252,27 @@ describe.each(CONFIGS)("a run cannot keep a copy of a module's own Proxy ($mode,
 			expect(globalThis.PXCALLS.length).toBeGreaterThan(0);
 			expect(globalThis.PXCALLS.every((c) => c === "get")).toBe(true);
 		}));
+
+	it("A2: once the node's load has settled, a write to the module's own Proxy inside the run is refused and its members are read through the Proxy", async () =>
+		withRun(false, async (view) => {
+			// The first touch of the lazy node may come before its load settles; once it has (the await), the node answers
+			// through the Proxy: the members are read live, and the write is refused with nothing kept — the run cannot
+			// keep a copy of the module's own Proxy, whichever way the reader reached it.
+			const loaded = await view.m.px;
+			globalThis.PXCALLS.length = 0;
+			expect(loaded.side).toBe(1);
+			expect(globalThis.PXCALLS.length).toBeGreaterThan(0);
+			expect(globalThis.PXCALLS.every((c) => c === "get")).toBe(true);
+			globalThis.PXCALLS.length = 0;
+			let out;
+			try {
+				loaded.side = 7;
+				out = "accepted";
+			} catch (error) {
+				out = `refused ${error.code ?? error.name}`;
+			}
+			expect(out).toBe(`refused ${REFUSED}`);
+			expect(globalThis.PXCALLS.join(",") || "-").toBe("-");
+			expect(globalThis.PXT.px.store).toBe(1);
+		}));
 });
