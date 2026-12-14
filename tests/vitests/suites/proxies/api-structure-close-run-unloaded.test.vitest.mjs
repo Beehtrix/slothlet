@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T22:05:00-08:00 (1797228300)
+ *	@Last modified time: 2026-12-14T05:02:36-08:00 (1797253356)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -19,8 +19,10 @@
  * module's closing through its own `self` inside the run, and a closing through a reference kept from before the run are
  * all refused, in a full isolation as in a partial one, and a definition that would fix a member on it is refused too.
  * What the node turns out to be does not decide the answer. A close BELOW an unloaded folder is the instance's to judge,
- * not the run's: the stand-in queues it (what is below is not known yet) and the load refuses it, reports it, and leaves
- * the node open, as the lazy-queued suite pins for a close made outside a run.
+ * not the run's: through a partial view or a reference kept from before the run the stand-in queues it (what is below is
+ * not known yet) and the load refuses it, reports it, and leaves the node open, as the lazy-queued suite pins for a close
+ * made outside a run. Data below an unloaded file is not structure to a run at all, whatever the file turns out to hold:
+ * in a full isolation the run's own copy of it takes the close or the fixed definition, and the instance is untouched.
  * @module tests/vitests/suites/proxies/api-structure-close-run-unloaded
  */
 
@@ -165,27 +167,31 @@ describe.each(RUNTIMES)("closing an unloaded lazy node through a run ($runtime)"
 		expect("q" in api.top).toBe(false);
 	});
 
-	// Data below an unloaded file is the load's to judge, not the run's: what is below is not known yet, so the run's
-	// change queues on the file's stand-in and the load takes it where it lands — on data, as it stands. A chain below a
-	// node that has not loaded is not structure to the run, whatever the file turns out to hold.
+	// Data below an unloaded file is not structure to a run either way: the close is not the run's to refuse, whatever
+	// the file turns out to hold. What the full view reads below the unloaded file is the run's own copy of it, so the
+	// close closes the run's copy — as closing any run's copy of the api does — and the instance is untouched: its
+	// obj2 stays as the file defines it, and the load has nothing of the run's to take.
 	it.each([
 		["freeze", (node) => Object.isFrozen(node)],
 		["seal", (node) => Object.isSealed(node)],
 		["preventExtensions", (node) => !Object.isExtensible(node)]
-	])("Object.%s on data below an unloaded file in a full run is kept, and the load takes it", async (way, held) => {
+	])("Object.%s on data below an unloaded file in a full run closes the run's copy, and the instance is untouched", async (way, closed) => {
 		await load();
 		const seen = await api.slothlet.context.scope({
 			context: {},
 			isolation: "full",
 			self: true,
-			fn: (view) => answer(() => Object[way](view.data.obj2))
+			fn: (view) => {
+				const answered = answer(() => Object[way](view.data.obj2));
+				return [answered, closed(view.data.obj2)];
+			}
 		});
-		expect(seen).toBe("ok");
+		expect(seen).toEqual(["ok", true]);
 		await api.data;
-		expect(held(api.data.obj2)).toBe(true);
+		expect(closed(api.data.obj2)).toBe(false);
 	});
 
-	it("a non-configurable definition on data below an unloaded file in a full run is kept, and the load takes it", async () => {
+	it("a non-configurable definition on data below an unloaded file in a full run is held by the run's copy, and the instance is untouched", async () => {
 		await load();
 		const seen = await api.slothlet.context.scope({
 			context: {},
@@ -195,6 +201,6 @@ describe.each(RUNTIMES)("closing an unloaded lazy node through a run ($runtime)"
 		});
 		expect(seen).toEqual(["ok", 1]);
 		await api.data;
-		expect("q" in api.data.obj2).toBe(true);
+		expect("q" in api.data.obj2).toBe(false);
 	});
 });
