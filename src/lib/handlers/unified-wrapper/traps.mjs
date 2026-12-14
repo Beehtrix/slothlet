@@ -3803,7 +3803,7 @@ export function TrapsLayer(Base) {
 					if (
 						liveHeld !== null &&
 						liveHeld !== undefined &&
-						(typeof liveHeld === "object" || typeof liveHeld === "function") &&
+						typeof liveHeld === "object" &&
 						!Arrays.isArray(liveHeld) &&
 						!util.types.isProxy(liveHeld) &&
 						!MapMethods.has(FRAMEWORK_WRITES, wrapper) &&
