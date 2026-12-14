@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T22:33:43-08:00 (1797230023)
+ *	@Last modified time: 2026-12-14T06:43:30-08:00 (1797259410)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -190,6 +190,7 @@ let runtime_unwrapClassInstance,
 	isIntrinsic,
 	standInNode,
 	readGateDecision,
+	inspectHookReceiver,
 	FRAMEWORK_VIEW_TARGETS,
 	COMMON_READERS,
 	TYPED_ARRAY_READERS,
@@ -3545,24 +3546,16 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 					return asKept(() => {
 						const hook = shownInner.___valueInspectHook();
 						if (hook !== null) {
-							// The value's own hook runs once on the node, as plain JS runs it on the value it prints
-							// (#1400): the members an adopted node holds live on the node, so the hook reads them as
-							// a method called on it does, and what a module is handed is the node, whose own state
-							// is no module's to read (#1395). A hook a realm-intrinsic prototype supplies is the
-							// engine's own instead (URL, Headers...): it reads the brand the value carries, which no
-							// node does, so it runs on the value, as the value's own print does (#1400). A reader
-							// that may not call the node is refused first, and one refused a member of a built-in is
-							// shown the members, since the built-in's own hook prints its state as it is (#1400).
+							// The value's own hook runs once, with the receiver the reader's hold of the value answers
+							// it with (#1400 #1401): the node for the file's whole value and for a plain object's
+							// members, whose members the node holds; the value itself for a class instance's own
+							// state and for the engine's own print, whose brand no node carries (see
+							// inspectHookReceiver). A reader that may not call the node is refused first, and one
+							// refused a member of a built-in is shown the members, since the built-in's own hook
+							// prints its state as it is (#1400).
 							enforceCodeMember(shownInner, hook, null);
 							if (engineValue && memberRefused) return out;
-							const implProto = impl !== null && typeof impl === "object" ? Reflect.getPrototypeOf(impl) : null;
-							const onTheNode = !(
-								implProto !== null &&
-								implProto !== Objects.prototype &&
-								isIntrinsic(implProto) &&
-								impl[util.inspect.custom] === hook
-							);
-							const receiver = onTheNode ? shownInner.____slothletInternal.proxy : impl;
+							const receiver = inspectHookReceiver(shownInner, hook);
 							return shownInner.___runAccessor(() => Reflect.apply(hook, receiver, arguments), undefined, [], true);
 						}
 						// A built-in of the engine's own prints as Node formats the value (#1401), as plain JS
@@ -4272,6 +4265,7 @@ export function ViewsLayer(Base) {
 					enforceCodeMember = methods.rules.enforceCodeMember;
 					enforceRead = methods.rules.enforceRead;
 					readGateDecision = methods.read.gateDecision;
+					inspectHookReceiver = methods.inspect.hookReceiver;
 					frameworkViewOf = methods.framework.viewOf;
 					readOnBehalf = methods.read.onBehalf;
 					readWithAccess = methods.read.withAccess;

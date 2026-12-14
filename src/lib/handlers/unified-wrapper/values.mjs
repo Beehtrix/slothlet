@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T22:33:43-08:00 (1797230023)
+ *	@Last modified time: 2026-12-14T06:43:30-08:00 (1797259410)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2909,6 +2909,48 @@ function inspectReceiver(wrapper, thisArg = wrapper.____slothletInternal.proxy) 
 }
 
 /**
+ * Whether the node fronts the file's whole value — its `default` export — rather than a member of the file's
+ * namespace (#1400): the export the node's value was loaded as is the file's `default` one.
+ * @param {object} internal - The node's internal state.
+ * @returns {boolean} True for a file's whole value.
+ * @private
+ *
+ * @example
+ * frontsWholeValue(node.____slothletInternal); // true for `export default {…}` of a file of its own
+ */
+function frontsWholeValue(internal) {
+	const path = internal.exportPath;
+	return Arrays.isArray(path) && path.length === 1 && path[0] === "default";
+}
+
+/**
+ * What `this` is in a node's value's own inspect hook for a module's ask (#1400 #1401). A hook a realm-intrinsic
+ * prototype supplies is the engine's own (URL, Headers and the rest): it reads the brand the value carries, which no
+ * node does, so it runs on the value, as the value's own print does. The file's whole value runs it once on the node,
+ * what the module is handed, whose members it holds. A member of a file's namespace runs it with the receiver plain
+ * JS gives it: the node for a plain object, whose members the node holds, the value itself for a class instance,
+ * whose own state no node carries (#1401).
+ * @param {object} wrapper - The node's wrapper.
+ * @param {Function} hook - The value's own hook.
+ * @returns {*} The receiver.
+ * @private
+ *
+ * @example
+ * const receiver = inspectHookReceiver(wrapper, hook);
+ * return Reflect.apply(hook, receiver, args);
+ */
+function inspectHookReceiver(wrapper, hook) {
+	const internal = wrapper.____slothletInternal;
+	const impl = internal.impl;
+	if (impl !== null && typeof impl === "object" && !util.types.isProxy(impl)) {
+		const implProto = Reflect.getPrototypeOf(impl);
+		if (implProto !== null && implProto !== Objects.prototype && isIntrinsic(implProto) && impl[util.inspect.custom] === hook) return impl;
+	}
+	if (frontsWholeValue(internal)) return internal.proxy;
+	return inspectReceiver(wrapper);
+}
+
+/**
  * A function named as `hook` is, which returns the receiver it is called on.
  * @param {Function} hook - The hook the function stands in for.
  * @returns {Function} The function.
@@ -3059,19 +3101,11 @@ function inspectShown(wrapper, args, forModule = wrapper.___inspectReaderIsModul
 			if (!forModule) return ownHookShown(wrapper, own, inspectReceiver(wrapper), args);
 			try {
 				enforceCodeMember(wrapper, own, null);
-				// A hook a realm-intrinsic prototype supplies is the engine's own (URL, Headers...): it reads the
-				// brand the value carries, which no node does, so it runs on the value, as the value's own print
-				// does (#1400). A hook of the value's own, or one a prototype of the module's own supplies, runs
-				// once on the node (#1400): what a module is handed is the node, and its members live there.
-				const impl = internal.impl;
-				const implProto = impl !== null && typeof impl === "object" ? Reflect.getPrototypeOf(impl) : null;
-				const onTheNode = !(
-					implProto !== null &&
-					implProto !== Objects.prototype &&
-					isIntrinsic(implProto) &&
-					impl[util.inspect.custom] === own
-				);
-				return ownHookShown(wrapper, own, onTheNode ? wrapper.____slothletInternal.proxy : impl, args);
+				// A module's ask runs the hook once, with the receiver the reader's hold of the value answers it
+				// with (#1400 #1401): the node for the file's whole value and for a plain object's members, the
+				// value itself for a class instance's own state and for the engine's own print (see
+				// inspectHookReceiver).
+				return ownHookShown(wrapper, own, inspectHookReceiver(wrapper, own), args);
 			} catch (error) {
 				if (error?.code !== "PERMISSION_DENIED") throw error;
 			}
@@ -3328,12 +3362,12 @@ function defineProxyInspect(wrapper, target) {
 				if (own !== null) {
 					try {
 						enforceCodeMember(wrapper, own, null);
-						// A module's ask runs the hook once on the node, whoever the value belongs to (#1400); the
-						// host's ask runs it on the receiver plain JS gives it (#1395).
+						// A module's ask runs the hook once, with the receiver the reader's hold of the value answers
+						// it with (#1400 #1401); the host's ask runs it on the receiver plain JS gives it (#1395).
 						return ownHookShown(
 							wrapper,
 							own,
-							wrapper.___inspectReaderIsModule() ? wrapper.____slothletInternal.proxy : inspectReceiver(wrapper),
+							wrapper.___inspectReaderIsModule() ? inspectHookReceiver(wrapper, own) : inspectReceiver(wrapper),
 							args
 						);
 					} catch (error) {
@@ -3532,6 +3566,7 @@ export function ValuesLayer(Base) {
 					label: inspectLabel,
 					shown: inspectShown,
 					receiver: inspectReceiver,
+					hookReceiver: inspectHookReceiver,
 					ownHook: ownHookShown,
 					safe: inspectSafe,
 					stable: stableShown,

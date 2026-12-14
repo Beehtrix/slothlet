@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T22:36:08-08:00 (1797230168)
+ *	@Last modified time: 2026-12-14T06:47:06-08:00 (1797259626)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -127,9 +127,9 @@ describe.each(permMatrix)(
 			expect(await api.guest.probe("vals.own")).toBe("OWN-HOOK-TEXT");
 		});
 
-		it("a class whose hook reads a private field throws on a module's print: the hook runs on the node, whose state is no module's to read (#1400)", async () => {
+		it("a class whose hook reads a private field answers what plain JS prints (#1400)", async () => {
 			api = await apiFor({ permissions, mode, runtime });
-			await expect(api.guest.probe("site.hidden")).rejects.toThrow(TypeError);
+			expect(await api.guest.probe("site.hidden")).toBe("hidden s");
 		});
 
 		it("a URL prints the full string plain JS prints, lazy and eager alike (#1400)", async () => {
