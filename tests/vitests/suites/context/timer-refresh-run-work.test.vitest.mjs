@@ -78,7 +78,8 @@ describe.each([
 				}, 20);
 			});
 		});
-		await new Promise((resolve) => setTimeout(resolve, 60));
+		// A fixed drain: the run returned no promise, and nothing signals the release of its copy, which follows the timer by a few turns.
+		for (let turn = 0; turn < 4; turn++) await new Promise((resolve) => setImmediate(resolve));
 		expect(runCopyCounts().runs).toBe(before);
 	});
 });
