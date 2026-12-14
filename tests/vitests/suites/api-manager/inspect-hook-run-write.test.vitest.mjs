@@ -19,9 +19,10 @@
  * @description
  * Through a full-isolation run's view, a hook read off the node and called (`view.v.wrC[custom](2, {}, util.inspect)`)
  * takes the receiver a method call takes, so its write stays in the run: the run reads the changed value and the app,
- * after the run, reads the value as it was. A class with a `#private` field gets what its method call gets. The method call
- * is made on a fresh instance for comparison. Eager and lazy,
- * async and live, permissions off and on. A print through a run's view and a module's print inside a run are not asserted
+ * after the run, reads the value as it was. A class with a `#private` field gets what its method call gets, one that writes
+ * and then reads a `#private` field included, and a `#private` hook that returns `this` hands back the run's view, not the
+ * instance. The hook of a URL and of a Headers is called without throwing and leaves the value as it was. The method call
+ * is made on a fresh instance for comparison. Eager and lazy, async and live, permissions off and on. A print through a run's view and a module's print inside a run are not asserted
  * here (#1542, #1543).
  */
 
@@ -132,6 +133,7 @@ describe.each(CONFIGS)(
 		});
 
 		afterAll(async () => {
+			delete globalThis.__rawRet;
 			if (api?.slothlet?.shutdown) await api.slothlet.shutdown();
 			await rm(base, { recursive: true, force: true });
 		});
