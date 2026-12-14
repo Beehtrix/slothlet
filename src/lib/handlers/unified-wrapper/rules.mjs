@@ -305,6 +305,8 @@ function refuseWriteWithoutStanding(slothlet, owner, reader, prop) {
 	if (reader !== UNATTRIBUTED_READER && owner) {
 		// Held to the reader, the write meets the reader's write rules as well as its ownership (#625).
 		if (slothlet.handlers.apiManager.mayWrite(parts, reader)) return slothlet.handlers.apiManager.assertOwnedWrite(parts, reader);
+		// A change the reader may not make is refused as an ordinary call of the reader's module is: by what it does not own.
+		slothlet.handlers.apiManager.assertOwnedWrite(parts, reader);
 	}
 	throw new slothlet.SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
 }

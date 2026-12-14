@@ -245,7 +245,7 @@ describe.each(combos)(
 			it.each(["e", "c", "ei"])("%s: a change below another module's member is refused", (who) => {
 				for (const tag of ["flow", ...KINDS.filter(() => who !== "ei").map((kind) => `flow-${kind}`)]) {
 					for (const [route, got] of Object.entries(answers(hits, who, tag, BELOW))) {
-						expect(got, `${who} ${tag} ${route}`).toEqual([expect.stringMatching(/^(LOOSE_SET_NOT_OWNED|CONTEXT_NOT_ACTIVE_SELF)$/)]);
+						expect(got, `${who} ${tag} ${route}`).toEqual(["LOOSE_SET_NOT_OWNED"]);
 					}
 				}
 			});
