@@ -77,6 +77,15 @@ describe.each(CONFIGS)("a module and its own private members ($mode, $runtime)",
 		expect(await api.m.data.ownProto({ p: 1 })).toBe(true);
 	});
 
+	// The issue's own case: setting the prototype of a node that fronts a module's own Proxy over data holding a private
+	// member. The privacy answer no longer refuses it, but the node's `setPrototypeOf` answers false for a Proxy export, so
+	// the write throws a `TypeError` where plain JavaScript sets the prototype through the Proxy's own trap. Routing it to the
+	// module's Proxy trap is #1394; its change makes this row pass, and `it.fails` then flips to a plain `it`.
+	it.fails("lets the module change the prototype of its own Proxy node (#1394)", async () => {
+		await build();
+		expect(await api.m.def.ownProto({ p: 1 })).toBe(true);
+	});
+
 	it("refuses a module that does not own the node its private member", async () => {
 		await build();
 		await expect(Promise.resolve().then(() => api.other.reader.foreignV())).rejects.toMatchObject({ code: "PERMISSION_DENIED" });

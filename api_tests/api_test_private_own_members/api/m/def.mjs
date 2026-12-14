@@ -50,3 +50,13 @@ export function ownN(value) {
 export function ownV() {
 	return self.m.def._v;
 }
+
+/**
+ * Change the prototype of the module's own node.
+ * @param {object} proto - The prototype.
+ * @returns {boolean} Whether it was set.
+ */
+export function ownProto(proto) {
+	Object.setPrototypeOf(self.m.def, proto);
+	return true;
+}

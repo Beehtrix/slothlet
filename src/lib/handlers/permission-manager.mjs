@@ -4035,10 +4035,12 @@ export class PermissionManager extends ComponentBase {
 	 * @private
 	 *
 	 * @description
-	 * Both owners are the ownership registry's current owner of the exact path, the identity the owner grant reads: the
-	 * base module for the initial load, an `api.add()`'s moduleID (given or generated) for what it composed, and the
-	 * add's moduleID for an in-memory object leaf. A caller with no path (the host) or a path nothing owns has no
-	 * module, so it is refused here and left to the host policy.
+	 * Both owners are the ownership registry's current owner of the path, or of the nearest path above it that has one
+	 * (see {@link PermissionManager#registeredOwner}): a member a value holds has no entry of its own and belongs to the
+	 * node that holds it. The identity is the one the owner grant reads: the base module for the initial load, an
+	 * `api.add()`'s moduleID (given or generated) for what it composed, and the add's moduleID for an in-memory object
+	 * leaf. A caller with no path (the host) or a path nothing at or above owns has no module, so it is refused here and
+	 * left to the host policy.
 	 */
 	#privateOwner(callerPath, targetPath) {
 		const ownership = this.slothlet.handlers?.ownership;
