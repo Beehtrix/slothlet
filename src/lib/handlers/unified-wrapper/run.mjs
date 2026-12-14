@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T01:21:28-08:00 (1797240088)
+ *	@Last modified time: 2026-12-14T06:27:47-08:00 (1797258467)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -173,6 +173,8 @@ let trustedRootOwn,
 	enforceRead,
 	registerRunView,
 	isLazyStandIn,
+	isModuleProxy,
+	isModuleStandIn,
 	rootGate,
 	sameLookup,
 	FRAMEWORK_MEMBERS,
@@ -5022,7 +5024,15 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			}
 			const entry = own(prop);
 			if (entry !== undefined) {
-				if (entry.op === "delete") return undefined;
+				if (entry.op === "delete") {
+					// The view reports the member gone: what the instance held itself there is shadowed by the delete, and
+					// the chain the value inherits from answers, as it does on the plain object (#1445). A run opened in
+					// this one reads the chain off the node the outer view fronts (#1445).
+					const version = snapshotOf();
+					const inherited = inheritedAtStart(instanceNodeOf(real), version, snap, prop, true);
+					if (inherited !== undefined && inherited.found) return inheritedRead(prop, inherited.from, receiver);
+					return undefined;
+				}
 				if (entry.op === "define" && !("value" in entry.descriptor)) {
 					// While runs borrow nodes: the getter is the run's own, held to the member's path, and run as the node's module, as an
 					// accessor defined on a node is, outside the view's trap (#936). No node member is read: a getter the node holds
@@ -5110,9 +5120,15 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				if (held === undefined) {
 					// What the node did not hold itself it inherited from the prototypes it inherited from then: read there when
 					// that answers otherwise now, and through the node when it answers the same.
-					const inherited = inheritedAtStart(real, version, snap, prop, true);
+					const inherited = inheritedAtStart(instanceNodeOf(real), version, snap, prop, true);
 					if (inherited !== undefined && !inherited.same) return inheritedRead(prop, inherited.from, receiver);
-					if ((inherited === undefined || !inherited.found) && holdsOwnMember(real, prop)) {
+					// A member the chain still answers as it did, that is an accessor there, runs its getter with the view as
+					// `this`, as plain JS reads it: what the run's setter wrote is what the getter reads (#1445).
+					if (inherited !== undefined && inherited.found) {
+						const described = Reflect.getOwnPropertyDescriptor(inherited.from, prop);
+						if (described !== undefined && typeof described.get === "function") return inheritedRead(prop, inherited.from, receiver);
+					}
+					if ((inherited === undefined || !inherited.found) && holdsOwnMember(instanceNodeOf(real), prop)) {
 						gateShadow(prop, undefined);
 						return undefined;
 					}
@@ -5147,10 +5163,20 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				// reads as it was then.
 				const inherited = inheritedAtStart(real, null, snap, prop, false);
 				if (inherited !== undefined && !inherited.same) return inheritedRead(prop, inherited.from, receiver);
+				// A member the chain still answers as it did, that is an accessor there, runs its getter with the view as
+				// `this`, as plain JS reads it (#1445).
+				if (inherited !== undefined && inherited.found) {
+					const described = Reflect.getOwnPropertyDescriptor(inherited.from, prop);
+					if (described !== undefined && typeof described.get === "function") return inheritedRead(prop, inherited.from, receiver);
+				}
 			}
 			let value = WeakMapMethods.has(RUN_OF_VIEW, real)
-				? readThroughOuter(() => Reflect.get(real, prop))
-				: throughRunView(() => Reflect.get(real, prop));
+				? // A run opened in this one reads through the outer run's view as of its start on it; a getter the chain
+					// holds runs with the receiver of the read as `this`, as plain JavaScript reads it (#1445).
+					readThroughOuter(() => Reflect.get(real, prop, receiver))
+				: // A getter the chain holds runs with the receiver of the read as `this` here too (#1445). The reads the
+					// snapshot answers above already do (see inheritedRead); this is the read the snapshot does not reach.
+					throughRunView(() => Reflect.get(real, prop, receiver));
 			// A member of the instance's root is handed to a reader as `self` hands it: a view keeping who read it.
 			if (atInstanceRoot && typeof prop === "string" && !SetMethods.has(RUN_FRAMEWORK_ROOTS, prop)) value = selfView(value);
 			if (value === undefined && below(prop)) return viewAt(concatLists(parts, [prop]), undefined, true, host);
@@ -5350,34 +5376,89 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					: op === "define"
 						? Reflect.defineProperty(target, prop, payload)
 						: Reflect.deleteProperty(target, prop);
-			if (forked()) return apply(current());
-			// A node the run wrote is the run's own: the change is made on it, by its own checks.
-			if (local && real !== undefined) return apply(real);
 			// Writing a setter is a write at its path, held to the ownership and access rules as a write to a data member is.
 			// A setter the module's object holds — itself, or one the instance inherits from its class chain (#1445) — runs
 			// with the view as `this`, so what it writes stays in the run: the write is held to the node's ownership and
 			// call checks as any setter write is, and never becomes an own data member of the run's copy. A member the
 			// instance holds itself, or one the chain holds as data, stays a data write.
 			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade) {
-				const accessor = viewAccessor(real, prop);
-				// A prototype the run gave the node decides the inherited lookup for its reads, which a plain walk of the
-				// value's own chain does not follow: an inherited write under one keeps the data-write path it took.
-				const inherited =
-					accessor === null && given() === null && real !== undefined && real !== null && !holdsOwnMember(real, prop)
-						? inheritedWriteAccessor(real, prop)
-						: null;
-				if (accessor !== null || inherited != null) {
-					const holder = nodeWrapperOf(real);
-					if (holder !== null) assertOwnedWrite(holder, prop);
-				}
-				const held = accessor ?? inherited;
-				if (held != null) {
-					if (typeof held.set !== "function") return false;
+				// What the run holds of the node decides the lookup as the instance's own members do (#1445): a member the
+				// run defined is its own to write, one it deleted is gone, and a prototype it gave the node decides what the
+				// write reaches, as a write on a receiver is (see receiverSet).
+				const recorded = own(prop);
+				// The node the view reads through: for a run opened in this one, the instance behind the outer run's view,
+				// whose chain the receiver's own chain ends in (#1445, see instanceNodeOf).
+				const effective = instanceNodeOf(real);
+				// An accessor the run defined is the run's own, which the node holds nothing of: its setter runs on the view.
+				if (recorded !== undefined && recorded.op === "define" && !("value" in recorded.descriptor)) {
+					if (typeof recorded.descriptor.set !== "function") return false;
 					mayWriteSetter(prop, payload);
-					runViewAccessor(held, held.set, view, [payload]);
+					runSetter(recorded.descriptor.set, view, payload);
 					return true;
 				}
+				if (recorded === undefined || recorded.op === "delete") {
+					// A run opened in this one writes through the outer run's view of the node, which is the receiver's own
+					// chain: what that view reports the member as decides the write, as a write on a receiver is — an
+					// accessor it holds runs with the receiver kept, a member it holds as data takes the write on the
+					// receiver, and a member it reports gone hands the write to the chain beyond it (#1445).
+					let outerData = false;
+					if (given() === null && !closed() && WeakMapMethods.has(RUN_OF_VIEW, real)) {
+						const held = Reflect.getOwnPropertyDescriptor(real, prop);
+						if (held !== undefined && !("value" in held)) {
+							if (typeof held.set !== "function") return false;
+							mayWriteSetter(prop, payload);
+							runSetter(held.set, view, payload);
+							return true;
+						}
+						if (held !== undefined) {
+							if (!held.writable) return false;
+							// The write lands on the receiver: this run's own data to keep, below.
+							outerData = true;
+						}
+					}
+					if (!outerData) {
+						if (recorded === undefined) {
+							const accessor = viewAccessor(effective, prop);
+							if (accessor !== null) {
+								const holder = nodeWrapperOf(effective);
+								if (holder !== null) assertOwnedWrite(holder, prop);
+								if (typeof accessor.set !== "function") return false;
+								mayWriteSetter(prop, payload);
+								runViewAccessor(accessor, accessor.set, view, [payload]);
+								return true;
+							}
+						}
+						// A member the instance holds itself, that the run neither defined nor deleted, is the run's data to
+						// write, below. One the run deleted is shadowed by the delete: the chain answers, as the read of it
+						// does (#1445).
+						if (!(recorded === undefined && effective !== undefined && effective !== null && holdsOwnMember(effective, prop))) {
+							const gave = given();
+							// A prototype the run gave the node decides what the write reaches: it forwards to it with the
+							// view kept as the receiver. A member it holds there as an accessor (or one it holds nothing of,
+							// where the write walks its own chain) takes the holder's call check first, as an own accessor's
+							// write does; one it holds as data takes the write as a data write does (#1445).
+							if (gave !== null) {
+								const gaveDescribed = Reflect.getOwnPropertyDescriptor(gave.prototype, prop);
+								if (gaveDescribed === undefined || !("value" in gaveDescribed)) mayWriteSetter(prop, payload);
+								return asUserCode(slothlet, () => Reflect.set(gave.prototype, prop, payload, view));
+							}
+							const inherited = effective !== undefined && effective !== null ? inheritedWriteAccessor(effective, prop) : null;
+							if (inherited != null) {
+								const holder = nodeWrapperOf(effective);
+								if (holder !== null) assertOwnedWrite(holder, prop);
+								if (typeof inherited.set !== "function") return false;
+								mayWriteSetter(prop, payload);
+								runViewAccessor(inherited, inherited.set, view, [payload]);
+								return true;
+							}
+						}
+					}
+				}
+				// A member the run defined as data, or one the instance holds itself, stays a data write, below.
 			}
+			if (forked()) return apply(current());
+			// A node the run wrote is the run's own: the change is made on it, by its own checks.
+			if (local && real !== undefined) return apply(real);
 			let sink = delegatedRunSink ?? ((made) => keep(parts, prop, made));
 			// A change to an array is made on the run's own copy of it, once the node has let it through.
 			if (arrayView && delegatedRunSink === null) {
@@ -5490,19 +5571,41 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const version = snapshotOf();
 			const atStart = version !== null ? inheritedAtStart(node, version, snap, prop, true) : undefined;
 			if (atStart !== undefined && atStart.found) {
+				// A Proxy the chain held at start answers for itself, as the walk below stops for one (#1445): nothing of
+				// it runs as a write's accessor.
+				if (
+					util.types.isProxy(atStart.from) &&
+					(isModuleProxy(atStart.from) || isModuleStandIn(atStart.from) || isCompositionLayer(atStart.from))
+				)
+					return undefined;
 				const described = Reflect.getOwnPropertyDescriptor(atStart.from, prop);
 				if (described === undefined || "value" in described) return undefined;
 				return { wrapper, set: described.set };
 			}
 			// The chain the value itself inherits from, read off the impl: the node's and the run view's prototypes are
 			// gated reads (a class's prototype is the module's code, held to the call of the node), and a write lookup
-			// reads descriptors only.
+			// reads descriptors only. A Proxy on the chain answers for itself: its traps are the module's code (see
+			// isModuleProxy), so nothing of it runs as a write's accessor — the walk stops there, and the member is
+			// written as data. A view of slothlet's own that is not a wrapper's own forwards: its descriptors are the
+			// node's, read without running module code (#1445).
 			for (
 				let at = Reflect.getPrototypeOf(impl);
-				at !== null && !isLanguagePrototype(at) && !util.types.isProxy(at) && resolveWrapper(at) === null;
+				at !== null &&
+				!isLanguagePrototype(at) &&
+				!(util.types.isProxy(at) && (isModuleProxy(at) || isModuleStandIn(at) || isCompositionLayer(at))) &&
+				resolveWrapper(at) === null;
 				at = Reflect.getPrototypeOf(at)
 			) {
-				const described = Reflect.getOwnPropertyDescriptor(at, prop);
+				let described;
+				try {
+					described = Reflect.getOwnPropertyDescriptor(at, prop);
+				} catch {
+					// A holder that refuses to be described is written as data: the walk takes no accessor from it. Plain
+					// JavaScript would surface the trap's exception here; the write is kept inside the run instead — a
+					// divergence from the plain twin, on purpose: the walk is a lookup, and a refusing holder gives it
+					// nothing to run.
+					return undefined;
+				}
 				if (described === undefined) continue;
 				return "value" in described ? undefined : { wrapper, set: described.set };
 			}
@@ -7146,6 +7249,8 @@ export function RunLayer(Base) {
 					enforceRead = methods.rules.enforceRead;
 					registerRunView = methods.rules.registerRunView;
 					isLazyStandIn = methods.is.lazyStandIn;
+					isModuleProxy = methods.is.moduleProxy;
+					isModuleStandIn = methods.is.moduleStandIn;
 					rootGate = methods.root.gate;
 					sameLookup = methods.nodes.sameLookup;
 					FRAMEWORK_MEMBERS = methods.views.FRAMEWORK_MEMBERS;
