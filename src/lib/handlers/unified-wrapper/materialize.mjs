@@ -769,22 +769,21 @@ function replayWrites(node, ops) {
 	const top = node.____slothletInternal.proxy ?? node;
 	for (let index = 0; index < ops.length; index++) {
 		const op = ops[index];
-		let target = top;
-		for (let step = 0; step < op.path.length && target !== undefined; step++) {
-			const descriptor =
-				target !== null && (typeof target === "object" || typeof target === "function")
-					? Reflect.getOwnPropertyDescriptor(target, op.path[step])
-					: undefined;
-			target = descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
-		}
-		if (target === undefined || target === null || (typeof target !== "object" && typeof target !== "function")) continue;
-		if (op.reorder === true) {
-			if (!canTakeOff(target, op.key, op.kind === "define")) continue;
-			Reflect.deleteProperty(target, op.key);
-		}
 		let done = false;
 		let cause;
+		// The walk to the member and the write are one step: either can run code of the caller's object (a getter, a Proxy trap), and
+		// one that throws is reported and left, and the writes after it still go on.
 		try {
+			let target = top;
+			// Read as a plain assignment reads each member on its way (`get`), so a getter or a trap runs as it would there.
+			for (let step = 0; step < op.path.length && target !== undefined; step++)
+				target =
+					target !== null && (typeof target === "object" || typeof target === "function") ? Reflect.get(target, op.path[step]) : undefined;
+			if (target === undefined || target === null || (typeof target !== "object" && typeof target !== "function")) continue;
+			if (op.reorder === true) {
+				if (!canTakeOff(target, op.key, op.kind === "define")) continue;
+				Reflect.deleteProperty(target, op.key);
+			}
 			if (op.kind === "delete") done = Reflect.deleteProperty(target, op.key);
 			else if (op.kind === "set") done = Reflect.set(target, op.key, assignedValue(op.value));
 			else

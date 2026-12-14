@@ -47,7 +47,7 @@ function writeHeld(version, fail = false) {
 		version === "v1"
 			? `globalThis[Symbol.for("slothlet.test.i1486.heldStarted")]?.();\nawait globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\n${fail ? 'throw new Error("held file fails");\n' : ""}`
 			: "";
-	const gated = `${gate}const traps = (globalThis[Symbol.for("slothlet.test.i1486.traps")] ??= { deletes: 0 });\nexport const px = new Proxy({}, { deleteProperty(target, key) { traps.deletes++; return Reflect.deleteProperty(target, key); } });\nexport const x = { a: { b: { c: {} } } };\nexport const ax = { set y(v) { this._y = v; }, get y() { return this._y; } };\nexport const s0 = 1;\nexport const wide = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => ["k" + index, {}]));\nexport function v() {\n\treturn "${version}";\n}\n`;
+	const gated = `${gate}const traps = (globalThis[Symbol.for("slothlet.test.i1486.traps")] ??= { deletes: 0 });\nexport const px = new Proxy({}, { deleteProperty(target, key) { traps.deletes++; return Reflect.deleteProperty(target, key); } });\nexport const x = { a: { b: { c: {} } } };\nexport const ax = { set y(v) { this._y = v; }, get y() { return this._y; } };\nexport const s0 = 1;\nexport const px2 = new Proxy([1, 2, 3], { getOwnPropertyDescriptor(t, k) { if (k === "0" && "${version}" === "v2" && globalThis[Symbol.for("slothlet.test.i1486.hostile")]) throw new Error("hostile array"); return Reflect.getOwnPropertyDescriptor(t, k); } });\nexport const wide = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => ["k" + index, {}]));\nexport function v() {\n\treturn "${version}";\n}\n`;
 	for (const file of [path.join(HELD_ROOT, "mnt", "q", "w.mjs"), path.join(HELD_ROOT, "mnt", "r", "deep", "w.mjs")]) {
 		mkdirSync(path.dirname(file), { recursive: true });
 		writeFileSync(file, gated);
@@ -404,7 +404,7 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 		});
 
 		it.each(["full", "partial"])(
-			"leaves a write made in a %s-isolation run on the successor out of the instance, as eager does (reload mnt.o)",
+			"treats a write made in a %s-isolation run on the successor as eager does (reload mnt.o)",
 			async (isolation) => {
 				let held;
 				const answer = (w) => ({ n: w.n, y: held?.y, own: Object.keys(held ?? {}) });
@@ -454,26 +454,54 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			expect(lazy).toEqual(["k", "acc"]);
 		});
 
-		it("warns when the hand-over to the successor fails on a caller's object, and the load itself ends (reload mnt.o)", async () => {
-			const HOSTILE = Symbol.for("slothlet.test.i1486.hostile");
-			// The object queued on the node answers a read of one of its members by throwing, once the flag is up: the hand-over
-			// walks from the node to the member a write was made below, through the node over this object.
+		it("reports a replayed write whose walk throws, and goes on with the writes after it, as eager orders them (reload mnt.o)", async () => {
+			// The object queued on the node throws when the walk to a member below it reads `a`, once it is armed.
+			let armed = false;
 			const hostile = new Proxy(
 				{},
 				{
-					getOwnPropertyDescriptor(target, key) {
-						if (globalThis[HOSTILE]) throw new Error("hostile object");
-						return Reflect.getOwnPropertyDescriptor(target, key);
+					get(target, key, receiver) {
+						if (armed && key === "a") throw new Error("hostile object");
+						return Reflect.get(target, key, receiver);
 					}
 				}
 			);
+			const { lazy, eager, refused } = await againstEager(
+				(w) => {
+					w.x = hostile;
+					w.k = "K";
+				},
+				(w) => {
+					try {
+						w.x.a.b.z = 1;
+					} catch {
+						// The twin has no such member on the object queued on it; its write is a plain-JS throw.
+					}
+					w.s = "S";
+					armed = true;
+				},
+				(w) => Object.keys(w).filter((key) => key === "k" || key === "s")
+			);
+			expect(lazy).toEqual(eager.answer);
+			expect(lazy).toEqual(["k", "s"]);
+			expect(refused).toBeGreaterThan(0);
+			const refusals = api.slothlet.warnings.get().filter((warning) => warning.code === "WARNING_LAZY_WRITE_REFUSED");
+			expect(refusals.map((warning) => warning.details.path.join("."))).toContain("mnt.q.w.x.a.b.z");
+			expect(refusals.map((warning) => warning.details.key)).toContain("WARNING_LAZY_WRITE_REFUSED_REPLAYED");
+		});
+
+		it("warns when the hand-over to the successor fails, the load itself ends, and a held reference follows the successor (reload mnt.o)", async () => {
+			const HOSTILE = Symbol.for("slothlet.test.i1486.hostile");
+			// An array member of the new file that the module wraps in a Proxy: reading its own members back to keep them runs the
+			// module's trap, which throws once the flag is up.
+			let held;
 			try {
-				await raceWithSuccessor(
+				held = await raceWithSuccessor(
 					(w) => {
-						w.x = hostile;
+						w.k = "K";
 					},
 					(w) => {
-						w.x.a.b.z = 1;
+						w.px2[0] = 9;
 						globalThis[HOSTILE] = true;
 					}
 				);
@@ -482,8 +510,8 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			}
 			const failed = api.slothlet.warnings.get().filter((warning) => warning.code === "WARNING_LAZY_REPOINT_FAILED");
 			expect(failed.length).toBeGreaterThan(0);
-			expect(failed[0].cause?.message).toBe("hostile object");
-			// The load itself ended: the node answers, and a reference held to it follows the successor.
+			expect(failed[0].cause?.message).toBe("hostile array");
+			expect(await held.w.v()).toBe("v2");
 			expect(await api.mnt.q.w.v()).toBe("v2");
 		});
 
@@ -689,6 +717,8 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			await api.slothlet.api.add("a", path.join(HELD_ROOT, "a"), { id: "a" });
 			await api.slothlet.api.add("b", path.join(HELD_ROOT, "b"), { id: "b" });
 			await api.mnt;
+			// The reference held to the node that is loading: the load it waits on ends when the gate opens.
+			const held = api.mnt.q;
 			await startGatedLoad(() => api[starter].start());
 			api.mnt.q.w.x.z = "A";
 			writeHeld("v2");
@@ -697,17 +727,19 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			await api[writer].write();
 			delete globalThis[HELD_GATE];
 			open();
-			await settled(api.mnt.q.w);
+			await settled(held.w);
 		}
 
 		it("lands a write module a made on the successor when module b, which a deny names, finishes the load (reload mnt.o)", async () => {
 			await modulesRace("b", "a", "b");
 			expect(api.mnt.q.w.x.y).toBe("B");
+			expect(Object.keys(api.mnt.q.w.x)).toEqual(["a", "z", "y"]);
 		});
 
 		it("lands a write module b made on the successor when module a, which a deny names, finishes the load (reload mnt.o)", async () => {
 			await modulesRace("a", "b", "a");
 			expect(api.mnt.q.w.x.y).toBe("B");
+			expect(Object.keys(api.mnt.q.w.x)).toEqual(["a", "z", "y"]);
 		});
 
 		it("refuses with a warning a queued write the successor's frozen member can no longer take (reload mnt.o)", async () => {
