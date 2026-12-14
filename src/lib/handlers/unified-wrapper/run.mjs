@@ -5387,12 +5387,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			}
 			let sink = delegatedRunSink ?? ((made) => keep(parts, prop, made));
 			if (refusesFixed) {
-				sink = () =>
-					refuseStructureClose(
-						slothlet,
-						"STRUCTURE_CLOSE_WHERE_DEFINE_VIEW",
-						concatLists(parts, [String(prop)])
-					);
+				sink = () => refuseStructureClose(slothlet, "STRUCTURE_CLOSE_WHERE_DEFINE_VIEW", concatLists(parts, [String(prop)]));
 			}
 			// A change to an array is made on the run's own copy of it, once the node has let it through.
 			if (arrayView && delegatedRunSink === null) {

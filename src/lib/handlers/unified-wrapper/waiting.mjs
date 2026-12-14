@@ -1241,7 +1241,9 @@ export function WaitingLayer(Base) {
 						if (Reflect.isExtensible(target) && standInIsStructure(wrapper, propChain, true))
 							refuseStructureClose(
 								wrapper.____slothlet,
-								wrapper.____slothletInternal.state.materialized ? "STRUCTURE_CLOSE_WHERE_CLOSING_NODE" : "STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED",
+								wrapper.____slothletInternal.state.materialized
+									? "STRUCTURE_CLOSE_WHERE_CLOSING_NODE"
+									: "STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED",
 								nodePath()
 							);
 						// Freeze, seal, and preventExtensions all reach a proxy as this one operation, then define its members. The
