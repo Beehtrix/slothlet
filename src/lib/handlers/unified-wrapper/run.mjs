@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T17:29:23-08:00 (1797211763)
+ *	@Last modified time: 2026-12-13T20:31:59-08:00 (1797222719)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5375,6 +5375,11 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (local && real !== undefined) {
 				refuseRunProxyChange(real);
 				return apply(real);
+			}
+			// Writing a setter is a write at its path, held to the ownership and access rules as a write to a data member is.
+			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade && viewAccessor(real, prop) !== null) {
+				const holder = nodeWrapperOf(real);
+				if (holder !== null) assertOwnedWrite(holder, prop);
 			}
 			// A setter the module's object holds runs with the view as `this`, so what it writes stays in the run.
 			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade) {
