@@ -380,7 +380,7 @@ This option is experimental and not fully supported. The problems listed below a
 **What does not depend on it**
 
 - Plain data and functions that a module exports (an object, an array, a class instance, a `Map`, a function) can be frozen with the option on or off. On Node 26, `util.inspect` prints frozen plain data as `Proxy(...)` ([#1384](https://github.com/CLDMV/slothlet/issues/1384)).
-- Freezing `api.slothlet` is refused, with the option on or off.
+- `api.slothlet` closes as on any object, with the option on or off; the option decides the closing of the api root and its nodes only.
 
 **What works**
 

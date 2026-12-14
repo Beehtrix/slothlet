@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T20:47:51-08:00 (1797223671)
+ *	@Last modified time: 2026-12-13T21:02:59-08:00 (1797224579)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -218,7 +218,7 @@ describe.each(CONFIGS)("api.mutations.freeze ($mode, $runtime)", ({ mode, runtim
 			await api.slothlet.reload();
 			expect(closeNamed(api)).toBe(expected);
 			globalThis.__structureCloseFail = true;
-			await expect(api.slothlet.reload()).rejects.toBeDefined();
+			await expect(api.slothlet.reload()).rejects.toThrow("the load fails on purpose");
 			delete globalThis.__structureCloseFail;
 			expect(closeNamed(api)).toBe(expected);
 			await api.slothlet.api.remove("flaky");

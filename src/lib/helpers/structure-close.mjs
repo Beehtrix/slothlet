@@ -7,15 +7,16 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T11:00:24-08:00 (1797102024)
+ *	@Last modified time: 2026-12-13T21:03:08-08:00 (1797224588)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
 /**
- * @fileoverview Refusals of changes to api structure and to the framework namespace: closing api structure is refused;
- * data and functions stay closable, and api.slothlet is read-only.
+ * @fileoverview Refusals of changes to api structure: a closing of the api root or one of its nodes is refused unless the
+ * instance may close it (the creation option `api.mutations.freeze`); the data and functions a module exports stay
+ * closable either way, and `api.slothlet` closes as on any object.
  * @module @cldmv/slothlet/helpers/structure-close
  * @internal
  */
@@ -68,8 +69,9 @@ export function refuseStructureClose(slothlet, where, path) {
 }
 
 /**
- * Throw API_STRUCTURE_CLOSE_REFUSED for `api.slothlet` or anything below it: closing the namespace is refused whatever the
- * option says.
+ * Throw API_STRUCTURE_CLOSE_REFUSED for a closing of api structure, naming the path the closing was at: the thrower behind
+ * {@link refuseStructureClose}, and the one every refusal of this kind goes through. (The name is from the framework
+ * namespace refusal this helper once carried; the namespace closes as on any object now.)
  * @param {string} where - What was being closed.
  * @param {string|string[]} path - Its api path.
  * @returns {never}
