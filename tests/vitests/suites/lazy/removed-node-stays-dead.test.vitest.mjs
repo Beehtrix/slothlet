@@ -240,6 +240,32 @@ describe.each(CONFIGS)("a reload one or two levels down, then a remove of the to
 
 	const walk = (api, folders) => folders.reduce((node, key) => node[key], api.d1);
 
+	for (const reloaded of ["d1.d2", "d1"]) {
+		for (const readd of [false, true]) {
+			it(`a node the runtime wrote under a parked folder below d1.d2 is marked removed: reload ${reloaded}, remove d1${readd ? ", add it again" : ""}`, async () => {
+				const root = makeTestTmpDirSync("removed-node-stays-dead-parked");
+				roots.push(root);
+				const base = path.join(root, "base");
+				const v2 = path.join(root, "v2");
+				mkdirSync(path.join(base, "d1", "d2", "d3"), { recursive: true });
+				mkdirSync(path.join(v2, "d2"), { recursive: true });
+				writeFileSync(path.join(base, "d1", "d2", "leaf.mjs"), LEAF("v1"));
+				writeFileSync(path.join(base, "d1", "d2", "d3", "deep.mjs"), LEAF("deep"));
+				writeFileSync(path.join(v2, "d2", "leaf.mjs"), LEAF("v2"));
+				const api = await slothlet({ base, mode, runtime, silent: true, api: { mutations: { add: true, remove: true, reload: true } } });
+				opened.push(api);
+				expect(await api.d1.d2.leaf.f()).toBe("v1");
+				expect(await api.d1.d2.d3.deep.f()).toBe("deep");
+				api.d1.d2.d3.w3 = { q: () => "q" };
+				const written = api.d1.d2.d3.w3;
+				await api.slothlet.api.reload(reloaded);
+				await api.slothlet.api.remove("d1");
+				if (readd) await api.slothlet.api.add("d1", v2);
+				expect(resolveWrapper(written)?.____slothletInternal.removed).toBe(true);
+			});
+		}
+	}
+
 	for (const readd of [false, true]) {
 		it(`a node the runtime wrote under a reset folder is marked removed when d1 is removed${readd ? " and added again" : ""}`, async () => {
 			const lazy = await open(mode, ["d2"]);
