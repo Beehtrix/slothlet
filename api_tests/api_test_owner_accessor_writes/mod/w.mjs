@@ -25,9 +25,8 @@ const attempt = (fn) => {
 };
 
 /**
- * Writes the module's own accessor and its own data member, on the shallow object and the deep instance, and reads
- * the accessor and the data member it wrote back.
- * @returns {Promise<{shallowSx: string, shallowStore: string, deepSx: string, deepStore: string, read: string|number, readStore: string|number, readDeepStore: string|number}>} The answers.
+ * Writes the module's own accessor and its own data member, on the shallow object and the deep instance.
+ * @returns {Promise<{shallowSx: string, shallowStore: string, deepSx: string, deepStore: string}>} The answers.
  */
 export async function detail() {
 	const out = {};
@@ -35,14 +34,18 @@ export async function detail() {
 	out.shallowStore = attempt(() => (self.m.objs.shallow.store = 9));
 	out.deepSx = attempt(() => (self.m.objs.deep.sx = 9));
 	out.deepStore = attempt(() => (self.m.objs.deep.store = 9));
-	let read;
-	try {
-		read = self.m.objs.shallow.sx;
-	} catch (error) {
-		read = error?.code ?? error?.name ?? "threw";
-	}
-	out.read = read;
-	for (const [name, get] of Object.entries({ readStore: () => self.m.objs.shallow.store, readDeepStore: () => self.m.objs.deep.store })) {
+	return out;
+}
+
+/**
+ * Write each accessor and read the data member its setter wrote, with no direct write to the data member in between.
+ * @returns {Promise<{shallow: *, deep: *}>} What each object's `store` holds after its `sx` was set to 9.
+ */
+export async function viaSetter() {
+	const out = {};
+	self.m.objs.shallow.sx = 9;
+	self.m.objs.deep.sx = 9;
+	for (const [name, get] of Object.entries({ shallow: () => self.m.objs.shallow.store, deep: () => self.m.objs.deep.store })) {
 		try {
 			out[name] = get();
 		} catch (error) {
@@ -50,6 +53,14 @@ export async function detail() {
 		}
 	}
 	return out;
+}
+
+/**
+ * `viaSetter` in a run the module opens itself.
+ * @returns {Promise<{shallow: *, deep: *}>} See `viaSetter`.
+ */
+export async function viaSetterInRun() {
+	return self.slothlet.context.run.self({}, () => viaSetter());
 }
 
 /** Reads the members the module owns, without writing. */

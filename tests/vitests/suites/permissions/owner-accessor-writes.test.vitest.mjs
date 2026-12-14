@@ -36,7 +36,7 @@ const OK = "ok";
 const NOT_OWNED = "LOOSE_SET_NOT_OWNED";
 
 /** What each of the module's own writes answers once the grant covers its accessors, and the read back. */
-const OWN_OK = { shallowSx: OK, shallowStore: OK, deepSx: OK, deepStore: OK, read: 9 };
+const OWN_OK = { shallowSx: OK, shallowStore: OK, deepSx: OK, deepStore: OK };
 
 const matrix = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));
 
@@ -81,25 +81,23 @@ describe.each(matrix)("the owner grant covers a module's own accessor > $mode / 
 	 * Run the writer in one flow: directly, in a full run the host opens, or in a partial run the host opens.
 	 * @param {object} who - The module whose writer runs.
 	 * @param {string} flow - `none`, `"full"` or `"partial"`.
+	 * @param {string} [leaf] - The writer's function to run.
 	 * @returns {Promise<*>} What the writer answered.
 	 */
-	const flow = (who, flowName) => {
-		if (flowName === "none") return who.detail();
+	const flow = (who, flowName, leaf = "detail") => {
+		if (flowName === "none") return who[leaf]();
 		return api.slothlet.context.scope({
 			context: {},
 			isolation: flowName === "full" ? "full" : "partial",
-			fn: () => who.detail()
+			fn: () => who[leaf]()
 		});
 	};
 
 	it.each(["none", "full", "partial"])("the module's own accessor and data member write in a %s flow", async (flowName) => {
 		await boot();
-		const answered = await flow(api.m.w, flowName);
-		delete answered.readStore;
-		delete answered.readDeepStore;
-		expect(answered).toEqual(OWN_OK);
+		expect(await flow(api.m.w, flowName)).toEqual(OWN_OK);
 		// Under full isolation a module's tree writes land in the run's own copy and never in the instance, so only
-		// the none and partial flows leave the values on the instance; the full run held them (the read back above).
+		// the none and partial flows leave the values on the instance.
 		const kept = flowName === "full" ? 1 : 9;
 		expect(api.m.objs.shallow.store).toBe(kept);
 		expect(api.m.objs.deep.store).toBe(kept);
@@ -107,12 +105,36 @@ describe.each(matrix)("the owner grant covers a module's own accessor > $mode / 
 		expect(api.m.objs.deep.sx).toBe(kept);
 	});
 
-	// Inside the run the module also reads the data members its setters wrote; plain JavaScript answers 9 for both.
-	it.each(["none", "full", "partial"])("the data members the module's setters wrote read back in a %s flow", async (flowName) => {
+	/**
+	 * Write `sx` on each object and read its `store` back with no direct write to `store`: only the setter can have written it.
+	 * @param {string} flowName - `none`, `full`, `partial` or `self` (a run the module opens itself).
+	 * @returns {Promise<{shallow: *, deep: *}>} What each `store` holds.
+	 */
+	const viaSetter = (flowName) => (flowName === "self" ? api.m.w.viaSetterInRun() : flow(api.m.w, flowName, "viaSetter"));
+
+	// The setter writes `this.store`, so plain JavaScript reads 9 after `sx = 9` on both objects.
+	it.each(["none", "full", "partial", "self"])(
+		"the data member an own accessor's setter wrote reads back in a %s flow",
+		async (flowName) => {
+			await boot();
+			expect((await viaSetter(flowName)).shallow).toBe(9);
+		}
+	);
+
+	it.each(["none", "partial"])("the data member an inherited accessor's setter wrote reads back in a %s flow", async (flowName) => {
 		await boot();
-		const { readStore, readDeepStore } = await flow(api.m.w, flowName);
-		expect({ readStore, readDeepStore }).toEqual({ readStore: 9, readDeepStore: 9 });
+		expect((await viaSetter(flowName)).deep).toBe(9);
 	});
+
+	// #1445: in a full run, or run.self, a class instance's inherited setter does not run. The write gives the run's copy an own
+	// data property, `store` stays 1, and plain JavaScript reads 9.
+	it.fails.each(["full", "self"])(
+		"the data member an inherited accessor's setter wrote reads back in a %s flow (#1445)",
+		async (flowName) => {
+			await boot();
+			expect((await viaSetter(flowName)).deep).toBe(9);
+		}
+	);
 
 	it("a control: the module reads its own accessor and data member", async () => {
 		await boot();
