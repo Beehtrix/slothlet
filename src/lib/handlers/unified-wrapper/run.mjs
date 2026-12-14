@@ -6216,6 +6216,25 @@ function makeRunSelf(slothlet, parentSelf, record) {
 									return { __proto__: null, value: readMember(prop, view), writable: true, enumerable: true, configurable: true };
 								return undefined;
 							}
+							// A member the node holds non-configurable is described so by the view too: the view's shell holds it fixed, the
+							// target the proxy's invariants are checked against.
+							if (!desc.configurable && !forked() && Reflect.isExtensible(shell)) {
+								const present = Reflect.getOwnPropertyDescriptor(shell, prop);
+								if (present === undefined || present.configurable) {
+									Reflect.defineProperty(
+										shell,
+										prop,
+										"value" in desc
+											? { __proto__: null, value: readMember(prop, view), writable: desc.writable, enumerable: desc.enumerable, configurable: false }
+											: { __proto__: null, get: desc.get, set: desc.set, enumerable: desc.enumerable, configurable: false }
+									);
+								}
+								const heldFixed = Reflect.getOwnPropertyDescriptor(shell, prop);
+								if (heldFixed !== undefined && !heldFixed.configurable)
+									return heldFixed.writable === true && "value" in heldFixed
+										? { __proto__: null, ...heldFixed, value: readMember(prop, view) }
+										: heldFixed;
+							}
 							if (!("value" in desc)) return { __proto__: null, ...desc, configurable: true };
 							return {
 								__proto__: null,
