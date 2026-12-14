@@ -5372,6 +5372,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				if (WeakMapMethods.has(RUN_OF_VIEW, real) && own(prop) === undefined) {
 					const held = readThroughOuter(() => Reflect.getOwnPropertyDescriptor(real, prop));
 					if (held !== undefined && !("value" in held)) {
+						// A write at the node's real path, as the single run's branch above makes it: a reference stored at another path
+						// reaches this setter, and the rules on its own path hold.
+						const holder = nodeWrapperOf(instanceNodeOf(real));
+						if (holder !== null) assertOwnedWrite(holder, prop);
 						mayWriteSetter(prop, payload);
 						return receiverSet(prop, payload, view);
 					}
