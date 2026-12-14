@@ -2295,8 +2295,6 @@ function restartMissingChain(wrapper, propChain) {
  * @private
  */
 function tearingTree(wrapper) {
-	// A node a reload re-pointed belongs to no tree a copy built, whatever its epoch reads (#1302).
-	if (wrapper.____slothletInternal.repointed === true) return false;
 	return wrapper.____slothlet._treeTorn?.(wrapper.____slothletInternal.epoch) === true;
 }
 

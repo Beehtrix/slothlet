@@ -703,8 +703,8 @@ describe("a held re-pointed child releases the replaced wrapper's module-object 
 			// collected however the release answers — measured: with the release itself stubbed the wrapper is
 			// collected all the same, and in eager mode the replaced tree stays answering for the orphaned reference
 			// on both paths alike. The row therefore guards that the kept node is dropped; a row that fails on a
-			// mutant with the release deleted needs the module-object map read, which no exported surface offers yet
-			// (raised with the review). The module object itself is registered and reported but not asserted: the
+			// mutant with the release deleted needs the module-object map read, which no exported surface offers yet.
+			// The module object itself is registered and reported but not asserted: the
 			// loader keeps it. The old plain object members (box, its inner, the old direct export) are kept on both
 			// paths — the re-point and the invalidation retain them alike — so that pre-existing retention is its own
 			// item, not this row's assertion.

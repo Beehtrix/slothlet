@@ -3936,8 +3936,6 @@ class Slothlet {
 	 * slothlet._nodeLoader(wrapper)?.importedUnderQuery(filePath, query);
 	 */
 	_nodeLoader(wrapper) {
-		// A node a reload re-pointed belongs to no tree set, whatever its epoch reads: it never loads (#1302).
-		if (wrapper?.____slothletInternal?.repointed === true) return this.processors?.loader ?? null;
 		const epoch = wrapper?.____slothletInternal?.epoch;
 		const entry = typeof epoch === "number" ? MapMethods.get(this.#treeSets, epoch) : undefined;
 		if (entry !== undefined) return entry.values.processors?.loader ?? null;

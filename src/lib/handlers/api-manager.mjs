@@ -1898,8 +1898,6 @@ export class ApiManager extends ComponentBase {
 	isRestartReplaced(wrapper) {
 		const epoch = wrapper?.____slothletInternal?.epoch;
 		if (typeof epoch !== "number") return false;
-		// A node a reload re-pointed was replaced by no restart: it forwards to the node at its path (#1302).
-		if (wrapper.____slothletInternal.repointed === true) return false;
 		if (epoch < 0 || epoch >= (this.slothlet._liveEpoch ?? 0)) {
 			const restart = this.slothlet._runRestart?.() ?? null;
 			if (restart === null || epoch <= restart.epoch) return false;
