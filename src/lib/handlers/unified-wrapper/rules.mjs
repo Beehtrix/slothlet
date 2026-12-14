@@ -2202,6 +2202,8 @@ function hostChangeNode(wrapper) {
 	const apiPath = internal.apiPath;
 	if (typeof apiPath !== "string" || apiPath === "" || apiPath === "slothlet" || StringMethods.startsWith(apiPath, "slothlet.")) return 0;
 	const epoch = internal.epoch;
+	// A node a reload re-pointed holds no change of the instance's tree: its writes land on the successor (#1302).
+	if (internal.repointed === true) return 0;
 	const instanceEpoch = slothlet[INSTANCE_FIELD]("_treeEpoch");
 	if (epoch !== instanceEpoch && epoch !== slothlet._treeEpoch) return 0;
 	if (!hostOnInstance(slothlet, wrapper)) return 0;
@@ -2223,6 +2225,8 @@ function hostChangeNode(wrapper) {
 function noteNodeChange(wrapper, trap, propChain, b, c) {
 	const internal = wrapper.____slothletInternal;
 	if (internal.invalid === true || internal.removed === true) return;
+	// A node a reload re-pointed carries no change into the instance's tree (#1302).
+	if (internal.repointed === true) return;
 	const apiPath = internal.apiPath;
 	if (typeof apiPath !== "string" || apiPath === "" || apiPath === "slothlet" || StringMethods.startsWith(apiPath, "slothlet.")) return;
 	const slothlet = wrapper.____slothlet;
@@ -2375,8 +2379,27 @@ function withRestartForwarding(handler, wrapper, propChain = []) {
 						trap === "ownKeys" ||
 						trap === "apply" ||
 						trap === "construct");
-				let live = wrapper.___resolveRestartTarget(propChain, reads);
+				let live;
+				try {
+					live = wrapper.___resolveRestartTarget(propChain, reads);
+				} catch (error) {
+					// A re-pointed node whose path an api.remove() took off the tree (no restart since the reload) is a removed
+					// node, as eager's kept node is after the same remove: invalidated, answering as the node it was left (#1302).
+					const internal = wrapper.____slothletInternal;
+					if (
+						error?.code !== "RESTART_REFERENCE_UNRESOLVED" ||
+						internal.repointed !== true ||
+						internal.repointedAt !== (wrapper.____slothlet._liveEpoch ?? 0)
+					)
+						throw error;
+					if (internal.invalid !== true) wrapper.___invalidate();
+					return FunctionMethods.call(original, handler, a, b, c, d);
+				}
 				if (reads && live === undefined) live = restartMissingChain(wrapper, propChain);
+				// A re-pointed node the reader's tree holds at its own path is that tree's node: the walk landing back on
+				// the wrapper is the tree's own answer, and the wrapper's own traps give it — forwarding would re-enter
+				// them (a reload keeps a written node, #707, and re-attaches the written wrapper, #1302).
+				if (resolveWrapper(live) === wrapper) return FunctionMethods.call(original, handler, a, b, c, d);
 				if (lent && trap === "defineProperty" && c !== null && typeof c === "object" && c.configurable === false) {
 					if (!Reflect.defineProperty(a, b, c)) return false;
 					try {
@@ -3209,9 +3232,11 @@ export function RulesLayer(Base) {
 					fail();
 				}
 				// What the reader's tree holds at the path is a node of yet another tree (an alias stored across trees): it has no
-				// node of its own there to forward to.
+				// node of its own there to forward to. A re-pointed node the tree holds at its own path is that tree's node,
+				// not an alias: a reload keeps what was written onto the tree (#707) and re-attaches the written node, so the
+				// node answers itself there — its own traps answer its state — where forwarding would land back on it (#1302).
 				const found = registeredWrapper(node);
-				if (found !== undefined && isRestartStale(found)) fail();
+				if (found !== undefined && found !== wrapper && found.____slothletInternal?.repointed !== true && isRestartStale(found)) fail();
 				return node;
 			}
 		}
