@@ -110,7 +110,7 @@ on:
                 description: "Command to run tests and generate coverage data"
                 type: string
                 required: false
-                default: "npm run ci:coverage"
+                default: "npm run coverage:node"
             coverage_summary_path:
                 description: "Path to the coverage-summary.json produced by Jest / c8"
                 type: string
@@ -277,12 +277,16 @@ jobs:
             # Requires: the coverage_command produces coverage/coverage-summary.json
             enable_coverage_badge: ${{ github.event.inputs.enable_coverage_badge != 'false' }}
             default_branch: ${{ github.event.inputs.default_branch || 'master' }} # Badge only pushed when a push lands on this branch
-            # ci:coverage now also runs the real-browser (vitest browser-mode, chromium) coverage and
-            # merges it into coverage/ so the !isNode arms are counted — install the browser first.
-            # Coverage itself stays Chromium-only: the v8 provider collects nowhere else. Pushes to
-            # next and the release PR (pull_request with base master) additionally run the full
-            # browser suite on Firefox and WebKit with no coverage, after installing both.
-            coverage_command: "${{ github.event.inputs.coverage_command || ((github.event_name == 'push' && github.ref == 'refs/heads/next') || (github.event_name == 'pull_request' && github.base_ref == 'master')) && 'npx playwright install --with-deps chromium firefox webkit && npm run ci:coverage && SLOTHLET_BROWSER_ENGINES=firefox,webkit npm run test:browser:engines' || 'npx playwright install --with-deps chromium && npm run ci:coverage' }}"
+            # Node coverage runs in the coverage job; the real-browser (vitest browser-mode) coverage runs as one leg per
+            # engine, each on its own runner before it, and the job merges every leg's report into coverage/ so the !isNode
+            # arms are counted (coverage:merge reads coverage/ and every coverage-browser-<engine>/). Only Chromium collects v8
+            # coverage; Firefox and WebKit run the suite and leave an empty report. Ordinary pushes and PRs run the Chromium
+            # leg; pushes to next and release PRs (pull_request with base master) add Firefox and WebKit.
+            coverage_command: ${{ github.event.inputs.coverage_command || 'npm run coverage:node' }}
+            browser_coverage_browsers: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/next') || (github.event_name == 'pull_request' && github.base_ref == 'master')) && '["chromium","firefox","webkit"]' || '["chromium"]' }}
+            browser_coverage_install_command: "npx playwright install --with-deps $COVERAGE_BROWSER"
+            browser_coverage_command: "npm run coverage:browser:leg"
+            coverage_merge_command: "npm run coverage:merge"
             coverage_summary_path: ${{ github.event.inputs.coverage_summary_path || 'coverage/coverage-summary.json' }}
             badges_branch: ${{ github.event.inputs.badges_branch || 'badges' }}
             badge_filename: ${{ github.event.inputs.badge_filename || 'coverage.json' }}

@@ -253,6 +253,7 @@
 		"coverage:browser": "node --conditions=slothlet-dev node_modules/vitest/vitest.mjs run --config .configs/vitest.browser.config.mjs --coverage",
 		"test:browser:engines": "node --conditions=slothlet-dev node_modules/vitest/vitest.mjs run --config .configs/vitest.browser.config.mjs",
 		"coverage:merge": "node tools/coverage/merge-browser-coverage.mjs",
+		"coverage:browser:leg": "node --conditions=slothlet-dev tools/coverage/browser-leg.mjs",
 		"coverage": "npm run coverage:node && npm run coverage:browser && npm run coverage:merge",
 		"coverage:analyze": "node tools/coverage/analyze-coverage.mjs",
 		"coverage:file": "node tools/coverage/coverage-file.mjs",

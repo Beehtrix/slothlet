@@ -19,7 +19,7 @@
  * is scoped (see .configs/vitest.browser.config.mjs) to the arm-bearing files only.
  */
 
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 // Vitest's own coverage-map library, not the original istanbul-lib-coverage: @vitest/coverage-v8
@@ -31,7 +31,20 @@ import { createCoverageMap, createCoverageSummary } from "@vitest/istanbul-lib-c
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const NODE_FINAL = resolve(REPO, "coverage/coverage-final.json");
 const NODE_SUMMARY = resolve(REPO, "coverage/coverage-summary.json");
-const BROWSER_FINAL = resolve(REPO, "coverage-browser/coverage-final.json");
+/**
+ * Every browser coverage report there is: `coverage-browser/` (a local run) and each `coverage-browser-<engine>/` a CI leg
+ * downloaded. A report with no entries (an engine the v8 provider does not collect from) adds nothing.
+ * @returns {string[]} The `coverage-final.json` paths found, in name order.
+ */
+function browserReports() {
+	const found = [];
+	for (const name of readdirSync(REPO).sort()) {
+		if (name !== "coverage-browser" && !name.startsWith("coverage-browser-")) continue;
+		const report = resolve(REPO, name, "coverage-final.json");
+		if (existsSync(report)) found.push(report);
+	}
+	return found;
+}
 
 function load(p) {
 	if (!existsSync(p)) throw new Error(`coverage file missing: ${p}`);
@@ -51,10 +64,12 @@ const startKey = (loc) =>
 		: null;
 
 const node = load(NODE_FINAL);
-const browser = load(BROWSER_FINAL);
+const reports = browserReports();
+if (reports.length === 0) throw new Error("coverage file missing: no coverage-browser*/coverage-final.json");
 
 let filled = 0;
-for (const [file, b] of Object.entries(browser)) {
+for (const report of reports)
+for (const [file, b] of Object.entries(load(report))) {
 	const n = node[file];
 	if (!n) continue; // browser-only file — node is the base.
 
