@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T14:04:51-08:00 (1797199491)
+ *	@Last modified time: 2026-12-13T16:24:30-08:00 (1797207870)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2365,6 +2365,10 @@ function withRestartForwarding(handler, wrapper, propChain = []) {
 						trap === "construct");
 				let live = wrapper.___resolveRestartTarget(propChain, reads);
 				if (reads && live === undefined) live = restartMissingChain(wrapper, propChain);
+				// A re-pointed node the reader's tree holds at its own path is that tree's node: the walk landing back on
+				// the wrapper is the tree's own answer, and the wrapper's own traps give it — forwarding would re-enter
+				// them (a reload keeps a written node, #707, and re-attaches the written wrapper, #1302).
+				if (resolveWrapper(live) === wrapper) return FunctionMethods.call(original, handler, a, b, c, d);
 				if (lent && trap === "defineProperty" && c !== null && typeof c === "object" && c.configurable === false) {
 					if (!Reflect.defineProperty(a, b, c)) return false;
 					try {
@@ -3181,9 +3185,11 @@ export function RulesLayer(Base) {
 					fail();
 				}
 				// What the reader's tree holds at the path is a node of yet another tree (an alias stored across trees): it has no
-				// node of its own there to forward to.
+				// node of its own there to forward to. A re-pointed node the tree holds at its own path is that tree's node,
+				// not an alias: a reload keeps what was written onto the tree (#707) and re-attaches the written node, so the
+				// node answers itself there — its own traps answer its state — where forwarding would land back on it (#1302).
 				const found = registeredWrapper(node);
-				if (found !== undefined && isRestartStale(found)) fail();
+				if (found !== undefined && found !== wrapper && found.____slothletInternal?.repointed !== true && isRestartStale(found)) fail();
 				return node;
 			}
 		}

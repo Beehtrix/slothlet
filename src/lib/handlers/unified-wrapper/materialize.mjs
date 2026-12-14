@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T14:04:50-08:00 (1797199490)
+ *	@Last modified time: 2026-12-13T16:24:30-08:00 (1797207870)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -408,9 +408,11 @@ function loadApart(slothlet, load, wrapper) {
 /**
  * Re-point a node a fresh build still scans, and every node below it (#1302): the whole subtree forwards to the nodes
  * at their paths in the tree that replaced it, not the top alone — a kept reference to a node deep in it reads the
- * fresh file's answer, wherever the reload re-pointed from. What the node held goes as an invalidation's does — the
- * records keyed by the module's own object (#1041) and the file index's references (#1236) — so the fresh build's
- * bookkeeping is clean; what differs is the wrapper: alive, forwarding, never loading. The mark (`repointed`) is what
+ * fresh file's answer, wherever the reload re-pointed from. The top takes what an invalidation takes — the records
+ * keyed by the module's own object (#1041) and the file index's references (#1236), its write journal and its refused
+ * changes — so the fresh build's bookkeeping is clean; what differs is the wrapper: alive, forwarding, never loading.
+ * A node below takes the re-point alone: its journal is what a reload keeps the writes it carried from (#707), and
+ * the replaced tree's release (#1041) lets go of its records once nothing holds them. The mark (`repointed`) is what
  * the tree-copy checks read, not the negative epoch alone: a run's first tree copy is epoch -1 as well, and nothing of
  * a run's own tree answers for a re-pointed node.
  * @param {object} top - The subtree's top, raw wrapper.
@@ -421,25 +423,29 @@ function loadApart(slothlet, load, wrapper) {
  * repointTree(childRaw);
  */
 function repointTree(top) {
-	const seen = new Set();
+	releaseModuleObjectNodes(top);
+	releaseLeafFileRefs(top);
+	top.____slothletInternal.pendingChanges = null;
+	const pending = WeakMapMethods.get(PENDING_CHANGES, top.____slothlet);
+	if (pending != null) SetMethods.delete(pending, top);
+	top.____slothletInternal.changeGeneration++;
+	dropRefusedChanges(top);
+	top.____slothletInternal.epoch = -1;
+	top.____slothletInternal.repointed = true;
+	const seen = setFrom([top]);
 	const walk = (wrapper) => {
-		if (wrapper === null || SetMethods.has(seen, wrapper)) return;
-		SetMethods.add(seen, wrapper);
-		releaseModuleObjectNodes(wrapper);
-		releaseLeafFileRefs(wrapper);
-		wrapper.____slothletInternal.pendingChanges = null;
-		const pending = WeakMapMethods.get(PENDING_CHANGES, wrapper.____slothlet);
-		if (pending != null) SetMethods.delete(pending, wrapper);
-		wrapper.____slothletInternal.changeGeneration++;
-		dropRefusedChanges(wrapper);
-		wrapper.____slothletInternal.epoch = -1;
-		wrapper.____slothletInternal.repointed = true;
 		for (let ofIndex = 0, ofList = Reflect.ownKeys(wrapper); ofIndex < ofList.length; ofIndex++) {
 			const key = ofList[ofIndex];
 			if (isFrameworkReservedKey(key)) continue;
 			// Read off the descriptor: a member defined as an accessor runs the writer's code when it is read (#1256).
 			const descriptor = Objects.getOwnPropertyDescriptor(wrapper, key);
-			if (descriptor !== undefined && "value" in descriptor) walk(resolveWrapper(descriptor.value));
+			if (descriptor === undefined || !("value" in descriptor)) continue;
+			const child = resolveWrapper(descriptor.value);
+			if (child === null || SetMethods.has(seen, child)) continue;
+			SetMethods.add(seen, child);
+			child.____slothletInternal.epoch = -1;
+			child.____slothletInternal.repointed = true;
+			walk(child);
 		}
 	};
 	walk(top);
