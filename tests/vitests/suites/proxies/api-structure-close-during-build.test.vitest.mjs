@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
+ *	@Last modified time: 2026-12-13T21:13:51-08:00 (1797225231)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -75,20 +75,12 @@ function makeGate(open) {
 }
 
 /**
- * Wait until the slow file has reached its `await`, or fail.
+ * Wait until the slow file has reached its `await`.
  * @param {object} gate - The gate.
  * @returns {Promise<void>}
  */
 async function reached(gate) {
-	let timer;
-	const timeout = new Promise((_, fail) => {
-		timer = setTimeout(() => fail(new Error("the slow file never reached its await")), 10000);
-	});
-	try {
-		await Promise.race([gate.reached, timeout]);
-	} finally {
-		clearTimeout(timer);
-	}
+	await gate.reached;
 }
 
 describe.each(CONFIGS)("closing api structure while a load waits ($mode, $runtime)", ({ mode, runtime }) => {
@@ -165,13 +157,16 @@ describe.each(CONFIGS)("closing api structure while a load waits ($mode, $runtim
 		// keep reaching it until the file has started.
 		const touched = touch
 			? (async () => {
-					for (let tries = 0; tries < 400 && gate.done !== true; tries++) {
+					// The mount registers its lazy nodes as it goes: keep reaching the folder until the load has started (the
+					// gate's own event), yielding to the instance's task turns between tries. Once the touch starts the load it
+					// does not come back until the gate releases, and the gate's event decides the wait — no timed waits.
+					while (gate.done !== true) {
 						try {
 							await touch();
 						} catch {
 							// Not there yet.
 						}
-						if (gate.done !== true) await new Promise((done) => setTimeout(done, 5));
+						if (gate.done !== true) await Promise.race([gate.reached, new Promise((done) => setImmediate(done))]);
 					}
 				})()
 			: undefined;
