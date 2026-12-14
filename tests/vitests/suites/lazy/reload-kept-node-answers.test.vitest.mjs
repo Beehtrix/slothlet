@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T14:28:28-08:00 (1797200908)
+ *	@Last modified time: 2026-12-13T16:24:30-08:00 (1797207870)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -698,13 +698,16 @@ describe("a held re-pointed child releases the replaced wrapper's module-object 
 			});
 			expect(run.stderr).toBe("");
 			// The re-point's contract is to release what an invalidation releases; at the record level that is the
-			// replaced wrapper's module-object records, so the wrapper is collected here once the held reference is
-			// dropped — its entry is keyed by the module object, which the ESM loader keeps for the process's whole
-			// life, so a reload that leaves the records pins the wrapper and the tree it holds (the row fails on a
-			// mutant with the release deleted). The module object itself is registered and reported but not
-			// asserted: the loader keeps it. The old plain object members (box, its inner, the old direct export)
-			// are kept on both paths — the re-point and the invalidation retain them alike — so that pre-existing
-			// retention is its own item, not this row's assertion.
+			// replaced wrapper's module-object records. In this lazy shape no node fronts the module object (a lazy
+			// node is built before its file loads), so the release has no record to give up here and the wrapper is
+			// collected however the release answers — measured: with the release itself stubbed the wrapper is
+			// collected all the same, and in eager mode the replaced tree stays answering for the orphaned reference
+			// on both paths alike. The row therefore guards that the kept node is dropped; a row that fails on a
+			// mutant with the release deleted needs the module-object map read, which no exported surface offers yet
+			// (raised with the review). The module object itself is registered and reported but not asserted: the
+			// loader keeps it. The old plain object members (box, its inner, the old direct export) are kept on both
+			// paths — the re-point and the invalidation retain them alike — so that pre-existing retention is its own
+			// item, not this row's assertion.
 			const report = run.stdout.trim().split(/\s+/);
 			const released = report.find((part) => part.startsWith("released:"))?.slice("released:".length) ?? "";
 			expect(released.split(",")).toContain("wrapper");

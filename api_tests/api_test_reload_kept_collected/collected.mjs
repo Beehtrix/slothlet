@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T14:02:25-08:00 (1797199345)
+ *	@Last modified time: 2026-12-13T16:24:30-08:00 (1797207870)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -59,9 +59,14 @@ await (async () => {
 	const oldInner = oldBox.inner;
 	const oldF = kept.f;
 	if (oldBox.mark !== "old" || oldInner() !== "old-inner" || oldF() !== "old-f") throw new Error("unexpected old value");
-	// The replaced wrapper is what the module-object map holds for the old module object; the object is what
-	// that entry is keyed by (and what the ESM loader keeps). If the reload leaves the records, the wrapper
-	// stays reachable through the object — the mutant the collection row is written to fail on.
+	// The record the release gives up is the one keyed by the module's own object. No node fronts the module object
+	// in a lazy api (a lazy node is built before its file loads, and neither the folder nor the leaf resolves the
+	// file's object to it — both read moduleObject null here), so the release has no record to give up on this shape
+	// and the wrapper is collected however the release answers: the row over it guards that the kept node is dropped,
+	// and is no mutant check — one that fails with the release deleted needs the module-object map read, which no
+	// exported surface offers yet (raised with the review). The eager reload keeps the replaced tree answering for the
+	// orphaned reference, so its wrapper is retained on both paths alike and a collection row cannot tell there
+	// either.
 	if (oldWrapper !== null && oldWrapper !== undefined) registry.register(oldWrapper, "wrapper");
 	if (oldModuleObject !== null && oldModuleObject !== undefined) registry.register(oldModuleObject, "module");
 	registry.register(oldBox, "box");
