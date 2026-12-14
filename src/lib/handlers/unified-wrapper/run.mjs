@@ -189,7 +189,7 @@ let trustedRootOwn,
 	STAND_IN_RECORDS,
 	RUN_INSTANCE_VIEWS,
 	runProxyView,
-	heldView,
+	SERIALIZERS,
 	sameCrossing,
 	isHostRead,
 	HOST_FRONTS,
@@ -3883,29 +3883,118 @@ function nodeVersion(node, snap) {
 }
 
 /**
- * The plain objects standing for the saved versions of nodes the instance dropped, by version (see {@link droppedContent}).
- * @type {WeakMap<object, object>}
+ * The views a run holds by the object their node stood for, by the map of its views, then the path. Kept apart from the
+ * views themselves, which code walks by path.
+ * @type {WeakMap<Map<string, object>, Map<string, WeakMap<object, object>>>}
+ * @private
+ */
+const RUN_SOURCE_VIEWS = new WeakMap();
+
+/**
+ * Stands for the reader when no module code is reading (the host).
+ * @type {object}
+ * @private
+ */
+const NO_READER = {};
+
+/**
+ * The views of a run at a path for an object their node stood for, by the reader.
+ * @param {Map<string, object>} views - The run's views.
+ * @param {string} key - The path.
+ * @param {object} source - The object.
+ * @returns {WeakMap<object, object>} The views.
+ * @private
+ */
+function sourceViewsAt(views, key, source) {
+	let byPath = WeakMapMethods.get(RUN_SOURCE_VIEWS, views);
+	if (byPath === undefined) {
+		byPath = new Map();
+		WeakMapMethods.set(RUN_SOURCE_VIEWS, views, byPath);
+	}
+	let bySource = MapMethods.get(byPath, key);
+	if (bySource === undefined) {
+		bySource = new WeakMap();
+		MapMethods.set(byPath, key, bySource);
+	}
+	let byReader = WeakMapMethods.get(bySource, source);
+	if (byReader === undefined) {
+		byReader = new WeakMap();
+		WeakMapMethods.set(bySource, source, byReader);
+	}
+	return byReader;
+}
+
+/**
+ * The object a node stands for (the one it was made from), or undefined for a node made from none.
+ * @param {*} node - The node, as a run's view reads through it.
+ * @returns {object|undefined} The object.
+ * @private
+ */
+function nodeSource(node) {
+	const source = nodeWrapperOf(node)?.____slothletInternal?.sourceValue;
+	return source !== null && typeof source === "object" ? source : undefined;
+}
+
+/**
+ * Mark a node made to stand for what a run held, and every node it has built below it already (see `savedMember`).
+ * @param {object|null} wrapper - The node's wrapper.
+ * @param {number} depth - How deep the walk is.
+ * @returns {void}
+ * @private
+ */
+function markHeldNode(wrapper, depth) {
+	if (wrapper === null || wrapper.____slothletInternal.heldNode === true || depth > 64) return;
+	wrapper.____slothletInternal.heldNode = true;
+	for (let index = 0, keys = Reflect.ownKeys(wrapper); index < keys.length; index++) {
+		const described = Reflect.getOwnPropertyDescriptor(wrapper, keys[index]);
+		const value = described !== undefined && "value" in described ? described.value : undefined;
+		if (value !== null && (typeof value === "object" || typeof value === "function")) markHeldNode(resolveWrapper(value), depth + 1);
+	}
+}
+
+/**
+ * The plain objects standing for the saved versions of nodes the instance dropped, by run and then version (see
+ * {@link droppedContent}): each run holds content of its own, so nothing one run does to it reaches another.
+ * @type {WeakMap<object, WeakMap<object, object>>}
  * @private
  */
 const DROPPED_CONTENT = new WeakMap();
 
 /**
+ * The nodes standing for what a run reads where the instance has replaced or dropped a member, by run, then the content
+ * the node holds, then the path.
+ * @type {WeakMap<object, WeakMap<object, Map<string, object>>>}
+ * @private
+ */
+const HELD_NODES = new WeakMap();
+
+/**
  * What a node the instance dropped held when a run started, as a plain object: the members its saved version holds,
  * a child node among them as the object its own saved version makes. A dropped node keeps nothing of its own to read,
  * so this is the content its path stood for.
+ * @param {object} run - The run.
  * @param {*} node - The dropped node.
  * @param {object} snap - The run's snapshot.
  * @param {number} [depth=0] - How deep the content is read.
  * @returns {object|null} The content, or null when the node has no saved version.
  * @internal
  */
-function droppedContent(node, snap, depth = 0) {
-	const version = depth > 32 ? null : nodeVersion(node, snap);
+function droppedContent(run, node, snap, depth = 0) {
+	// A dropped node nothing changed since the run started has no saved version: what it holds is what it held.
+	const saved = depth > 32 ? null : nodeVersion(node, snap);
+	const wrapper = nodeWrapperOf(node);
+	const version = depth > 32 || wrapper === null ? null : (saved ?? captureNode(wrapper));
 	if (version === null) return null;
-	let made = WeakMapMethods.get(DROPPED_CONTENT, version);
+	const cacheKey = saved ?? wrapper;
+	let ofRun = WeakMapMethods.get(DROPPED_CONTENT, run);
+	if (ofRun === undefined) {
+		ofRun = new WeakMap();
+		WeakMapMethods.set(DROPPED_CONTENT, run, ofRun);
+	}
+	let made = WeakMapMethods.get(ofRun, cacheKey);
 	if (made !== undefined) return made;
 	made = {};
-	WeakMapMethods.set(DROPPED_CONTENT, version, made);
+	WeakMapMethods.set(ofRun, cacheKey, made);
 	for (let index = 0, list = mapEntriesToArray(version.members); index < list.length; index++) {
 		const key = list[index][0];
 		const held = list[index][1];
@@ -3913,7 +4002,7 @@ function droppedContent(node, snap, depth = 0) {
 		let value = held.value;
 		// A function node stays the node: only a node standing for an object is read as its content.
 		if (typeof value === "object" && isApiNode(unwrapSelfView(value)))
-			value = droppedContent(unwrapSelfView(value), snap, depth + 1) ?? value;
+			value = droppedContent(run, unwrapSelfView(value), snap, depth + 1) ?? value;
 		Reflect.defineProperty(made, key, {
 			__proto__: null,
 			value,
@@ -4337,6 +4426,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 	 */
 	const viewAt = (parts, real, local, host = false) => {
 		const key = keyOf(parts);
+		const readingNow = () => slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID)?.currentWrapper ?? NO_READER;
 		// A node the run closed reads as the view that closed it holds it (#1133).
 		const shut = closedAt(key, real);
 		if (shut !== undefined) return shut;
@@ -4349,6 +4439,12 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const byReal = MapMethods.get(views, key);
 			const made = byReal === undefined ? undefined : WeakMapMethods.get(byReal, real);
 			if (made !== undefined) return made;
+			// A node standing for the object a node of the run's reads stood for, at the same path (the instance replaced the
+			// member since): the same object, so the same view.
+			// The reader's own view: each reader reads through nodes of its own, so a view is never shared between readers.
+			const source = nodeSource(real);
+			const known = source === undefined ? undefined : WeakMapMethods.get(sourceViewsAt(views, key, source), readingNow());
+			if (known !== undefined) return known;
 		}
 		const view = makeView(parts, real, local, host);
 		if (real === undefined) MapMethods.set(synthetic, key, view);
@@ -4359,6 +4455,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				MapMethods.set(views, key, byReal);
 			}
 			WeakMapMethods.set(byReal, real, view);
+			const source = nodeSource(real);
+			if (source !== undefined) WeakMapMethods.set(sourceViewsAt(views, key, source), readingNow(), view);
 		}
 		return view;
 	};
@@ -4732,6 +4830,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				WeakMapMethods.has(RUN_OF_VIEW, real)
 			)
 				return null;
+			// A node made to stand for what the run held reads the content it was made with, not a version of it.
+			if (nodeWrapperOf(real)?.____slothletInternal?.heldNode === true) return null;
 			// A node of an outer run's own tree reads as that run held it when this one started on it.
 			const outer = outerTreeVersion(real);
 			return outer !== undefined ? outer : nodeVersion(startNodeOf(real, snap), snap);
@@ -4741,29 +4841,49 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		// An object the node held when the run started and the instance has replaced since, that is no node: read as the member
 		// it was, under the rules of its path, as the node's own child read there is.
 		const savedMember = (prop, value) => {
-			if (host || typeof prop !== "string" || value === null || typeof value !== "object" || Arrays.isArray(value)) return value;
+			if (host || typeof prop !== "string" || value === null || typeof value !== "object") return value;
 			const permissionManager = slothlet.handlers?.permissionManager;
 			if (!permissionManager?.isEnabled() || !permissionManager.isReadGatingEnabled()) return value;
-			// A run that wrote here, or beneath, or holds a tree of its own (or runs inside such a run), reads what it wrote.
-			const at = keyOf(concatLists(parts, [prop]));
-			for (let outer = run; outer !== null && outer !== undefined; outer = outer.parent) {
-				if (outer.forked || MapMethods.has(outer.entries, at) || MapMethods.has(outer.below, at)) return value;
-			}
 			// A node the instance dropped holds nothing to read: the content it held when the run started is what is held.
 			const dropped = isApiNode(unwrapSelfView(value)) ? nodeWrapperOf(unwrapSelfView(value)) : null;
-			const behind = dropped === null ? value : snap === null ? null : droppedContent(dropped, snap);
-			if (
-				behind === null ||
-				typeof behind !== "object" ||
-				Arrays.isArray(behind) ||
-				isApiNode(behind) ||
-				WeakMapMethods.has(RUN_OF_VIEW, behind) ||
-				builtinBehind(behind) !== null ||
-				util.types.isProxy(behind)
-			)
-				return value;
-			const holder = atInstanceRoot ? null : nodeWrapperOf(real);
-			return heldView(slothlet, concatLists(parts, [prop]), behind, holder?.____slothletInternal?.filePath ?? null);
+			let content = value;
+			if (dropped !== null) content = snap === null ? null : droppedContent(run, dropped, snap);
+			else if (isApiNode(value) || WeakMapMethods.has(RUN_OF_VIEW, value) || util.types.isProxy(value)) return value;
+			else if (snap !== null && !snap.closed) content = rawContent(snap, value);
+			// What makes the node: the one holding the member now, or at the root the dropped node itself, whose path is then set.
+			const parent = atInstanceRoot ? dropped : nodeWrapperOf(real);
+			if (content === null || parent === null || parent === undefined || typeof parent.___createChildWrapper !== "function") return value;
+			// The node the content stood in, at the path it stood at, made once per run: what reads, writes and identity the run
+			// has of it come from the same machinery as any other node of its tree.
+			let ofRun = WeakMapMethods.get(HELD_NODES, run);
+			if (ofRun === undefined) {
+				ofRun = new WeakMap();
+				WeakMapMethods.set(HELD_NODES, run, ofRun);
+			}
+			let byPath = WeakMapMethods.get(ofRun, content);
+			if (byPath === undefined) {
+				byPath = new Map();
+				WeakMapMethods.set(ofRun, content, byPath);
+			}
+			const at = keyOf(concatLists(parts, [prop]));
+			let node = MapMethods.get(byPath, at);
+			if (node === undefined) {
+				if (atInstanceRoot) {
+					// At the root the node is made as the root's own member: the dropped node stands in for the root while it is made, so
+					// its path (and the path of everything below it) starts at the member's name.
+					const internal = parent.____slothletInternal;
+					const path = internal.apiPath;
+					internal.apiPath = "";
+					try {
+						node = parent.___createChildWrapper(prop, content);
+					} finally {
+						internal.apiPath = path;
+					}
+				} else node = parent.___createChildWrapper(prop, content);
+				if (node !== null && node !== undefined) markHeldNode(resolveWrapper(node), 0);
+				MapMethods.set(byPath, at, node);
+			}
+			return node === content || node === null || node === undefined ? value : selfView(node);
 		};
 		// The instance's root as of the run's start, when the instance changed it since (a member replaced, added or
 		// deleted): the members its api held then. Null while it is as it was, and for every view but the root's.
@@ -5068,6 +5188,29 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		 * @returns {*} The value.
 		 */
 		const readMember = (prop, receiver) => {
+			// The `toJSON` of a node made to stand for what the run held serializes for the reader the read is made for: left to
+			// read the live caller, it decides a member the reader may not read by whoever happens to be running.
+			if (prop === "toJSON" && real !== undefined && real !== null && nodeWrapperOf(real)?.____slothletInternal?.heldNode === true) {
+				const given = throughRunView(() => Reflect.get(real, prop));
+				const serialize = typeof given === "function" ? WeakMapMethods.get(SERIALIZERS, given) : undefined;
+				const reader = slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID)?.currentWrapper ?? null;
+				if (serialize !== undefined && reader !== null) {
+					const holder = nodeWrapperOf(real);
+					return (...args) =>
+						serialize(
+							[
+								{
+									currentWrapper: reader,
+									ceiling: null,
+									context: slothlet.contextManager?.tryGetContext?.(slothlet.instanceID)?.context ?? null
+								}
+							],
+							view,
+							{ wrapper: holder, reader },
+							args
+						);
+				}
+			}
 			// A read through a stand-in for a node not loaded yet waits for the node to load, then is made again through the
 			// run's views, so it reads the node as of the run's start, as a read made after the load does.
 			// A lazy node not loaded yet reached through a stand-in's load is the same: awaiting it loads it, and its settled value is
@@ -5159,8 +5302,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				} else if ("value" in held && held.value !== Reflect.getOwnPropertyDescriptor(slothlet.api, prop)?.value) {
 					enforceRead(rootGate(slothlet), prop, unwrapSelfView(held.value));
 					const saved = savedMember(prop, held.value);
-					if (saved !== held.value) return saved;
-					return handOut(prop, selfView(held.value), local);
+					return handOut(prop, saved !== held.value ? saved : selfView(held.value), local);
 				} else if (!("value" in held)) {
 					// An accessor the root held then that it holds no longer, or holds another way now, runs as it was then.
 					const now = Reflect.getOwnPropertyDescriptor(slothlet.api, prop);
@@ -5224,9 +5366,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					const gate = nodeWrapperOf(real);
 					if (gate) enforceRead(gate, prop, unwrapSelfView(held.value));
 					const handed = snapshotValue(held.value);
-					const saved = savedMember(prop, handed);
-					if (saved !== handed) return saved;
-					return handOut(prop, handed, local);
+					return handOut(prop, savedMember(prop, handed), local);
 				}
 			} else if (startable()) {
 				// A member the node inherits from a prototype of a module's own the instance changed since the run started
@@ -6305,9 +6445,17 @@ function makeRunSelf(slothlet, parentSelf, record) {
 										const { get, set, enumerable } = held.accessor;
 										return { __proto__: null, get, set, enumerable, configurable: true };
 									} else if (!held.live) {
+										// A member the reader may not read is not described, as the node does not describe it.
+										let read;
+										try {
+											read = readMember(prop, view);
+										} catch (error) {
+											if (error?.code === "PERMISSION_DENIED") return undefined;
+											throw error;
+										}
 										return {
 											__proto__: null,
-											value: readMember(prop, view),
+											value: read,
 											writable: held.writable,
 											enumerable: held.enumerable,
 											configurable: true
@@ -7171,7 +7319,7 @@ export function RunLayer(Base) {
 					STAND_IN_RECORDS = methods.membrane.STAND_IN_RECORDS;
 					RUN_INSTANCE_VIEWS = methods.membrane.RUN_INSTANCE_VIEWS;
 					runProxyView = methods.membrane.runProxyView;
-					heldView = methods.membrane.heldView;
+					SERIALIZERS = methods.views.SERIALIZERS;
 					sameCrossing = methods.membrane.sameCrossing;
 					runtime_unwrapClassInstance = methods.uw.runtime_unwrapClassInstance;
 					isHostRead = methods.is.hostRead;
