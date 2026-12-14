@@ -249,7 +249,7 @@ function mayWritePath(slothlet, writer, parts) {
  * makes it: the node (a wrapper, or the instance's bound api for the root), the member, and where the change goes
  * instead of the node. The node's own trap checks the change as it checks any change, and stores it there in place of
  * the node only once every check has passed (see {@link takeRunWrite}).
- * @type {{node: object, prop: string|symbol, sink: function(object): boolean, held: function(string[]): (object|undefined)|null}|null}
+ * @type {{node: object, prop: string|symbol, sink: function(object): boolean}|null}
  * @private
  */
 const runShared = {
@@ -266,34 +266,17 @@ const runShared = {
  * @param {function(object): boolean} sink - Takes the change (`{op, value}`, `{op, descriptor}`, `{op: "prototype",
  *   prototype}` or `{op: "close"}`); returns its answer.
  * @param {function(): *} change - Makes the change on the node.
- * @param {function(string[]): ({value: *, deleted: boolean}|undefined)|null} [held=null] - What the run holds of its own at an
- *   api path (see {@link runHeldAt}).
  * @returns {*} What `change` returned.
  * @internal
  */
-function runWrite(node, prop, sink, change, held = null) {
+function runWrite(node, prop, sink, change) {
 	const previous = runShared.RUN_WRITE;
-	runShared.RUN_WRITE = { node, prop, sink, held };
+	runShared.RUN_WRITE = { node, prop, sink };
 	try {
 		return change();
 	} finally {
 		runShared.RUN_WRITE = previous;
 	}
-}
-
-/**
- * What the run making the change pending on this node and member holds of its own at an api path: the value it wrote
- * there (`deleted` when it removed it), or undefined when the run wrote nothing there and the tree is what it reads.
- * @param {object} node - The wrapper (or bound api) the change is made on.
- * @param {string|symbol|null} prop - The member.
- * @param {string[]} parts - Segments of the api path.
- * @returns {{value: *, deleted: boolean}|undefined} What the run holds there.
- * @internal
- */
-function runHeldAt(node, prop, parts) {
-	const pending = runShared.RUN_WRITE;
-	if (pending === null || pending.node !== node || pending.prop !== prop || pending.held === null) return undefined;
-	return pending.held(parts);
 }
 
 /**
@@ -4227,18 +4210,6 @@ function makeRunSelf(slothlet, parentSelf, record) {
 	};
 	const keyOf = (parts) => ArrayMethods.join(parts, RUN_PATH_SEPARATOR);
 	/**
-	 * What this run wrote at an api path, as the run reads it: nothing when it wrote nothing there.
-	 * @param {string[]} fullParts - Segments of the api path.
-	 * @returns {{value: *, deleted: boolean}|undefined} What it holds.
-	 */
-	const heldAt = (fullParts) => {
-		const members = MapMethods.get(run.entries, keyOf(listCopy(fullParts, 0, fullParts.length - 1)));
-		const entry = members === undefined ? undefined : MapMethods.get(members, fullParts[fullParts.length - 1]);
-		if (entry === undefined) return undefined;
-		if (entry.op === "delete") return { value: undefined, deleted: true };
-		return { value: entry.op === "define" ? entry.descriptor.value : entry.value, deleted: false };
-	};
-	/**
 	 * What a view of the node at a path stands for, the same for every view of it whoever read it: the node's wrapper,
 	 * or what the view reads through when that is no node (an object the run wrote, a namespace only the run wrote).
 	 * @param {*} real - What the view reads through.
@@ -5438,7 +5409,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				// A namespace only the run wrote: a write below it is checked as a write at its full path.
 				const path = ArrayMethods.join(concatLists(parts, [String(prop)]), ".");
 				if (op === "set" && typeof prop === "string") {
-					runWrite(slothlet.boundApi, path, sink, () => apiManager.setOwnedProperty(path, payload, writers()), heldAt);
+					runWrite(slothlet.boundApi, path, sink, () => apiManager.setOwnedProperty(path, payload, writers()));
 					return true;
 				}
 				const writing = writers();
@@ -5448,12 +5419,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			}
 			if (atInstanceRoot && op === "set" && typeof prop === "string") {
 				// A write at the root is the one a top-level `self.X = …` makes: through `setOwnedProperty`.
-				runWrite(
-					slothlet.boundApi,
-					String(prop),
-					sink,
-					() => apiManager.setOwnedProperty(String(prop), unwrapSelfView(payload), writers()),
-					heldAt
+				runWrite(slothlet.boundApi, String(prop), sink, () =>
+					apiManager.setOwnedProperty(String(prop), unwrapSelfView(payload), writers())
 				);
 				return true;
 			}
@@ -7046,7 +7013,6 @@ export function RunLayer(Base) {
 					runsForHander,
 					shared: runShared,
 					takeRunWrite,
-					runHeldAt,
 					snapshotPrototype,
 					runningRecord,
 					runSelfAt,

@@ -874,15 +874,6 @@ function takeRunWrite(node, prop) {
 }
 
 /**
- * Forwards to the Run layer's `runHeldAt`: this file hands it out (see {@link internals}) before the chain may exist.
- * @returns {*} What it returns.
- * @internal
- */
-function runHeldAt(node, prop, parts) {
-	return M.run.runHeldAt(node, prop, parts);
-}
-
-/**
  * Forwards to the Run layer's `nodeVersion`: this file hands it out (see {@link internals}) before the chain may exist.
  * @returns {*} What it returns.
  * @internal
@@ -2222,7 +2213,6 @@ export function internals(consumer) {
 				selfModuleCeilings,
 				selfModuleReader,
 				takeRunWrite,
-				runHeldAt,
 				asFrameworkOp,
 				asRunView,
 				asInstance,

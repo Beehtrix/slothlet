@@ -408,6 +408,110 @@ describe.each(
 	}
 );
 
+const PLACES_ALL = {
+	"no run": (api, fn) => fn(),
+	"a run()": (api, fn) => api.slothlet.context.run({}, fn),
+	"a partial scope()": (api, fn) => api.slothlet.context.scope({ context: {}, isolation: "partial", fn })
+};
+
+describe.each(
+	["async", "live"].flatMap((runtime) =>
+		["eager", "lazy"].flatMap((mode) =>
+			["getter", "setter", "getter2"].flatMap((shape) => Object.keys(PLACES_ALL).map((where) => ({ runtime, mode, shape, where })))
+		)
+	)
+)(
+	"code of leaves of one file that call each other is held to the leaf the object came from > $runtime / $mode / $shape / $where",
+	({ runtime, mode, shape, where }) => {
+		it("is refused when a rule denies that leaf, as it is on a plain call chain", async () => {
+			const api = await slothlet({
+				base: resolve("api_tests/api_test_self_in_host_run_callers"),
+				mode,
+				runtime,
+				silent: true,
+				permissions: { mode: "on", policy: "allow", rules: [{ caller: "m.f.{L3get,L3set,L3get2}", target: "vault.**", effect: "deny" }] }
+			});
+			try {
+				const make = { getter: "L3get", setter: "L3set", getter2: "L3get2" }[shape];
+				const object = await api.m.f[make]();
+				// What the code reads may be a promise (an unloaded folder loads first), so the answer is awaited.
+				const use = async () => {
+					if (shape === "setter") {
+						object.x = 1;
+						return globalThis.__callersRead;
+					}
+					return object.x;
+				};
+				let code = "no error";
+				try {
+					await PLACES_ALL[where](api, use);
+				} catch (error) {
+					code = error?.code ?? error?.name;
+				}
+				expect(code).toBe("PERMISSION_DENIED");
+			} finally {
+				await api.slothlet.shutdown();
+			}
+		});
+	}
+);
+
+describe.each(
+	["async", "live"].flatMap((runtime) =>
+		["eager", "lazy"].flatMap((mode) => ["a run()", "a full scope()", "a nested run()"].map((where) => ({ runtime, mode, where })))
+	)
+)("a module stores what it kept in a run the way an object does > $runtime / $mode / $where", ({ runtime, mode, where }) => {
+	const place = (api, fn) =>
+		where === "a run()"
+			? api.slothlet.context.run({}, fn)
+			: where === "a full scope()"
+				? api.slothlet.context.scope({ context: {}, isolation: "full", fn })
+				: api.slothlet.context.run({}, () => api.slothlet.context.run({}, fn));
+	const make = () => slothlet({ base: resolve("api_tests/api_test_self_in_host_run_chain"), mode, runtime, silent: true });
+
+	it.each(["swap", "twice", "delBack"])("%s: what it was before is stored again, in the module's own call", async (kind) => {
+		const api = await make();
+		try {
+			expect(await place(api, () => api.r.act[kind]())).toBe(1);
+		} finally {
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it.each(["swap", "twice", "delBack"])("%s: what it was before is stored again, by code the host runs", async (kind) => {
+		const api = await make();
+		try {
+			expect(await place(api, async () => (await api.r.act.handed(kind)).x)).toBe(1);
+		} finally {
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("stores what it kept when the live tree holds it again and the run's view holds another node", async () => {
+		const api = await make();
+		try {
+			await api.r.act.keep();
+			const kept = api.w;
+			api.w = { t: { value: 9 } };
+			let open;
+			const gate = new Promise((done) => {
+				open = done;
+			});
+			const inside = place(api, async () => {
+				await gate;
+				await api.r.act.restore();
+				return api.r.act.read();
+			});
+			// Outside the run, the host puts the kept node back on the tree the run started from.
+			api.w = kept;
+			open();
+			expect(await inside).toBe(1);
+		} finally {
+			await api.slothlet.shutdown();
+		}
+	});
+});
+
 describe.each(["async", "live"].flatMap((runtime) => ["eager", "lazy"].map((mode) => ({ runtime, mode }))))(
 	"the host's own code in run() reads self as the host > $runtime / $mode",
 	({ runtime, mode }) => {

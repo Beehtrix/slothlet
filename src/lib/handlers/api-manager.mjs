@@ -911,10 +911,6 @@ export class ApiManager extends ComponentBase {
 		}
 		// A view `self` handed out stands for its node: the node is what is stored (#625).
 		value = unwrapSelfView(value);
-		// A node put back where it already sits (`self.w = self.w`) is the same node, as a member assigned its own value is on an
-		// object: storing it again would wrap the node in a node of its own, one level deeper for every such write.
-		const putBack = this.#putBack(value, parts, coercedPath, callerWrapper);
-		if (putBack !== null) return putBack;
 		// A member the write creates is the writing module's own once written.
 		const placed = this.writeOwnerOf(parts, callerWrapper);
 
@@ -926,7 +922,12 @@ export class ApiManager extends ComponentBase {
 		// they get the same hook / permission / lifecycle treatment that
 		// `api.slothlet.api.add()`-loaded modules get. Primitives stored verbatim.
 		let stored = value;
-		const isWrappable = typeof value === "function" || (value !== null && typeof value === "object");
+		// A node written back to its own path is that node, as the same object is on an object: wrapping it in a node of its own
+		// would nest it one level deeper for every such write, and the write meets what a write of any other value meets (a
+		// member that cannot be written, a closed parent, the record of a run).
+		const own = value !== null && (typeof value === "object" || typeof value === "function") ? resolveWrapper(value) : null;
+		const isOwnNode = own !== null && own.____slothletInternal?.apiPath === ArrayMethods.join(parts, ".");
+		const isWrappable = !isOwnNode && (typeof value === "function" || (value !== null && typeof value === "object"));
 		if (isWrappable) {
 			const wrapper = new unifiedWrapperOwn.UnifiedWrapper(this.slothlet, {
 				mode: this.____config.mode,
@@ -957,40 +958,6 @@ export class ApiManager extends ComponentBase {
 		const written = Reflect.set(parent, finalKey, stored);
 		if (written && placed?.created) this.recordCreated(parts, placed.owner, value);
 		return written;
-	}
-
-	/**
-	 * Answer a write of the node that sits at the path written: the same node stored again is stored nothing, as it is on an
-	 * object, and answers as an assignment of a member its own value does (false for a member that cannot be written, so
-	 * the assignment throws in strict code). What sits at the path is what the writer's tree holds: the record of a
-	 * full-isolation run when the write is the run's and the run wrote there, the tree otherwise. A node that sat there
-	 * before it was replaced is a different node and is stored as it was.
-	 * @param {*} value - The value written.
-	 * @param {string[]} parts - Segments of the api path written.
-	 * @param {string} coercedPath - The api path written.
-	 * @param {object|null} callerWrapper - The writing module.
-	 * @returns {boolean|null} Whether the write was made, or null when the value is not the node at the path.
-	 * @private
-	 */
-	#putBack(value, parts, coercedPath, callerWrapper) {
-		if (value === null || (typeof value !== "object" && typeof value !== "function")) return null;
-		const node = resolveWrapper(value);
-		if (node === null) return null;
-		const held = unifiedWrapperOwn.runHeldAt(this.slothlet.boundApi, coercedPath, parts);
-		if (held !== undefined) return !held.deleted && resolveWrapper(held.value) === node ? true : null;
-		let at = this.slothlet.api;
-		for (let index = 0; index < parts.length; index++) {
-			const member = this.#rawMember(at, parts[index]);
-			if (!member.found) return null;
-			at = member.value;
-		}
-		if (resolveWrapper(at) !== node) return null;
-		const parent = this.ensureParentPath(this.slothlet.boundApi, parts, {
-			moduleID: callerWrapper?.____slothletInternal?.moduleID ?? null,
-			sourceFolder: callerWrapper?.____slothletInternal?.sourceFolder ?? null
-		});
-		const descriptor = Reflect.getOwnPropertyDescriptor(parent, parts[parts.length - 1]);
-		return descriptor === undefined || !("value" in descriptor) || descriptor.writable !== false;
 	}
 
 	/**
