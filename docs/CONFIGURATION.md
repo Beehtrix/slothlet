@@ -367,6 +367,8 @@ Object.freeze(api.math); // a folder
 Object.freeze(api); // the root
 ```
 
+A run's view of the api is the api too: closing a run's copy of the api — the root or a node of it — needs the option as well, whatever the run's isolation is.
+
 > **Warning:** Do not combine this option with permission rules you rely on. Once the api root is frozen, a permission rule that denies a module may not be applied: a folder that a module keeps from `self` and uses later, outside its own call, is checked as if the host used it. Runs with full isolation do not keep every closing to themselves either.
 
 This option is experimental and not fully supported. The problems listed below are known and are not being actively fixed.
