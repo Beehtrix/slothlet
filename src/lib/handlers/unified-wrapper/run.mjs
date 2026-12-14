@@ -5895,6 +5895,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				const node = apart ? null : nodeHolds(prop);
 				if (node !== null) {
 					if (typeof node.set !== "function") return false;
+					// A write at the node's real path, as a write by direct path makes it: a reference stored at another path reaches
+					// this setter, and the rules on its own path hold.
+					const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+					if (holder !== null) assertOwnedWrite(holder, prop);
 					mayWriteSetter(prop, value);
 					runViewAccessor(node, node.set, receiver, [value]);
 					return true;
@@ -5929,6 +5933,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			}
 			const accessor = real === undefined || atInstanceRoot ? null : (viewAccessor(real, prop) ?? nodeHolds(prop));
 			if (accessor !== null && typeof accessor.set === "function") {
+				// A write at the node's real path, as a write by direct path makes it: a reference stored at another path reaches
+				// this setter, and the rules on its own path hold.
+				const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+				if (holder !== null) assertOwnedWrite(holder, prop);
 				mayWriteSetter(prop, value);
 				runViewAccessor(accessor, accessor.set, receiver, [value]);
 				return true;
