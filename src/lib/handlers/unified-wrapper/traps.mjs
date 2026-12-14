@@ -2200,7 +2200,7 @@ export function TrapsLayer(Base) {
 									(typeof receiver === "object" || typeof receiver === "function") &&
 									resolveWrapper(unwrapSelfView(receiver)) === wrapper;
 								return standsForNode
-									? ownHookShown(wrapper, own, inspectReceiver(wrapper, receiver), args)
+									? ownHookShown(wrapper, own, inspectReceiver(wrapper, unwrapSelfView(receiver)), args)
 									: Reflect.apply(own, receiver, args);
 							};
 						}
