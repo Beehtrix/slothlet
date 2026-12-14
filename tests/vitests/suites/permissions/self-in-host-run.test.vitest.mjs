@@ -37,6 +37,7 @@ import { resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 import slothlet from "@cldmv/slothlet";
 import { self } from "@cldmv/slothlet/runtime";
+import { frameWalkCount } from "#handlers/frame-placement";
 
 const BASE = resolve("api_tests/api_test_self_in_host_run");
 const MODULES = resolve("api_tests/api_test_self_in_host_run_modules");
@@ -368,6 +369,44 @@ describe.each(
 		}
 	});
 });
+
+describe.each(
+	["async", "live"].flatMap((runtime) =>
+		["eager", "lazy"].flatMap((mode) => ["outside a run", "in a run"].map((where) => ({ runtime, mode, where })))
+	)
+)(
+	"module code deep in a function of its own file is told by a walk that is linear in its depth > $runtime / $mode / $where",
+	({ runtime, mode, where }) => {
+		// The frames the walk out of code that is outside every export visits, for one read of `"v" in self`, at two depths: the
+		// second depth is twice the first, so a walk that grows with the square of the depth visits far more than twice as many more.
+		const steps = async (api, depth) => {
+			const read = async () => {
+				const object = await api.r.act.make(depth);
+				const before = frameWalkCount();
+				void object.x;
+				return frameWalkCount() - before;
+			};
+			return where === "in a run" ? api.slothlet.context.run({}, read) : read();
+		};
+
+		it("visits a number of frames that grows by a fixed amount per frame of depth", async () => {
+			const api = await slothlet({
+				base: resolve("api_tests/api_test_self_in_host_run_depth"),
+				mode,
+				runtime,
+				silent: true,
+				permissions: { mode: "on", policy: "allow", rules: [] }
+			});
+			try {
+				const shallow = await steps(api, 64);
+				const deep = await steps(api, 128);
+				expect(deep - shallow).toBeLessThanOrEqual(4 * 64);
+			} finally {
+				await api.slothlet.shutdown();
+			}
+		});
+	}
+);
 
 describe.each(["async", "live"].flatMap((runtime) => ["eager", "lazy"].map((mode) => ({ runtime, mode }))))(
 	"the host's own code in run() reads self as the host > $runtime / $mode",

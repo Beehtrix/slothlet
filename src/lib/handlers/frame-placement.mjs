@@ -997,6 +997,27 @@ function runtime_knowsScript(key, hash) {
 }
 
 /**
+ * How many frames the walk out of a frame in no leaf's range has visited since slothlet loaded, over the frames of its file.
+ * @type {number}
+ * @private
+ */
+let walkSteps = 0;
+
+/**
+ * The frames that walk has visited so far: the cost of telling code outside every export of a file from the leaf that
+ * called it, which grows with the depth of such code and is what a test of the walk compares.
+ * @returns {number} The count.
+ * @internal
+ * @example
+ * const before = frameWalkCount();
+ * api.leaf();
+ * frameWalkCount() - before; // the frames the call's walk visited
+ */
+export function frameWalkCount() {
+	return walkSteps;
+}
+
+/**
  * How many locations have scripts learned (see {@link SCRIPT_HASHES}).
  * @returns {number} The count.
  * @internal
@@ -4647,6 +4668,7 @@ function runtime_narrowToLeaf(leaves, frame, outer = [], report = null) {
 	if (!best) {
 		if (report !== null) report.walked = true;
 		for (const further of framesOf(outer)) {
+			walkSteps++;
 			if (!runtime_sameFileFrame(further, frame)) break;
 			if ((best = runtime_leafHolding(leaves, source, further))) break;
 		}
