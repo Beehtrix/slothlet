@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T23:07:35-08:00 (1797232055)
+ *	@Last modified time: 2026-12-14T09:59:24-08:00 (1797271164)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -33,5 +33,20 @@ export default {
 	},
 	setProto(proto) {
 		Object.setPrototypeOf(self.m.def, proto);
+	},
+	hold() {
+		self.held = self.m.def;
+	},
+	setHeld(value) {
+		self.held.n = value;
+	},
+	deepChain(levels) {
+		self.chain0 = {};
+		let current = self.chain0;
+		for (let index = 1; index <= levels; index++) {
+			self[`chain${index}`] = current;
+			current = self[`chain${index}`];
+		}
+		return levels;
 	}
 };

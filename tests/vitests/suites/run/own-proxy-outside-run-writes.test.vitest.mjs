@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T23:14:40-08:00 (1797232480)
+ *	@Last modified time: 2026-12-14T10:05:11-08:00 (1797271511)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -80,9 +80,11 @@ describe.each(
 		/**
 		 * What a write made outside a run answered, with the module's state and the traps the Proxy was asked on.
 		 * @param {function(): *} make - The write.
-		 * @returns {Promise<string>} What the write answered, the module-Proxy node's state and the traps' names.
+		 * @param {string} [id="def"] - The key the target under test is kept under on `globalThis.PXT`, so the row
+		 *   reports the state of the Proxy it drove.
+		 * @returns {Promise<string>} What the write answered, the target's state and the traps' names.
 		 */
-		async function outcome(make) {
+		async function outcome(make, id = "def") {
 			globalThis.PXCALLS.length = 0;
 			let out;
 			try {
@@ -90,7 +92,7 @@ describe.each(
 			} catch (error) {
 				out = `threw ${error.code ?? error.name}: ${error.message}`;
 			}
-			const state = JSON.stringify(globalThis.PXT.def);
+			const state = JSON.stringify(globalThis.PXT[id]);
 			// The fixture's logged() set trap forwards the receiver, so the engine's data-property write on it asks the
 			// receiver's defineProperty trap beside the set: the kinds are deduped, so a row pins which KINDS ran.
 			const kinds = globalThis.PXCALLS.filter((kind, index) => globalThis.PXCALLS.indexOf(kind) === index);
@@ -196,13 +198,150 @@ describe.each(
 			const api = await boot();
 			await api.m.deny;
 			// The engine's TypeError text is V8's; the row pins the kind and that nothing was stored.
-			const denied = await outcome(() => ((api.m.deny.n = 5), "made"));
+			const denied = await outcome(() => ((api.m.deny.n = 5), "made"), "deny");
 			expect(denied.startsWith("threw TypeError")).toBe(true);
 			expect(denied.endsWith(` / ${cleanDef} / set`)).toBe(true);
-			expect(JSON.stringify(globalThis.PXT.def)).toBe(cleanDef);
+			expect(JSON.stringify(globalThis.PXT.deny)).toBe(cleanDef);
 			await api.m.thr;
-			expect(await outcome(() => ((api.m.thr.n = 5), "made"))).toBe(`threw Error: THR_SET / ${cleanDef} / set`);
-			expect(JSON.stringify(globalThis.PXT.def)).toBe(cleanDef);
+			expect(await outcome(() => ((api.m.thr.n = 5), "made"), "thr")).toBe(`threw Error: THR_SET / ${cleanDef} / set`);
+			expect(JSON.stringify(globalThis.PXT.thr)).toBe(cleanDef);
+		});
+
+		// A definition, removal or prototype set through the api reaches the trap of the Proxy under test: a trap that
+		// answers false is honoured (the engine's TypeError, nothing stored), one that forwards is the state's change.
+		it("O7: define, delete and setPrototypeOf reach the deny Proxy's traps, whose false answers are honoured", async () => {
+			const api = await boot();
+			await api.m.deny;
+			const denied = await outcome(() => {
+				Object.defineProperty(api.m.deny, "dn", { value: 2, writable: true, enumerable: true, configurable: true });
+				return "made";
+			}, "deny");
+			expect(denied.startsWith("threw TypeError")).toBe(true);
+			expect(denied.endsWith(` / ${cleanDef} / defineProperty`)).toBe(true);
+			expect(JSON.stringify(globalThis.PXT.deny)).toBe(cleanDef);
+			const removed = await outcome(() => (delete api.m.deny.n, "made"), "deny");
+			expect(removed.startsWith("threw TypeError")).toBe(true);
+			expect(removed.endsWith(` / ${cleanDef} / deleteProperty`)).toBe(true);
+			expect(JSON.stringify(globalThis.PXT.deny)).toBe(cleanDef);
+			const proto = await outcome(() => {
+				Object.setPrototypeOf(api.m.deny, { p: 1 });
+				return "made";
+			}, "deny");
+			expect(proto.startsWith("threw TypeError")).toBe(true);
+			expect(proto.endsWith(` / ${cleanDef} / setPrototypeOf`)).toBe(true);
+			expect(JSON.stringify(globalThis.PXT.deny)).toBe(cleanDef);
+		});
+
+		it("O8: define, delete and setPrototypeOf reach the throwing Proxy's traps, which forward and are logged", async () => {
+			const api = await boot();
+			await api.m.thr;
+			expect(
+				await outcome(() => {
+					Object.defineProperty(api.m.thr, "dn", { value: 2, writable: true, enumerable: true, configurable: true });
+					return "made";
+				}, "thr")
+			).toBe(`made / ${JSON.stringify({ n: 0, b: 0, v: 0, dn: 2 })} / defineProperty`);
+			expect(api.m.thr.dn).toBe(2);
+			expect(await outcome(() => (delete api.m.thr.dn, "made"), "thr")).toBe(
+				`made / ${JSON.stringify({ n: 0, b: 0, v: 0 })} / deleteProperty`
+			);
+			expect("dn" in api.m.thr).toBe(false);
+			expect(
+				await outcome(() => {
+					Object.setPrototypeOf(api.m.thr, { p: 1 });
+					return "made";
+				}, "thr")
+			).toBe(`made / ${JSON.stringify({ n: 0, b: 0, v: 0 })} / setPrototypeOf`);
+			expect(api.m.thr.p).toBe(1);
+			expect(globalThis.PXT.thr.p).toBe(1);
+		});
+	}
+);
+
+describe.each(
+	CONFIGS.flatMap((config) => [
+		{ ...config, permissions: { mode: "disabled" } },
+		{ ...config, permissions: { mode: "on", policy: "deny", rules: [{ caller: "m.**", target: "m.**", effect: "allow" }] } }
+	])
+)(
+	"outside a run the traps' own answers hold under the permission system ($mode, $runtime, $permissions)",
+	({ mode, runtime, permissions }) => {
+		const opened = [];
+
+		afterEach(async () => {
+			for (const api of opened.splice(0)) await api.slothlet.shutdown();
+		});
+
+		/**
+		 * Boot the api under the block's permission config.
+		 * @returns {Promise<object>} The api.
+		 */
+		async function boot() {
+			const api = await slothlet({ base: BASE, mode, runtime, silent: true, permissions });
+			opened.push(api);
+			await api.m.def;
+			await api.m.deny;
+			await api.m.thr;
+			await api.m.wr;
+			return api;
+		}
+
+		/**
+		 * What a write made outside a run answered, with the target's state and the traps the Proxy was asked on.
+		 * @param {function(): *} make - The write.
+		 * @param {string} id - The key the target under test is kept under on `globalThis.PXT`.
+		 * @returns {Promise<string>} What the write answered, the target's state and the traps' names.
+		 */
+		async function outcome(make, id) {
+			globalThis.PXCALLS.length = 0;
+			let out;
+			try {
+				out = await make();
+			} catch (error) {
+				out = `threw ${error.code ?? error.name}: ${error.message}`;
+			}
+			const state = JSON.stringify(globalThis.PXT[id]);
+			const kinds = globalThis.PXCALLS.filter((kind, index) => globalThis.PXCALLS.indexOf(kind) === index);
+			return `${out} / ${state} / ${kinds.join(",") || "-"}`;
+		}
+
+		it("P1: a set, definition, removal and prototype set reach the traps the same way under the system", async () => {
+			const api = await boot();
+			expect(await outcome(() => ((api.m.def.n = 5), "made"), "def")).toBe(`made / ${JSON.stringify({ n: 5, b: 0, v: 0 })} / set`);
+			expect(api.m.def.n).toBe(5);
+			expect(
+				await outcome(() => {
+					Object.defineProperty(api.m.def, "dn", { value: 2, writable: true, enumerable: true, configurable: true });
+					return "made";
+				}, "def")
+			).toBe(`made / ${JSON.stringify({ n: 5, b: 0, v: 0, dn: 2 })} / defineProperty`);
+			expect(await outcome(() => (delete api.m.def.dn, "made"), "def")).toBe(
+				`made / ${JSON.stringify({ n: 5, b: 0, v: 0 })} / deleteProperty`
+			);
+			expect(
+				await outcome(() => {
+					Object.setPrototypeOf(api.m.def, { p: 1 });
+					return "made";
+				}, "def")
+			).toBe(`made / ${JSON.stringify({ n: 5, b: 0, v: 0 })} / setPrototypeOf`);
+			expect(globalThis.PXT.def.p).toBe(1);
+		});
+
+		it("P2: the deny and throwing Proxies' traps decide under the system too", async () => {
+			const api = await boot();
+			const denied = await outcome(() => ((api.m.deny.n = 5), "made"), "deny");
+			expect(denied.startsWith("threw TypeError")).toBe(true);
+			expect(denied.endsWith(` / ${cleanDef} / set`)).toBe(true);
+			const thrown = await outcome(() => ((api.m.thr.n = 5), "made"), "thr");
+			expect(thrown).toBe(`threw Error: THR_SET / ${cleanDef} / set`);
+			expect(JSON.stringify(globalThis.PXT.deny)).toBe(cleanDef);
+			expect(JSON.stringify(globalThis.PXT.thr)).toBe(cleanDef);
+		});
+
+		it("P3: the owner module's write through self reaches the traps under the system", async () => {
+			const api = await boot();
+			expect(await outcome(() => (api.m.def.ownN(9), "made"), "def")).toBe(`made / ${JSON.stringify({ n: 9, b: 0, v: 0 })} / set`);
+			expect(api.m.def.n).toBe(9);
 		});
 	}
 );
