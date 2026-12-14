@@ -28,7 +28,8 @@
  * deny with no suffix, `:read`, `:access`, `:write` or `:full` on the member's path, and a `:call` deny leaves it alone; a
  * module without a write grant is held to ownership first (`LOOSE_SET_NOT_OWNED`) unless the deny is itself a write rule
  * (`:write`, `:full`). The data member `d` answers the same for each rule, so every row also checks the setters against it.
- * A refused write changes nothing: not the object in the flow it ran in, and not the instance.
+ * A refused write changes nothing: not the object in the flow it ran in, and not the instance. Every flow boots its own api,
+ * so no flow sees what another wrote or deleted.
  *
  * The flows: none, a full run opened by the host, a partial run opened by the host, and a run the module opens itself
  * (`self.slothlet.context.run.self`).
@@ -55,6 +56,9 @@ const MEMBERS = ["d", "sx", "so"];
 const ROUTES = ["assign", "reflect", "define", "delete"];
 const SUFFIXES = ["", ":read", ":write", ":call", ":access", ":full"];
 
+// The owner and the guest without a write grant answer a setter exactly as they answer the data member. The guest with a write
+// grant is held to the setter as a call of the object that holds it (docs/PERMISSIONS.md line ~316, the paragraph on getters
+// and setters, and "Write Permissions"): where the data member is allowed, its setters are refused with PERMISSION_DENIED.
 const WHO = {
 	owner: { caller: "m.act.**", leaf: (api) => api.m.act, grant: false, table: owned() },
 	"guest with a write grant": { caller: "g.act.**", leaf: (api) => api.g.act, grant: true, table: owned() },
@@ -82,6 +86,15 @@ const FLOWS = {
 		api.slothlet.context.scope({ context: {}, isolation: "partial", fn: () => who.leaf(api).act(...args) }),
 	"a run the module opens itself": (api, who, args) => who.leaf(api).inRun(...args)
 };
+
+/**
+ * What a setter answers when the data member beside it answers `dWant`.
+ * @param {object} who - A caller of `WHO`.
+ * @param {string} dWant - The answer of the data member.
+ * @param {string} member - `d`, `sx` or `so`.
+ * @returns {string} The answer wanted.
+ */
+const setterWant = (who, dWant, member) => (member !== "d" && who.grant && dWant === "ok" ? DENIED : dWant);
 
 const matrix = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));
 
@@ -123,9 +136,9 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 	 * Run every member of every shape through every route in a flow, and answer what differs from `expected`.
 	 * @param {object} api - The api.
 	 * @param {object} who - A caller of `WHO`.
-	 * @param {function(string, object): (string|null)} expected - The answer wanted for a member of a shape, null to only
+	 * @param {function(object, string): (string|null)} expected - The answer wanted for a member of a shape, null to only
 	 *   compare the setters with the data member.
-	 * @param {function(object, string[]): Promise<string>} flow - The flow.
+	 * @param {function(object, object, string[]): Promise<string>} flow - The flow.
 	 * @param {{routes?: string[], compare?: boolean}} [options] - The routes to write by, and whether the setters are also
 	 *   compared with the data member.
 	 * @returns {Promise<string[]>} A line for each answer that differs.
@@ -148,11 +161,11 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 				}
 				for (const member of MEMBERS) {
 					if (!compare || !seen[member] || !seen.d || member === "d") continue;
-					// Where the data member is refused, the setter answers the same. Where it is allowed, a setter may still be refused as
-					// a call of the object that holds it, which the data member is not held to.
-					const same =
-						seen.d.code === "ok" ? seen[member].code === "ok" || seen[member].code === DENIED : seen[member].code === seen.d.code;
-					if (!same) out.push(`${shape.name} / ${member} / ${route}: ${seen[member].code}, the data member answers ${seen.d.code}`);
+					const wanted = setterWant(who, seen.d.code, member);
+					if (seen[member].code !== wanted)
+						out.push(
+							`${shape.name} / ${member} / ${route}: ${seen[member].code}, the data member answers ${seen.d.code} so want ${wanted}`
+						);
 				}
 			}
 		}
@@ -160,7 +173,7 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 	};
 
 	/**
-	 * What the instance holds once the flows are over: a refused write left every object as it was.
+	 * What the instance holds once a flow is over: a refused write left every object as it was.
 	 * @param {object} api - The api.
 	 * @returns {Promise<string[]>} A line for each object changed.
 	 */
@@ -175,50 +188,49 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 		return out;
 	};
 
+	/**
+	 * Boot a fresh api, run one flow on it, and answer the differences.
+	 * @param {{rules: Array<object>, policy: string}} setup - What to boot with.
+	 * @param {object} who - A caller of `WHO`.
+	 * @param {function(object, string): (string|null)} expected - See `differences`.
+	 * @param {string} flowName - A key of `FLOWS`.
+	 * @param {{routes?: string[], compare?: boolean, untouched?: boolean}} [options] - `untouched` also checks the instance
+	 *   holds what it did before the flow.
+	 * @returns {Promise<string>} The differences, one a line.
+	 */
+	const inFlow = async ({ rules, policy }, who, expected, flowName, { untouched = false, ...options } = {}) => {
+		const api = await boot(rules, policy);
+		try {
+			const found = await differences(api, who, expected, FLOWS[flowName], options);
+			if (untouched) found.push(...(await changed(api)));
+			return found.join("\n");
+		} finally {
+			await api.shutdown?.();
+		}
+	};
+
 	describe.each(Object.entries(WHO))("%s", (whoName, who) => {
+		const grant = who.grant ? [{ caller: who.caller, target: "m.**:write", effect: "allow" }] : [];
+
 		describe.each(SUFFIXES)("a deny %j on the member's path", (suffix) => {
-			let api;
-			beforeAll(async () => {
-				const rules = [
-					...(who.grant ? [{ caller: who.caller, target: "m.**:write", effect: "allow" }] : []),
-					...targets().map(({ path }) => ({ caller: who.caller, target: path + suffix, effect: "deny" }))
-				];
-				api = await boot(rules, "allow");
-			});
-			afterAll(async () => {
-				await api?.shutdown?.();
-			});
+			const rules = [...grant, ...targets().map(({ path }) => ({ caller: who.caller, target: path + suffix, effect: "deny" }))];
+			// A refused write changes nothing on the instance; where the data member is allowed the write lands, so there is nothing to compare.
+			const refused = who.table[suffix] !== "ok";
 
-			it.each(Object.keys(FLOWS))("%s", async (flowName) => {
-				const found = await differences(api, who, () => who.table[suffix], FLOWS[flowName]);
-				expect(found.join("\n")).toBe("");
-			});
-
-			it("leaves the instance as it was when the write is refused", async () => {
-				if (who.table[suffix] === "ok") return;
-				expect((await changed(api)).join("\n")).toBe("");
+			it.each(Object.keys(FLOWS))("%s", { timeout: 60000 }, async (flowName) => {
+				const expected = (shape, member) => setterWant(who, who.table[suffix], member);
+				expect(await inFlow({ rules, policy: "allow" }, who, expected, flowName, { untouched: refused })).toBe("");
 			});
 		});
 
 		// No rule names the member: the module's own standing decides, as it does for the data member. A module in its own mount
 		// without a write grant owns nothing of the mount that holds the objects.
 		describe("no rule naming the member", () => {
-			let api;
-			beforeAll(async () => {
-				api = await boot(who.grant ? [{ caller: who.caller, target: "m.**:write", effect: "allow" }] : [], "allow");
-			});
-			afterAll(async () => {
-				await api?.shutdown?.();
-			});
+			const ungranted = whoName === "guest without a write grant";
 
-			it.each(Object.keys(FLOWS))("%s", async (flowName) => {
-				const want = whoName === "guest without a write grant" ? NOT_OWNED : "ok";
-				expect((await differences(api, who, () => want, FLOWS[flowName])).join("\n")).toBe("");
-			});
-
-			it("leaves the instance as it was when the write is refused", async () => {
-				if (whoName !== "guest without a write grant") return;
-				expect((await changed(api)).join("\n")).toBe("");
+			it.each(Object.keys(FLOWS))("%s", { timeout: 60000 }, async (flowName) => {
+				const expected = (shape, member) => setterWant(who, ungranted ? NOT_OWNED : "ok", member);
+				expect(await inFlow({ rules: grant, policy: "allow" }, who, expected, flowName, { untouched: ungranted })).toBe("");
 			});
 		});
 
@@ -226,55 +238,39 @@ describe.each(matrix)("a write to a setter, as to a data member > $mode / $runti
 		// data member beneath a file's default export stays writable, as the deny on the exact path of a file does not cover what
 		// is beneath it; an object a file exports is data of the module, and a deny naming it covers what it holds.
 		describe("a deny on the object holding the member", () => {
-			let api;
-			beforeAll(async () => {
-				const rules = [
-					...(who.grant ? [{ caller: who.caller, target: "m.**:write", effect: "allow" }] : []),
-					...SHAPES.map(({ path }) => ({ caller: who.caller, target: path.join("."), effect: "deny" }))
-				];
-				api = await boot(rules, "allow");
-			});
-			afterAll(async () => {
-				await api?.shutdown?.();
-			});
+			const rules = [...grant, ...SHAPES.map(({ path }) => ({ caller: who.caller, target: path.join("."), effect: "deny" }))];
 
-			(whoName === "guest without a write grant" ? it.skip : it).each(Object.keys(FLOWS))("%s", async (flowName) => {
-				const want = (shape, member) => (member === "d" && shape.path.length === 2 ? "ok" : DENIED);
-				const found = await differences(api, who, want, FLOWS[flowName], { routes: ["assign", "reflect"], compare: false });
-				expect(found.join("\n")).toBe("");
+			(whoName === "guest without a write grant" ? it.skip : it).each(Object.keys(FLOWS))("%s", { timeout: 60000 }, async (flowName) => {
+				const expected = (shape, member) => (member === "d" && shape.path.length === 2 ? "ok" : DENIED);
+				const options = { routes: ["assign", "reflect"], compare: false };
+				expect(await inFlow({ rules, policy: "allow" }, who, expected, flowName, options)).toBe("");
 			});
 		});
 
-		// An allow on the member beneath a deny of everything below its object, and the default policy deny.
+		// An allow on the member beneath a deny of everything below its object, and the default policy deny. Only the setters are
+		// held to the data member here, whatever it answers.
 		describe.each([
 			["an allow on the member beneath a deny of the object's members", "allow"],
 			["policy deny with an allow on each member", "deny"],
 			["policy deny with no rule on the members", "deny"]
 		])("%s", (title, policy) => {
-			let api;
-			beforeAll(async () => {
-				const open = [
-					{ caller: who.caller, target: "slothlet.**", effect: "allow" },
-					{ caller: who.caller, target: who.caller.replace(".**", "") + ".**", effect: "allow" }
-				];
-				const rules = [
-					...(who.grant ? [{ caller: who.caller, target: "m.**:write", effect: "allow" }] : []),
-					...(policy === "deny" ? open : []),
-					...(title.startsWith("an allow")
-						? SHAPES.map(({ path }) => ({ caller: who.caller, target: path.join(".") + ".**", effect: "deny" }))
-						: []),
-					...(title.startsWith("an allow") || title.endsWith("each member")
-						? targets().map(({ path }) => ({ caller: who.caller, target: path, effect: "allow" }))
-						: [])
-				];
-				api = await boot(rules, policy);
-			});
-			afterAll(async () => {
-				await api?.shutdown?.();
-			});
+			const open = [
+				{ caller: who.caller, target: "slothlet.**", effect: "allow" },
+				{ caller: who.caller, target: who.caller.replace(".**", "") + ".**", effect: "allow" }
+			];
+			const rules = [
+				...grant,
+				...(policy === "deny" ? open : []),
+				...(title.startsWith("an allow")
+					? SHAPES.map(({ path }) => ({ caller: who.caller, target: path.join(".") + ".**", effect: "deny" }))
+					: []),
+				...(title.startsWith("an allow") || title.endsWith("each member")
+					? targets().map(({ path }) => ({ caller: who.caller, target: path, effect: "allow" }))
+					: [])
+			];
 
-			it.each(Object.keys(FLOWS))("%s", async (flowName) => {
-				expect((await differences(api, who, () => null, FLOWS[flowName])).join("\n")).toBe("");
+			it.each(Object.keys(FLOWS))("%s", { timeout: 60000 }, async (flowName) => {
+				expect(await inFlow({ rules, policy }, who, () => null, flowName)).toBe("");
 			});
 		});
 	});
