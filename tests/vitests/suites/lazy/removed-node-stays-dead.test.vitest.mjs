@@ -30,6 +30,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import slothlet from "@cldmv/slothlet";
+import { resolveWrapper } from "../../../../src/lib/handlers/unified-wrapper.mjs";
 import { makeTestTmpDirSync } from "../../setup/test-fixtures-tmp.mjs";
 
 vi.setConfig({ hookTimeout: 60000, testTimeout: 60000 });
@@ -238,6 +239,19 @@ describe.each(CONFIGS)("a reload one or two levels down, then a remove of the to
 	}
 
 	const walk = (api, folders) => folders.reduce((node, key) => node[key], api.d1);
+
+	for (const readd of [false, true]) {
+		it(`a node the runtime wrote under a reset folder is marked removed when d1 is removed${readd ? " and added again" : ""}`, async () => {
+			const lazy = await open(mode, ["d2"]);
+			expect(await lazy.api.d1.d2.leaf.f()).toBe("v1");
+			lazy.api.d1.d2.w = { g: () => "w" };
+			const written = lazy.api.d1.d2.w;
+			await lazy.api.slothlet.api.reload("d1.d2");
+			await lazy.api.slothlet.api.remove("d1");
+			if (readd) await lazy.api.slothlet.api.add("d1", lazy.v2);
+			expect(resolveWrapper(written)?.____slothletInternal.removed).toBe(true);
+		});
+	}
 
 	for (const folders of [["d2"], ["d2", "d3"]]) {
 		for (const readd of [false, true]) {
