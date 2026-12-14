@@ -1278,22 +1278,28 @@ export function MaterializeLayer(Base) {
 				if (onlyKey === null) this.____slothletInternal.parkedChildren = null;
 				const seen = new WeakSet();
 				// A node and what hangs below it by its own path: a value another node holds under a key is that node's.
+				// Below a value the runtime wrote, a node is only marked removed at its own path: it holds the writer's own object, which
+				// an invalidation would empty, so nothing of it is released (#1452).
+				const markOnly = (raw) => {
+					if (raw === null || WeakSetMethods.has(seen, raw)) return;
+					WeakSetMethods.add(seen, raw);
+					raw.____slothletInternal.removed = true;
+					const ownPath = raw.____slothletInternal.apiPath;
+					for (let ofKey = 0, ofKeys = Reflect.ownKeys(raw); ofKey < ofKeys.length; ofKey++) {
+						if (isFrameworkReservedKey(ofKeys[ofKey])) continue;
+						const held = Objects.getOwnPropertyDescriptor(raw, ofKeys[ofKey]);
+						if (held === undefined || !("value" in held)) continue;
+						const child = resolveWrapper(held.value);
+						if (child !== null && child.____slothletInternal.apiPath === `${ownPath}.${String(ofKeys[ofKey])}`) markOnly(child);
+					}
+				};
 				const off = (raw) => {
 					if (raw === null || WeakSetMethods.has(seen, raw)) return;
 					// A value the runtime wrote onto a node is the runtime's, never released here: it holds the writer's own object.
 					// A removal still takes it out of the tree, with what hangs below it by its own path, as the removal marks it (#1452).
 					if (raw.____slothletInternal.userAssigned) {
 						if (!removed) return;
-						WeakSetMethods.add(seen, raw);
-						raw.____slothletInternal.removed = true;
-						const writtenPath = raw.____slothletInternal.apiPath;
-						for (let ofKey = 0, ofKeys = Reflect.ownKeys(raw); ofKey < ofKeys.length; ofKey++) {
-							if (isFrameworkReservedKey(ofKeys[ofKey])) continue;
-							const held = Objects.getOwnPropertyDescriptor(raw, ofKeys[ofKey]);
-							if (held === undefined || !("value" in held)) continue;
-							const child = resolveWrapper(held.value);
-							if (child !== null && child.____slothletInternal.apiPath === `${writtenPath}.${String(ofKeys[ofKey])}`) off(child);
-						}
+						markOnly(raw);
 						return;
 					}
 					WeakSetMethods.add(seen, raw);
