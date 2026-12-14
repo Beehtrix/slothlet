@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T21:55:02-08:00 (1797227702)
+ *	@Last modified time: 2026-12-14T04:58:40-08:00 (1797253120)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5276,9 +5276,17 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			// A node that has not loaded is structure to the run as to the instance when the view reads THAT node itself:
 			// what it turns out to be does not let a closing or a fixed definition through, exactly as a loaded folder's
 			// does not. A chain below it reaches what is not known yet: the change is the load's to judge, not the run's —
-			// the stand-in queues it and the load takes it where it lands, as outside a run (the view's real is the run's
-			// own copy of the node, so the view's path length against the node's own path tells the two apart).
-			if (held.mode === "lazy" && !held.state?.materialized) return parts.length === segmentsOf(held.apiPath).length;
+			// the stand-in queues it and the load takes it where it lands, as outside a run. The view's real is the run's
+			// copy of the stand-in the read went through, which carries no path of its own, so the layout says which: a
+			// path the tree knows as its own — a module's, or an ancestor of one — is the node itself, and is structure; a
+			// path below one (a member of what a file exports) is not. Nothing the layout answers with is read: no load
+			// starts, and no code of the tree's runs (see Ownership#isTreePath).
+			if (held.mode === "lazy" && !held.state?.materialized) {
+				const ownership = slothlet.handlers?.ownership;
+				// No ownership registry to ask: the closed answer stands, as the loaded node's does.
+				/* v8 ignore next -- handlers.ownership is set up with every instance; the guard only keeps a tree without one fail-closed. */
+				return ownership === undefined ? true : ownership.isTreePath(ArrayMethods.join(parts, "."));
+			}
 			return isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper);
 		};
 		/**

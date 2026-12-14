@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-30T00:05:33-08:00 (1796025933)
+ *	@Last modified time: 2026-12-14T04:58:38-08:00 (1797253118)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -37,6 +37,7 @@ import {
 	mapFrom,
 	mapList,
 	MapMethods,
+	mapValuesToArray,
 	Objects,
 	Reflect,
 	Set,
@@ -1296,6 +1297,30 @@ export class OwnershipManager extends ComponentBase {
 	 */
 	getModulePaths(moduleID) {
 		return setToArray(MapMethods.get(this.moduleToPath, moduleID));
+	}
+
+	/**
+	 * Whether the layout knows the path as one of the tree's own: a path a module registered, or an ancestor of one —
+	 * a namespace the scan or a mount put on the tree, whose node exists whether or not it has loaded. A path below a
+	 * registered one (a member of what a module exports) is not one: it exists only once the module loads and its value
+	 * holds it. Answers from the registry alone: no module loads, no code runs.
+	 * @param {string} apiPath - The dotted api path.
+	 * @returns {boolean} Whether the tree knows the path as its own.
+	 * @public
+	 *
+	 * @example
+	 * ownership.isTreePath("top.mid"); // true while top has not loaded: a module sits at top.mid.deep
+	 * ownership.isTreePath("data.obj2"); // false while data.data has not loaded: obj2 is a member of its exports
+	 */
+	isTreePath(apiPath) {
+		for (let ofIndex = 0, ofList = mapValuesToArray(this.moduleToPath); ofIndex < ofList.length; ofIndex++) {
+			const paths = ofList[ofIndex];
+			for (let pathIndex = 0, pathList = setToArray(paths); pathIndex < pathList.length; pathIndex++) {
+				const owned = pathList[pathIndex];
+				if (owned === apiPath || StringMethods.startsWith(owned, `${apiPath}.`)) return true;
+			}
+		}
+		return false;
 	}
 
 	/**
