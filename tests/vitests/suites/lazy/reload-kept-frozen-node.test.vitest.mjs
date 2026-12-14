@@ -102,7 +102,9 @@ describe.each(CONFIGS)("a frozen or sealed node kept across a reload keeps the o
 	}
 
 	/**
-	 * Keep d1, d2 and the leaf of an api, each loaded, and freeze or seal one of them.
+	 * Keep d1, d2 and the leaf of an api, each loaded, and freeze or seal one of them. The nodes are read again once
+	 * they have loaded: what is held is the node itself, the object eager mode's kept reference is (a stand-in held from
+	 * before the load follows its path, which is another contract).
 	 * @param {object} instance - The api.
 	 * @param {string} how - "freeze" or "seal".
 	 * @param {string} at - The node that is fixed: "d1", "d2" or "leaf".
@@ -113,11 +115,14 @@ describe.each(CONFIGS)("a frozen or sealed node kept across a reload keeps the o
 		await refs.d1;
 		await refs.d2;
 		await refs.leaf;
+		const held = { d1: instance.m.d1, d2: instance.m.d1.d2, leaf: instance.m.d1.d2.leaf };
 		const fixed = await attempt(async () => {
-			Object[how](refs[at]);
-			return Object.isFrozen(refs[at]) || Object.isSealed(refs[at]);
+			Object[how](held[at]);
+			return Object.isFrozen(held[at]) || Object.isSealed(held[at]);
 		});
-		return { refs, fixed };
+		// A change through the node's own traps is made on the next turn.
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		return { refs: held, fixed };
 	}
 
 	/**
