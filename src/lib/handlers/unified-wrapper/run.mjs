@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T14:04:51-08:00 (1797199491)
+ *	@Last modified time: 2026-12-14T01:21:28-08:00 (1797240088)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5354,17 +5354,27 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			// A node the run wrote is the run's own: the change is made on it, by its own checks.
 			if (local && real !== undefined) return apply(real);
 			// Writing a setter is a write at its path, held to the ownership and access rules as a write to a data member is.
-			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade && viewAccessor(real, prop) !== null) {
-				const holder = nodeWrapperOf(real);
-				if (holder !== null) assertOwnedWrite(holder, prop);
-			}
-			// A setter the module's object holds runs with the view as `this`, so what it writes stays in the run.
+			// A setter the module's object holds — itself, or one the instance inherits from its class chain (#1445) — runs
+			// with the view as `this`, so what it writes stays in the run: the write is held to the node's ownership and
+			// call checks as any setter write is, and never becomes an own data member of the run's copy. A member the
+			// instance holds itself, or one the chain holds as data, stays a data write.
 			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade) {
 				const accessor = viewAccessor(real, prop);
-				if (accessor !== null) {
-					if (typeof accessor.set !== "function") return false;
+				// A prototype the run gave the node decides the inherited lookup for its reads, which a plain walk of the
+				// value's own chain does not follow: an inherited write under one keeps the data-write path it took.
+				const inherited =
+					accessor === null && given() === null && real !== undefined && real !== null && !holdsOwnMember(real, prop)
+						? inheritedWriteAccessor(real, prop)
+						: null;
+				if (accessor !== null || inherited != null) {
+					const holder = nodeWrapperOf(real);
+					if (holder !== null) assertOwnedWrite(holder, prop);
+				}
+				const held = accessor ?? inherited;
+				if (held != null) {
+					if (typeof held.set !== "function") return false;
 					mayWriteSetter(prop, payload);
-					runViewAccessor(accessor, accessor.set, view, [payload]);
+					runViewAccessor(held, held.set, view, [payload]);
 					return true;
 				}
 			}
@@ -5460,6 +5470,43 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				);
 			}
 			return runWrite(node, prop, sink, () => apply(real));
+		};
+		/**
+		 * The accessor a node's value inherits for a member, from where the run reads the chain as of its start (see
+		 * {@link inheritedAtStart}), or from the value's own chain when the run holds no snapshot of it: undefined for a
+		 * member the chain holds as data, one the value holds itself, one a node or a Proxy in the chain answers for
+		 * itself, or one the chain does not hold at all — those stay data writes.
+		 * @param {object} node - The node, as the view reads through it.
+		 * @param {string|symbol} prop - The member.
+		 * @returns {{wrapper: object, set: (Function|undefined)}|undefined} The accessor's setter, or undefined.
+		 * @private
+		 */
+		const inheritedWriteAccessor = (node, prop) => {
+			if (typeof prop !== "string" || prop === "__proto__" || isFrameworkReservedKey(prop)) return undefined;
+			const wrapper = nodeWrapperOf(node);
+			if (wrapper === null) return undefined;
+			const impl = wrapper.____slothletInternal.impl;
+			if (impl === null || (typeof impl !== "object" && typeof impl !== "function") || util.types.isProxy(impl)) return undefined;
+			const version = snapshotOf();
+			const atStart = version !== null ? inheritedAtStart(node, version, snap, prop, true) : undefined;
+			if (atStart !== undefined && atStart.found) {
+				const described = Reflect.getOwnPropertyDescriptor(atStart.from, prop);
+				if (described === undefined || "value" in described) return undefined;
+				return { wrapper, set: described.set };
+			}
+			// The chain the value itself inherits from, read off the impl: the node's and the run view's prototypes are
+			// gated reads (a class's prototype is the module's code, held to the call of the node), and a write lookup
+			// reads descriptors only.
+			for (
+				let at = Reflect.getPrototypeOf(impl);
+				at !== null && !isLanguagePrototype(at) && !util.types.isProxy(at) && resolveWrapper(at) === null;
+				at = Reflect.getPrototypeOf(at)
+			) {
+				const described = Reflect.getOwnPropertyDescriptor(at, prop);
+				if (described === undefined) continue;
+				return "value" in described ? undefined : { wrapper, set: described.set };
+			}
+			return undefined;
 		};
 
 		/**
