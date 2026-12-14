@@ -2837,9 +2837,14 @@ function runtime_outerCallers(frames, index, slothlet = null, throughOwnEntry = 
 	let position = -1;
 	// Whether anything but slothlet's own frames has been passed since the frame the walk started after.
 	let passedCode = false;
+	// The frame just before, when narrowing it walked out over the frames of its file: a frame of the same file right after it
+	// narrows to the same leaves (its walk is the rest of that one), so it adds no caller.
+	let walkedFrom = null;
 	for (const frame of framesOf(frames)) {
 		position++;
 		if (position <= index) continue;
+		const previous = walkedFrom;
+		walkedFrom = null;
 		if (isFrameworkPath(frame.path)) {
 			if (frame.enter) {
 				if (!throughOwnEntry || passedCode) break;
@@ -2850,6 +2855,10 @@ function runtime_outerCallers(frames, index, slothlet = null, throughOwnEntry = 
 		passedCode = true;
 		if (frame.async || isRunnerFrame(frame)) break;
 		if (frame.evaluated || StringMethods.startsWith(frame.path, "node:") || isForeignScript(frame)) continue;
+		if (previous !== null && runtime_sameFileFrame(frame, previous)) {
+			walkedFrom = frame;
+			continue;
+		}
 		// A leaf's file an api file loaded itself is no leaf's (see runtime_leavesAt).
 		const leaves = slothlet
 			? runtime_leavesAt(slothlet, frame)
@@ -2857,11 +2866,10 @@ function runtime_outerCallers(frames, index, slothlet = null, throughOwnEntry = 
 				? []
 				: runtime_leavesAtLocation(frame.path, frame.line);
 		if (!leaves?.length) continue;
-		for (
-			let ofIndex = 0, ofList = runtime_narrowToLeaf(leaves, frame, runtime_framesAfter(frames, position));
-			ofIndex < ofList.length;
-			ofIndex++
-		) {
+		const report = { walked: false };
+		const narrowed = runtime_narrowToLeaf(leaves, frame, runtime_framesAfter(frames, position), report);
+		if (report.walked) walkedFrom = frame;
+		for (let ofIndex = 0, ofList = narrowed; ofIndex < ofList.length; ofIndex++) {
 			const caller = ofList[ofIndex];
 			SetMethods.add(callers, caller);
 		}
@@ -4619,10 +4627,12 @@ function framesOf(frames) {
  * @param {Array<object>} leaves - The leaves of the frame's file.
  * @param {{path: string, line: string, lineNumber?: number|null, columnNumber?: number|null}} frame - The frame.
  * @param {Iterable<object>} [outer] - The frames further out, innermost first.
+ * @param {{walked: boolean}|null} [report=null] - Told `walked` when the frame is in no leaf's range and the walk went out over
+ *   the frames of its file.
  * @returns {Array<object>} The one leaf, or every leaf.
  * @private
  */
-function runtime_narrowToLeaf(leaves, frame, outer = []) {
+function runtime_narrowToLeaf(leaves, frame, outer = [], report = null) {
 	if (leaves.length < 2 || !frame?.lineNumber || !frame.columnNumber) return leaves;
 	// The file the frame runs from: a lazy folder's node indexed at its only file has the folder as its own path.
 	const filePath = (
@@ -4635,6 +4645,7 @@ function runtime_narrowToLeaf(leaves, frame, outer = []) {
 	if (!source) return leaves;
 	let best = runtime_leafHolding(leaves, source, frame);
 	if (!best) {
+		if (report !== null) report.walked = true;
 		for (const further of framesOf(outer)) {
 			if (!runtime_sameFileFrame(further, frame)) break;
 			if ((best = runtime_leafHolding(leaves, source, further))) break;
