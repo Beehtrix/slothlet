@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T19:29:56-08:00 (1797046196)
+ *	@Last modified time: 2026-12-13T21:54:58-08:00 (1797227698)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5506,7 +5506,7 @@ export default slothlet;
  *   Pass an object to use different strategies for the initial build vs. runtime `api.slothlet.api.add()` calls.
  * @property {boolean} [api.collision.override=false] - Must be `true` before `api.slothlet.api.add()` honors a per-call `collisionMode` / `mutateExisting` / `recordHistory`.
  * @property {object} [api.mutations={add:true,remove:true,reload:true,permissions:true,events:true,freeze:false}] - Enable or disable runtime mutation surfaces. `freeze: true` (experimental, off by default, read once when the instance is created) allows freezing, sealing and closing the api itself.
- *   Object with boolean keys: `add`, `remove`, `reload` (`api.slothlet.api.*`), `permissions` (`api.slothlet.permissions.*` rule changes) and `events` (`api.slothlet.event.rules.*`), all default `true`.
+ *   Object with boolean keys: `add`, `remove`, `reload` (`api.slothlet.api.*`), `permissions` (`api.slothlet.permissions.*` rule changes), `events` (`api.slothlet.event.rules.*`) and `freeze` (the api's own structure), all default `true` except `freeze`.
  * @property {boolean|string|object} [hook=false] - Hook system configuration.
  *   - `false` — disabled (default).
  *   - `true` — enabled, all endpoints.

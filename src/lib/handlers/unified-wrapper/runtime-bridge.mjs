@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T20:47:51-08:00 (1797223671)
+ *	@Last modified time: 2026-12-13T21:55:04-08:00 (1797227704)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -379,7 +379,7 @@ function runtimeTraps(contextManager, runtime) {
 			const target = selfChangeTarget(ctx, prop);
 			// A member `self` reported fixed would have to be fixed on that shared object: such a definition is refused. That
 			// includes a new member whose descriptor leaves `configurable` out, which the language makes non-configurable.
-			if (isFixedDefinition(target, prop, descriptor)) refuseStructureClose(ctx.slothlet, "A non-configurable definition on self", prop);
+			if (isFixedDefinition(target, prop, descriptor)) refuseStructureClose(ctx.slothlet, "STRUCTURE_CLOSE_WHERE_DEFINE_SELF", prop);
 			if (descriptor.configurable === false) return false;
 			if ("value" in descriptor) descriptor = { __proto__: null, ...descriptor, value: unwrapSelfView(descriptor.value) };
 			return Reflect.defineProperty(target, prop, descriptor);
@@ -400,7 +400,7 @@ function runtimeTraps(contextManager, runtime) {
 			// there, so the instance's option cannot apply.
 			if (!ctx) throw new SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
 			selfChangeTarget(ctx, null);
-			if (Reflect.isExtensible(ctx.self)) refuseStructureClose(ctx.slothlet, "Closing self", "");
+			if (Reflect.isExtensible(ctx.self)) refuseStructureClose(ctx.slothlet, "STRUCTURE_CLOSE_WHERE_CLOSING_SELF", "");
 			return false;
 		},
 		set(_, prop, value) {

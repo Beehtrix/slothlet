@@ -5391,7 +5391,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				sink = () =>
 					refuseStructureClose(
 						slothlet,
-						"A non-configurable definition on a run's view of an api node",
+						"STRUCTURE_CLOSE_WHERE_DEFINE_VIEW",
 						concatLists(parts, [String(prop)])
 					);
 			}
@@ -5521,7 +5521,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (op === "close" && isStructure()) {
 				const innerSink = sink;
 				sink = (made) => {
-					if (made.op === "close") refuseStructureClose(slothlet, "Closing a run's view of an api node", parts);
+					if (made.op === "close") refuseStructureClose(slothlet, "STRUCTURE_CLOSE_WHERE_CLOSING_VIEW", parts);
 					return innerSink(made);
 				};
 			}
@@ -6290,7 +6290,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 						preventExtensions() {
 							if (closed()) return true;
 							// The run's root is the api root's own structure, whatever tree it reads: it stays open as the root does.
-							if (forked() && parts.length === 0) refuseStructureClose(slothlet, "Closing a run's view of the api root", "");
+							if (forked() && parts.length === 0) refuseStructureClose(slothlet, "STRUCTURE_CLOSE_WHERE_CLOSING_VIEW_ROOT", "");
 							if (forked()) {
 								const node = treeNode();
 								if (node !== null) {

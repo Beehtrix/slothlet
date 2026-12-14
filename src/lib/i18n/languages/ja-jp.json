@@ -577,7 +577,19 @@
 		"PERMISSION_BASELINE_REASON_VITEST_PLUGIN_ABSENT": "vitest の設定に slothlet の @cldmv/slothlet/vite プラグインがないまま vitest で実行しています。",
 		"PERMISSION_BASELINE_REASON_ASYNC_CONTEXT_FRAME_OFF_REMOVE_FLAG": "Node の AsyncContextFrame がオフのため、Node は AsyncLocalStorage の値をモジュールのコードが届く非同期リソースに保持します。Node のフラグと {env} から {flag} を外してください。",
 		"INVALID_CONFIG_UNKNOWN_KEY": "{where} に不明なキー '{key}' があります。slothlet v4 にこのオプションはありません。 [{path|list}]",
-		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "キーの綴りを確認してください。slothlet v3 向けのコードは npx @cldmv/slothlet-migrate で v4 の名前に移行できます。"
+		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "キーの綴りを確認してください。slothlet v3 向けのコードは npx @cldmv/slothlet-migrate で v4 の名前に移行できます。",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_ROOT": "api のルートを閉じること",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_ROOT": "api のルートへの設定不可能な定義",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_NODE": "api ノードを閉じること",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_NODE": "api ノードへの設定不可能な定義",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED": "ロードされていないノードを閉じること",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_UNLOADED": "ロードされていないノードへの設定不可能な定義",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_DISPATCHER": "バージョンディスパッチャーを閉じること",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_VIEW": "実行の api ノードのビューを閉じること",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_VIEW": "実行の api ノードのビューへの設定不可能な定義",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_VIEW_ROOT": "実行の api のルートのビューを閉じること",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_SELF": "self を閉じること",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_SELF": "self への設定不可能な定義"
 	},
 	"metadata": {
 		"code": "ja-jp",

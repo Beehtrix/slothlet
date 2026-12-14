@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-09T03:35:32-08:00 (1796816132)
+ *	@Last modified time: 2026-12-13T21:55:03-08:00 (1797227703)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1239,7 +1239,7 @@ export class VersionManager extends ComponentBase {
 				// at its path and cannot hold a closed object's invariants — but with the option on the refusal is the
 				// engine's own TypeError for `Object.preventExtensions` (the trap answers false, as on next), and with it
 				// off the structure's own refusal answers, as closing any node's structure does.
-				refuseStructureClose(manager.slothlet, "Closing a version dispatcher", logicalPath);
+				refuseStructureClose(manager.slothlet, "STRUCTURE_CLOSE_WHERE_CLOSING_DISPATCHER", logicalPath);
 				return false;
 			},
 

@@ -1216,7 +1216,7 @@ export function WaitingLayer(Base) {
 						if (descriptor.configurable === false || Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) {
 							assertChange(prop);
 							if (descriptor.configurable === false && standInIsStructure(wrapper, propChain))
-								refuseStructureClose(wrapper.____slothlet, "A non-configurable definition on a node that has not loaded", nodePath());
+								refuseStructureClose(wrapper.____slothlet, "STRUCTURE_CLOSE_WHERE_DEFINE_UNLOADED", nodePath());
 							if (!Reflect.defineProperty(target, prop, completeDescriptor(memberAsSeen(prop), descriptor))) return false;
 						}
 						return changeThroughStandIn("defineProperty", prop, { ...descriptor });
@@ -1237,7 +1237,7 @@ export function WaitingLayer(Base) {
 					preventExtensions(target) {
 						assertChange(null);
 						if (Reflect.isExtensible(target) && standInIsStructure(wrapper, propChain))
-							refuseStructureClose(wrapper.____slothlet, "Closing a node that has not loaded", nodePath());
+							refuseStructureClose(wrapper.____slothlet, "STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED", nodePath());
 						// Freeze, seal, and preventExtensions all reach a proxy as this one operation, then define its members. The
 						// stand-in is closed as the engine closes it, and the node is closed the same way after the changes made
 						// before it: what the stand-in's target reads as once the operation is done (see lockAsStandIn).

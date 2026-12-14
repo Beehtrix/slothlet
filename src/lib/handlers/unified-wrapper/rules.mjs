@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T20:47:50-08:00 (1797223670)
+ *	@Last modified time: 2026-12-13T21:55:03-08:00 (1797227703)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2535,7 +2535,7 @@ function forwardHandlerTo(trapHandler, resolveLive, wrapper) {
 			)
 				refuseStructureClose(
 					wrapper.____slothlet,
-					trap === "preventExtensions" ? "Closing an api node" : "A non-configurable definition on an api node",
+					trap === "preventExtensions" ? "STRUCTURE_CLOSE_WHERE_CLOSING_NODE" : "STRUCTURE_CLOSE_WHERE_DEFINE_NODE",
 					wrapper.____slothletInternal.apiPath
 				);
 			return forward(live, a, b, c, nameOf ?? d);

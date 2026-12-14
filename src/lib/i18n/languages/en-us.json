@@ -577,7 +577,19 @@
 		"PERMISSION_BASELINE_REASON_VITEST_PLUGIN_ABSENT": "running under vitest without slothlet's @cldmv/slothlet/vite plugin in the vitest config.",
 		"PERMISSION_BASELINE_REASON_ASYNC_CONTEXT_FRAME_OFF_REMOVE_FLAG": "Node's AsyncContextFrame is off, so Node keeps what an AsyncLocalStorage holds on async resources that module code can reach. Remove {flag} from Node's flags and from {env}.",
 		"INVALID_CONFIG_UNKNOWN_KEY": "Unknown key '{key}' in {where}. It is not an option slothlet v4 has. [{path|list}]",
-		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Check the key for a typo. Code written for slothlet v3 can be moved to the v4 names with npx @cldmv/slothlet-migrate."
+		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Check the key for a typo. Code written for slothlet v3 can be moved to the v4 names with npx @cldmv/slothlet-migrate.",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_ROOT": "Closing the api root",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_ROOT": "A non-configurable definition on the api root",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_NODE": "Closing an api node",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_NODE": "A non-configurable definition on an api node",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED": "Closing a node that has not loaded",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_UNLOADED": "A non-configurable definition on a node that has not loaded",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_DISPATCHER": "Closing a version dispatcher",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_VIEW": "Closing a run's view of an api node",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_VIEW": "A non-configurable definition on a run's view of an api node",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_VIEW_ROOT": "Closing a run's view of the api root",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_SELF": "Closing self",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_SELF": "A non-configurable definition on self"
 	},
 	"metadata": {
 		"code": "en-us",

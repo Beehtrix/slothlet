@@ -577,7 +577,19 @@
 		"PERMISSION_BASELINE_REASON_VITEST_PLUGIN_ABSENT": "exécution sous vitest sans le plugin @cldmv/slothlet/vite de slothlet dans la configuration de vitest.",
 		"PERMISSION_BASELINE_REASON_ASYNC_CONTEXT_FRAME_OFF_REMOVE_FLAG": "AsyncContextFrame de Node est désactivé : Node garde le contenu d'un AsyncLocalStorage sur des ressources asynchrones que le code d'un module peut atteindre. Retirez {flag} des options de Node et de {env}.",
 		"INVALID_CONFIG_UNKNOWN_KEY": "Clé inconnue '{key}' dans {where}. Ce n'est pas une option de slothlet v4. [{path|list}]",
-		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Vérifiez que la clé n'a pas de faute de frappe. Le code écrit pour slothlet v3 peut passer aux noms de v4 avec npx @cldmv/slothlet-migrate."
+		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Vérifiez que la clé n'a pas de faute de frappe. Le code écrit pour slothlet v3 peut passer aux noms de v4 avec npx @cldmv/slothlet-migrate.",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_ROOT": "Fermeture de la racine de l'api",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_ROOT": "Une définition non configurable sur la racine de l'api",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_NODE": "Fermeture d'un nœud de l'api",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_NODE": "Une définition non configurable sur un nœud de l'api",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED": "Fermeture d'un nœud qui ne s'est pas chargé",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_UNLOADED": "Une définition non configurable sur un nœud qui ne s'est pas chargé",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_DISPATCHER": "Fermeture d'un répartiteur de versions",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_VIEW": "Fermeture de la vue d'un nœud de l'api par une exécution",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_VIEW": "Une définition non configurable sur la vue d'un nœud de l'api par une exécution",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_VIEW_ROOT": "Fermeture de la vue de la racine de l'api par une exécution",
+		"STRUCTURE_CLOSE_WHERE_CLOSING_SELF": "Fermeture de self",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_SELF": "Une définition non configurable sur self"
 	},
 	"metadata": {
 		"code": "fr-fr",

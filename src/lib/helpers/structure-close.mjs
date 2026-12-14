@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T21:03:08-08:00 (1797224588)
+ *	@Last modified time: 2026-12-13T21:55:01-08:00 (1797227701)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -21,6 +21,7 @@
  * @internal
  */
 import { SlothletError } from "#errors";
+import { t } from "#i18n";
 import { util } from "#helpers/platform";
 import { isCompositionLayer, layerHeldKeys } from "#helpers/composition";
 import { ArrayMethods, Arrays, Objects, Reflect, String, WeakSet, WeakSetMethods } from "#helpers/intrinsics";
@@ -58,7 +59,7 @@ export function refusesStructureClose(slothlet) {
  * Throw API_STRUCTURE_CLOSE_REFUSED for the instance's structure, unless the instance may close it (the creation option):
  * then it returns, and the caller goes on with the code the closing met before the refusal existed.
  * @param {object} slothlet - The instance the node belongs to.
- * @param {string} where - What was being closed.
+ * @param {string} where - What was being closed, as the i18n key that names it (`STRUCTURE_CLOSE_WHERE_*`).
  * @param {string|string[]} path - Its api path.
  * @returns {void}
  * @throws {SlothletError} API_STRUCTURE_CLOSE_REFUSED
@@ -72,14 +73,15 @@ export function refuseStructureClose(slothlet, where, path) {
  * Throw API_STRUCTURE_CLOSE_REFUSED for a closing of api structure, naming the path the closing was at: the thrower behind
  * {@link refuseStructureClose}, and the one every refusal of this kind goes through. (The name is from the framework
  * namespace refusal this helper once carried; the namespace closes as on any object now.)
- * @param {string} where - What was being closed.
+ * @param {string} where - What was being closed, as the i18n key that names it (`STRUCTURE_CLOSE_WHERE_*`); the key is
+ *   translated for the message, so every language names the kind in its own words.
  * @param {string|string[]} path - Its api path.
  * @returns {never}
  * @throws {SlothletError} API_STRUCTURE_CLOSE_REFUSED
  */
 export function refuseNamespaceClose(where, path) {
 	const shown = Arrays.isArray(path) ? ArrayMethods.join(path, ".") : String(path ?? "");
-	throw new SlothletError("API_STRUCTURE_CLOSE_REFUSED", { where, path: shown === "" ? "(root)" : shown });
+	throw new SlothletError("API_STRUCTURE_CLOSE_REFUSED", { where: t(where), path: shown === "" ? "(root)" : shown });
 }
 
 /**

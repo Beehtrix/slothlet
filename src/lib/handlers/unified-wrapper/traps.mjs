@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T18:03:27-08:00 (1797127407)
+ *	@Last modified time: 2026-12-13T21:55:04-08:00 (1797227704)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5252,7 +5252,7 @@ export function TrapsLayer(Base) {
 								if (isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper))
 									refuseStructureClose(
 										wrapper.____slothlet,
-										"A non-configurable definition on an api node",
+										"STRUCTURE_CLOSE_WHERE_DEFINE_NODE",
 										`${wrapper.____slothletInternal.apiPath}.${String(prop)}`
 									);
 							}
@@ -5429,7 +5429,7 @@ export function TrapsLayer(Base) {
 						// node it owns (#625). Checked before anything is sealed: a refused freeze leaves the node as it was.
 						assertOwnedWrite(wrapper, null);
 						if (!MapMethods.has(FRAMEWORK_WRITES, wrapper) && isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper))
-							refuseStructureClose(wrapper.____slothlet, "Closing an api node", wrapper.____slothletInternal.apiPath);
+							refuseStructureClose(wrapper.____slothlet, "STRUCTURE_CLOSE_WHERE_CLOSING_NODE", wrapper.____slothletInternal.apiPath);
 						// A full-isolation run's `self` closes its own view of the node once the change is allowed (see runWrite).
 						const runSink = takeRunWrite(wrapper, null);
 						if (runSink !== null) return runSink({ op: "close" });
