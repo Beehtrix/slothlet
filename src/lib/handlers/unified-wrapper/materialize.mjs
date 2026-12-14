@@ -460,30 +460,47 @@ function keepsItsObject(value, raw = value) {
  * @example
  * carried = withoutWrittenSince(carried, node.___runtimeWrites());
  */
-function withoutWrittenSince(carried, current) {
-	if (current === null || current === undefined) return carried;
-	const skip = (map, held, held2) => {
+function withoutWrittenSince(carried, current, node) {
+	// A node with no write of its own recorded can still hold an accessor defined on it.
+	current ??= { own: new Map(), changed: new Map(), children: new Map() };
+	// A member the node holds as an accessor was defined on it since, and counts as written.
+	const written = (key) => {
+		if (MapMethods.has(current.own, key) || (current.changed && MapMethods.has(current.changed, key))) return true;
+		const descriptor = node ? Reflect.getOwnPropertyDescriptor(node, key) : undefined;
+		return descriptor !== undefined && ("get" in descriptor || "set" in descriptor);
+	};
+	const below = (key) => (current.children != null ? MapMethods.get(current.children, key) : undefined);
+	const reChildren = new Map();
+	const sift = (map) => {
 		const kept = new Map();
 		if (map == null) return kept;
 		for (let index = 0, list = mapEntriesToArray(map); index < list.length; index++) {
 			const key = list[index][0];
-			if (!(held && MapMethods.has(held, key)) && !(held2 && MapMethods.has(held2, key))) MapMethods.set(kept, key, list[index][1]);
+			if (written(key)) continue;
+			// What the node wrote below a member the carried writes put in place goes on it again, after it (plain JS order).
+			if (below(key) !== undefined) MapMethods.set(reChildren, key, below(key));
+			MapMethods.set(kept, key, list[index][1]);
 		}
 		return kept;
 	};
+	const own = sift(carried.own);
+	const changed = sift(carried.changed);
 	const children = new Map();
 	if (carried.children != null) {
 		for (let index = 0, list = mapEntriesToArray(carried.children); index < list.length; index++) {
-			const below = current.children != null ? MapMethods.get(current.children, list[index][0]) : undefined;
-			MapMethods.set(children, list[index][0], below === undefined ? list[index][1] : withoutWrittenSince(list[index][1], below));
+			const key = list[index][0];
+			// The node wrote the member itself since: what was carried below it belongs to the member it replaced.
+			if (written(key)) continue;
+			const held = below(key) ?? null;
+			const descriptor = node ? Reflect.getOwnPropertyDescriptor(node, key) : undefined;
+			const childNode = descriptor !== undefined && "value" in descriptor ? resolveWrapper(descriptor.value) : null;
+			const inner = withoutWrittenSince(list[index][1], held, childNode);
+			MapMethods.set(children, key, inner.carried);
+			if (inner.reapply !== null) MapMethods.set(reChildren, key, inner.reapply);
 		}
 	}
-	return {
-		...carried,
-		own: skip(carried.own, current.own, current.changed),
-		changed: skip(carried.changed, current.own, current.changed),
-		children
-	};
+	const reapply = reChildren.size === 0 ? null : { own: new Map(), changed: new Map(), children: reChildren, after: new Set() };
+	return { carried: { ...carried, own, changed, children }, reapply };
 }
 
 /**
@@ -518,10 +535,14 @@ function carryWritesToPath(wrapper) {
 		carried = { own: new Map(), changed: new Map(), children, after: new Set() };
 	}
 	// A node already loaded keeps what was written on it since the reload: the carried writes were made before them (#1486).
+	let reapply = null;
 	if (found === segments.length && !(node.____slothletInternal.mode === "lazy" && !node.____slothletInternal.state.materialized)) {
-		carried = withoutWrittenSince(carried, node.___runtimeWrites());
+		const sifted = withoutWrittenSince(carried, node.___runtimeWrites(), node);
+		carried = sifted.carried;
+		reapply = sifted.reapply;
 	}
 	node.___keepRuntimeWrites(carried);
+	if (reapply !== null) node.___keepRuntimeWrites(reapply);
 }
 
 /**
@@ -544,12 +565,12 @@ function carryWritesToPath(wrapper) {
  * @example
  * repointTree(childRaw, child);
  */
-function repointTree(top, topValue = top, afterLoad = false) {
+function repointTree(top, topValue = top, afterLoad = false, carry = true) {
 	if (keepsItsObject(topValue, top)) return false;
 	// A node still loading is left alone while it does (#1486): the changes queued on it replay on it when its load ends, and
 	// the re-point follows then, so the refusals they leave stand and a reference held to the node follows the successor.
 	if (!afterLoad && top.____slothletInternal.state?.inFlight === true) {
-		top.____slothletInternal.repointAfterLoad = () => repointTree(top, topValue, true);
+		top.____slothletInternal.repointAfterLoad = (carry = true) => repointTree(top, topValue, true, carry);
 		return true;
 	}
 	releaseModuleObjectNodes(top);
@@ -582,7 +603,7 @@ function repointTree(top, topValue = top, afterLoad = false) {
 			if (keepsItsObject(descriptor.value, child)) continue;
 			// A node below that is still loading is re-pointed once its own load ends, as the top would be (#1486).
 			if (child.____slothletInternal.state?.inFlight === true) {
-				child.____slothletInternal.repointAfterLoad = () => repointTree(child, descriptor.value, true);
+				child.____slothletInternal.repointAfterLoad = (carry = true) => repointTree(child, descriptor.value, true, carry);
 				continue;
 			}
 			child.___trackLazyLoad("discard");
@@ -595,7 +616,7 @@ function repointTree(top, topValue = top, afterLoad = false) {
 	walk(top);
 	// What the load left on a node that was re-pointed once it ended goes to the node at its path, the changes queued on it among
 	// them, as a reload keeps what was written onto the nodes it replaces (#707, #1486).
-	if (afterLoad) carryWritesToPath(top);
+	if (afterLoad && carry) carryWritesToPath(top);
 	return true;
 }
 
@@ -1738,8 +1759,11 @@ export function MaterializeLayer(Base) {
 									? undefined
 									: SetMethods.delete(WeakMapMethods.get(PENDING_CHANGES, this.____slothlet), this);
 							}
-							// A re-point waiting for this load is spent whether the load ended or failed (#1486).
+							// A re-point waiting for this load is spent whether the load ended or failed (#1486): after a failed load it runs with
+							// nothing to carry, so a reference held to the node still follows the node now at its path.
+							const waitingRepoint = this.____slothletInternal.repointAfterLoad ?? null;
 							this.____slothletInternal.repointAfterLoad = null;
+							if (waitingRepoint !== null && !this.____slothletInternal.state.materialized) waitingRepoint(false);
 							// CRITICAL: Always clear inFlight flag and promise reference
 							this.____slothletInternal.state.inFlight = false;
 							this.____slothletInternal.materializationPromise = null;

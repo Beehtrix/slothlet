@@ -42,12 +42,12 @@ const HELD_ROOT = path.join(process.cwd(), "tmp", "lazy-write-after-reload");
  * @param {string} version - What `v()` answers.
  * @returns {void}
  */
-function writeHeld(version) {
+function writeHeld(version, fail = false) {
 	const gate =
 		version === "v1"
-			? 'globalThis[Symbol.for("slothlet.test.i1486.heldStarted")]?.();\nawait globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\n'
+			? `globalThis[Symbol.for("slothlet.test.i1486.heldStarted")]?.();\nawait globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\n${fail ? 'throw new Error("held file fails");\n' : ""}`
 			: "";
-	const gated = `${gate}export function v() {\n\treturn "${version}";\n}\n`;
+	const gated = `${gate}export const x = {};\nexport function v() {\n\treturn "${version}";\n}\n`;
 	for (const file of [path.join(HELD_ROOT, "mnt", "q", "w.mjs"), path.join(HELD_ROOT, "mnt", "r", "deep", "w.mjs")]) {
 		mkdirSync(path.dirname(file), { recursive: true });
 		writeFileSync(file, gated);
@@ -186,6 +186,85 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			// Plain JS order: the write made last stands.
 			expect(api.mnt.q.w.x).toBe("B");
 			expect(held.w.x).toBe("B");
+		});
+
+		/**
+		 * Queue a change on the node still loading, reload a sibling path, let the successor load and run `onSuccessor` on it, then
+		 * open the gate.
+		 * @param {function(object): void} queue - Queues the change, given the held reference's `w`.
+		 * @param {function(object): void} onSuccessor - Acts on the successor's `w` once it has loaded.
+		 * @param {boolean} [fail=false] - Whether the gated file throws once the gate opens.
+		 * @returns {Promise<object>} The held reference.
+		 */
+		async function raceWithSuccessor(queue, onSuccessor, fail = false) {
+			rmSync(HELD_ROOT, { recursive: true, force: true });
+			writeHeld("v1", fail);
+			let open;
+			globalThis[HELD_GATE] = new Promise((resolve) => {
+				open = resolve;
+			});
+			api = await slothlet({ base: path.join(FIXTURE, "base"), mode: "lazy", runtime, silent: true, diagnostics: true });
+			await api.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
+			await api.mnt;
+			const held = api.mnt.q;
+			await startGatedLoad(() => held.w);
+			queue(held.w);
+			writeHeld("v2");
+			await api.slothlet.api.reload("mnt.o");
+			await api.mnt.q.w.v();
+			onSuccessor(api.mnt.q.w);
+			delete globalThis[HELD_GATE];
+			open();
+			await settled(held.w);
+			return held;
+		}
+
+		it("follows the successor when the load it was waiting on fails (reload mnt.o)", async () => {
+			const held = await raceWithSuccessor(
+				() => {},
+				() => {},
+				true
+			);
+			expect(await held.w.v()).toBe("v2");
+			expect(await api.mnt.q.w.v()).toBe("v2");
+			held.w.fromHeld = 1;
+			expect(api.mnt.q.w.fromHeld).toBe(1);
+		});
+
+		it("drops what was queued below a member the successor then reassigned (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x.z = "A";
+				},
+				(w) => {
+					w.x = { n: "B" };
+				}
+			);
+			expect({ ...api.mnt.q.w.x }).toEqual({ n: "B" });
+		});
+
+		it("keeps what the successor wrote below a member the queued change then reassigns (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x = { z: "A" };
+				},
+				(w) => {
+					w.x.y = "B";
+				}
+			);
+			expect({ ...api.mnt.q.w.x }).toEqual({ y: "B", z: "A" });
+		});
+
+		it("keeps an accessor the successor defined over the value queued before the reload (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.acc = "A";
+				},
+				(w) => {
+					Object.defineProperty(w, "acc", { get: () => "B", configurable: true });
+				}
+			);
+			expect(api.mnt.q.w.acc).toBe("B");
 		});
 
 		it("follows the successor for a node loading below a loaded node while its path reloads (reload mnt.o)", async () => {
