@@ -189,6 +189,7 @@ let trustedRootOwn,
 	STAND_IN_RECORDS,
 	RUN_INSTANCE_VIEWS,
 	runProxyView,
+	heldView,
 	sameCrossing,
 	isHostRead,
 	HOST_FRONTS,
@@ -4694,6 +4695,17 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		};
 		// What a saved member is handed out as: a node as `self` hands it to the reader.
 		const snapshotValue = (value) => (isApiNode(value) ? selfView(value) : value);
+		// An object the node held when the run started and the instance has replaced since, that is no node: read as the member
+		// it was, under the rules of its path, as the node's own child read there is.
+		const savedMember = (prop, value) => {
+			if (host || typeof prop !== "string" || value === null || typeof value !== "object" || Arrays.isArray(value)) return value;
+			const permissionManager = slothlet.handlers?.permissionManager;
+			if (!permissionManager?.isEnabled() || !permissionManager.isReadGatingEnabled()) return value;
+			if (isApiNode(value) || WeakMapMethods.has(RUN_OF_VIEW, value) || builtinBehind(value) !== null || util.types.isProxy(value))
+				return value;
+			const holder = atInstanceRoot ? null : nodeWrapperOf(real);
+			return heldView(slothlet, concatLists(parts, [prop]), value, holder?.____slothletInternal?.filePath ?? null);
+		};
 		// The instance's root as of the run's start, when the instance changed it since (a member replaced, added or
 		// deleted): the members its api held then. Null while it is as it was, and for every view but the root's.
 		const rootVersion = () => {
@@ -5087,6 +5099,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					}
 				} else if ("value" in held && held.value !== Reflect.getOwnPropertyDescriptor(slothlet.api, prop)?.value) {
 					enforceRead(rootGate(slothlet), prop, unwrapSelfView(held.value));
+					const saved = savedMember(prop, held.value);
+					if (saved !== held.value) return saved;
 					return handOut(prop, selfView(held.value), local);
 				} else if (!("value" in held)) {
 					// An accessor the root held then that it holds no longer, or holds another way now, runs as it was then.
@@ -5150,7 +5164,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					if (sameSnapshotMember(live, held.value)) return handOut(prop, live, local);
 					const gate = nodeWrapperOf(real);
 					if (gate) enforceRead(gate, prop, unwrapSelfView(held.value));
-					return handOut(prop, snapshotValue(held.value), local);
+					const handed = snapshotValue(held.value);
+					const saved = savedMember(prop, handed);
+					if (saved !== handed) return saved;
+					return handOut(prop, handed, local);
 				}
 			} else if (startable()) {
 				// A member the node inherits from a prototype of a module's own the instance changed since the run started
@@ -7095,6 +7112,7 @@ export function RunLayer(Base) {
 					STAND_IN_RECORDS = methods.membrane.STAND_IN_RECORDS;
 					RUN_INSTANCE_VIEWS = methods.membrane.RUN_INSTANCE_VIEWS;
 					runProxyView = methods.membrane.runProxyView;
+					heldView = methods.membrane.heldView;
 					sameCrossing = methods.membrane.sameCrossing;
 					runtime_unwrapClassInstance = methods.uw.runtime_unwrapClassInstance;
 					isHostRead = methods.is.hostRead;
