@@ -6792,6 +6792,7 @@ export class ApiManager extends ComponentBase {
 			}
 			const originalCollisionMode = wrapper.____slothletInternal.state.collisionMode;
 			wrapper.____slothletInternal.state.collisionMode = "replace";
+			this.slothlet.____unitReload = (this.slothlet.____unitReload ?? 0) + 1;
 			try {
 				const previousImpl = wrapper.____slothletInternal.impl;
 				await this._applyScopedImpl(wrapper, path, impl, moduleID, {
@@ -6805,6 +6806,7 @@ export class ApiManager extends ComponentBase {
 					reuse: true
 				});
 			} finally {
+				this.slothlet.____unitReload--;
 				wrapper.____slothletInternal.state.collisionMode = originalCollisionMode;
 			}
 			// A node that held a function and holds none now is a namespace (or an array): its proxy is the shell a fresh load
