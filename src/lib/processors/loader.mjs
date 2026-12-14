@@ -670,7 +670,8 @@ export class Loader extends ComponentBase {
 		let copyFrom = null;
 		const copySource = this.slothlet?.[COPY_SOURCE_URL];
 		if (typeof copySource === "function") {
-			const source = Reflect.apply(copySource, this.slothlet, []);
+			// A load that carries a stamp of its own (a reload of the copy's module) reads the file under it, whatever the copied tree imported.
+			const source = Reflect.apply(copySource, this.slothlet, [cacheBust]);
 			if (typeof source === "number") cacheBust ??= source;
 			else if (source !== null && source !== this) copyFrom = source;
 		}
