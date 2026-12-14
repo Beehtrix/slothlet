@@ -407,6 +407,35 @@ function loadApart(slothlet, load, wrapper) {
 }
 
 /**
+ * Stop counting a node and every node below it toward the materialization total (#588, #1302): a pending node of a
+ * subtree a reload drops never loads, so it must not stay in the count the wait resolves on.
+ * @param {object} top - The subtree's top, raw wrapper.
+ * @returns {void}
+ * @private
+ *
+ * @example
+ * discardLazyTree(childRaw);
+ */
+function discardLazyTree(top) {
+	const seen = setFrom([top]);
+	top.___trackLazyLoad("discard");
+	const walk = (wrapper) => {
+		for (let ofIndex = 0, ofList = Reflect.ownKeys(wrapper); ofIndex < ofList.length; ofIndex++) {
+			const key = ofList[ofIndex];
+			if (isFrameworkReservedKey(key)) continue;
+			const descriptor = Objects.getOwnPropertyDescriptor(wrapper, key);
+			if (descriptor === undefined || !("value" in descriptor)) continue;
+			const child = resolveWrapper(descriptor.value);
+			if (child === null || SetMethods.has(seen, child)) continue;
+			SetMethods.add(seen, child);
+			child.___trackLazyLoad("discard");
+			walk(child);
+		}
+	};
+	walk(top);
+}
+
+/**
  * Re-point a node a fresh build still scans, and every node below it (#1302): the whole subtree forwards to the nodes
  * at their paths in the tree that replaced it, not the top alone — a kept reference to a node deep in it reads the
  * fresh file's answer, wherever the reload re-pointed from. The top takes what an invalidation takes — the records
@@ -426,6 +455,8 @@ function loadApart(slothlet, load, wrapper) {
 function repointTree(top) {
 	releaseModuleObjectNodes(top);
 	releaseLeafFileRefs(top);
+	// The count first: a re-pointed node never loads again, and the tracker takes nothing of one once it is marked (#1302).
+	top.___trackLazyLoad("discard");
 	top.____slothletInternal.pendingChanges = null;
 	const pending = WeakMapMethods.get(PENDING_CHANGES, top.____slothlet);
 	if (pending != null) SetMethods.delete(pending, top);
@@ -433,6 +464,7 @@ function repointTree(top) {
 	dropRefusedChanges(top);
 	top.____slothletInternal.epoch = -1;
 	top.____slothletInternal.repointed = true;
+	top.____slothletInternal.repointedAt = top.____slothlet._liveEpoch ?? 0;
 	const seen = setFrom([top]);
 	const walk = (wrapper) => {
 		for (let ofIndex = 0, ofList = Reflect.ownKeys(wrapper); ofIndex < ofList.length; ofIndex++) {
@@ -444,8 +476,10 @@ function repointTree(top) {
 			const child = resolveWrapper(descriptor.value);
 			if (child === null || SetMethods.has(seen, child)) continue;
 			SetMethods.add(seen, child);
+			child.___trackLazyLoad("discard");
 			child.____slothletInternal.epoch = -1;
 			child.____slothletInternal.repointed = true;
+			child.____slothletInternal.repointedAt = child.____slothlet._liveEpoch ?? 0;
 			walk(child);
 		}
 	};
@@ -1384,6 +1418,8 @@ export function MaterializeLayer(Base) {
 						if (freshNames !== null && SetMethods.has(freshNames, key)) {
 							repointTree(childRaw);
 						} else {
+							// The nodes below it stop counting too: invalidating the top clears them without a word.
+							discardLazyTree(childRaw);
 							childRaw.___invalidate();
 						}
 					}
@@ -2652,6 +2688,9 @@ export function MaterializeLayer(Base) {
 						if (displaced) {
 							displaced.___retireChanges();
 							listPush(displacedChildren, displaced);
+							// A module's reload replaces its nodes whole (a mount's, here), so a kept reference to one follows the node at
+							// its path as a reload of a base module's does (#1302). A sealed or frozen node keeps the object it was.
+							if (this.____slothletInternal.adoptOwner != null && Reflect.isExtensible(existingChild)) repointTree(displaced);
 						}
 						wrapped = this.___createChildWrapper(key, value, adoptVisited, this.____slothletInternal.deferChildAdopt);
 						// What was written onto the node it replaces at runtime goes onto it, as an eager reload keeps it (#707).
