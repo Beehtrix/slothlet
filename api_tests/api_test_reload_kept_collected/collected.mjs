@@ -64,7 +64,7 @@ await (async () => {
 	// file's object to it — both read moduleObject null here), so the release has no record to give up on this shape
 	// and the wrapper is collected however the release answers: the row over it guards that the kept node is dropped,
 	// and is no mutant check — one that fails with the release deleted needs the module-object map read, which no
-	// exported surface offers yet (raised with the review). The eager reload keeps the replaced tree answering for the
+	// exported surface offers yet. The eager reload keeps the replaced tree answering for the
 	// orphaned reference, so its wrapper is retained on both paths alike and a collection row cannot tell there
 	// either.
 	if (oldWrapper !== null && oldWrapper !== undefined) registry.register(oldWrapper, "wrapper");
