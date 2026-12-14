@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
+ *	@Last modified time: 2026-12-13T20:47:51-08:00 (1797223671)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -134,7 +134,7 @@ describe("isStructureWrapper", () => {
 		});
 
 		it("a function node holding a member that is not its own export is structure", () => {
-			const child = (exportPath) => ({ ____slothletInternal: { exportPath } });
+			const child = (exportPath) => ({ ____slothletInternal: { exportPath, filePath: "a.mjs" } });
 			// The wrapper holds its own internal record under a key too; only the members the test makes resolve.
 			const resolve = (value) => (value !== null && typeof value === "object" && "____slothletInternal" in value ? value : null);
 			const withMember = (value, extra = {}) => wrapperOf({ impl: fn }, { member: value, ...extra });
