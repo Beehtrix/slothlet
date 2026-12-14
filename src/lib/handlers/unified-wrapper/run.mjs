@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T20:47:50-08:00 (1797223670)
+ *	@Last modified time: 2026-12-13T21:55:02-08:00 (1797227702)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5260,9 +5260,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (real === undefined) return false;
 			const wrapper = resolveWrapper(real);
 			if (wrapper === null) return false;
-			// What a node that has not loaded turns out to be is not known: the run keeps the change, as it keeps one made to data.
-			const held = wrapper.____slothletInternal;
-			if (held.mode === "lazy" && !held.state?.materialized) return false;
+			// A node that has not loaded is structure to the run as to the instance: what it turns out to be does not let a
+			// closing or a fixed definition through, exactly as a loaded folder's does not.
 			return isStructureWrapper(wrapper, moduleObjectOf, isDataMemberNode, resolveWrapper);
 		};
 		/**
