@@ -50,6 +50,13 @@ class K {
 		return this.#secret;
 	}
 	/**
+	 * Returns its receiver, so a call that hands a foreign `this` over is seen in what comes back.
+	 * @returns {*} The receiver the call ran with.
+	 */
+	who() {
+		return this;
+	}
+	/**
 	 * Replaces the box field, so a node kept per member and not per value would miss the new value.
 	 */
 	swap() {
@@ -100,6 +107,13 @@ export function makePlain() {
 		},
 		readPrivate() {
 			return "PRIVATE";
+		},
+		/**
+		 * Returns its receiver, so a call that hands a foreign `this` over is seen in what comes back.
+		 * @returns {*} The receiver the call ran with.
+		 */
+		who() {
+			return this;
 		},
 		/**
 		 * Replaces the box field, so a node kept per member and not per value would miss the new value.
