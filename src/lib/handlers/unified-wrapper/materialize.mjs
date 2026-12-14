@@ -2714,7 +2714,10 @@ export function MaterializeLayer(Base) {
 							listPush(displacedChildren, displaced);
 							// A module's reload replaces its nodes whole (a mount's, here), so a kept reference to one follows the node at
 							// its path as a reload of a base module's does (#1302). A sealed or frozen node keeps the object it was.
-							if (this.____slothletInternal.adoptOwner != null) repointTree(displaced, existingChild);
+							// A node still loading is not re-pointed (#1486): its queued changes apply when its load ends, on the node it is, as the
+							// load that began before the reload finished with it.
+							if (this.____slothletInternal.adoptOwner != null && displaced.____slothletInternal.state?.inFlight !== true)
+								repointTree(displaced, existingChild);
 						}
 						wrapped = this.___createChildWrapper(key, value, adoptVisited, this.____slothletInternal.deferChildAdopt);
 						// What was written onto the node it replaces at runtime goes onto it, as an eager reload keeps it (#707).
