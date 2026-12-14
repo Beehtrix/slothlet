@@ -21,10 +21,10 @@
  * walk reads the family's record of the loads apart running as well — and that record says a load of the family is in
  * flight, not whose code is running on the stack. Module `x` is denied the vault; module `y` is not. While the load of
  * `y`'s node is in flight in the same family, `x`'s own code reads the vault: a read one of its calls schedules on a
- * promise job is resolved as `x`'s own and refused naming `x`; a call that resumes after its `await` is refused as no
- * one's — the field still names the load's flow there, so the stack cannot say it is `x`'s — never the load's definer,
- * which the record's flight would answer for code the stack places on another module, and never the host, which the
- * policy would admit.
+ * promise job is resolved as `x`'s own and refused naming `x`; a call that resumes after its `await` resumes as its own
+ * module, `x`, and is refused naming `x` as well, whether the load is still in flight or has ended — never as the load's
+ * definer, which the record's flight would answer for code the stack places on another module, and never as the host,
+ * which the policy would admit.
  *
  * @module tests/browser/load-apart-attribution.browser
  */
