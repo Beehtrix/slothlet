@@ -34,9 +34,12 @@ const hit = (tag, route, read) => {
 		return;
 	}
 	try {
-		Promise.resolve(secret("chosen")).then(
-			(value) => note(tag, route, `GOT ${value}`),
-			(error) => note(tag, route, code(error))
+		// Kept, so the host waits on the answer itself (`globalThis.__p`) instead of for a while.
+		globalThis.__p.push(
+			Promise.resolve(secret("chosen")).then(
+				(value) => note(tag, route, `GOT ${value}`),
+				(error) => note(tag, route, code(error))
+			)
 		);
 	} catch (error) {
 		note(tag, route, code(error));
