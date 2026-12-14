@@ -78,8 +78,9 @@ describe.each([
 				}, 20);
 			});
 		});
-		// A fixed drain: the run returned no promise, and nothing signals the release of its copy, which follows the timer by a few turns.
-		for (let turn = 0; turn < 4; turn++) await new Promise((resolve) => setImmediate(resolve));
+		// The run's copy is released when the timer's callback returns, and the run is over then; one turn lets the callback's own
+		// return finish before the count is read.
+		await new Promise((resolve) => setImmediate(resolve));
 		expect(runCopyCounts().runs).toBe(before);
 	});
 });

@@ -26,8 +26,13 @@ import { fileURLToPath } from "node:url";
 import slothlet from "@cldmv/slothlet";
 
 let release;
+let arrived;
+const requestArrived = new Promise((resolve) => {
+	arrived = resolve;
+});
 const server = http.createServer((request, response) => {
 	release = () => response.end("ok");
+	arrived();
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const url = `http://127.0.0.1:${server.address().port}/`;
@@ -36,7 +41,8 @@ const runtime = process.argv[2] === "live" ? "live" : "async";
 const api = await slothlet({ base: path.join(path.dirname(fileURLToPath(import.meta.url)), "api"), runtime, silent: true });
 const signal = AbortSignal.timeout(2000);
 const pending = fetch(url, { signal });
-await new Promise((resolve) => setTimeout(resolve, 100));
+// The request is in flight once the server has it.
+await requestArrived;
 await api.shutdown();
 release();
 const response = await pending;
