@@ -490,6 +490,83 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			expect(refusals.map((warning) => warning.details.key)).toContain("WARNING_LAZY_WRITE_REFUSED_REPLAYED");
 		});
 
+		it("refuses with a warning a replayed write whose walk runs out on a member that is not there, as eager throws at it (reload mnt.o)", async () => {
+			const { eager, refused } = await againstEager(
+				(w) => {
+					w.x = {};
+				},
+				(w) => {
+					w.x.a.b.z = 1;
+				},
+				() => null
+			);
+			expect(eager.threw).toBe("TypeError");
+			expect(refused).toBeGreaterThan(0);
+			const refusals = api.slothlet.warnings.get().filter((warning) => warning.code === "WARNING_LAZY_WRITE_REFUSED");
+			expect(refusals.map((warning) => warning.details.path.join("."))).toContain("mnt.q.w.x.a.b.z");
+			expect(refusals.map((warning) => warning.details.key)).toContain("WARNING_LAZY_WRITE_REFUSED_REPLAYED");
+		});
+
+		it("lists the members in the order eager does when the object queued on the node throws in getOwnPropertyDescriptor (reload mnt.o)", async () => {
+			let armed = false;
+			const hostile = new Proxy(
+				{},
+				{
+					getOwnPropertyDescriptor(target, key) {
+						if (armed) throw new Error("hostile descriptor");
+						return Reflect.getOwnPropertyDescriptor(target, key);
+					}
+				}
+			);
+			const { lazy, eager } = await againstEager(
+				(w) => {
+					w.x = hostile;
+					w.k = "K";
+				},
+				(w) => {
+					try {
+						w.x.a.b.z = 1;
+					} catch {
+						// Plain JS throws here too: the object queued on the node holds no `a`.
+					}
+					w.s = "S";
+					armed = true;
+				},
+				(w) => Object.keys(w).filter((key) => key === "k" || key === "s")
+			);
+			expect(lazy).toEqual(eager.answer);
+			expect(lazy).toEqual(["k", "s"]);
+		});
+
+		it("runs the getter of an accessor on the queued object once and lands the write below it, as eager does (reload mnt.o)", async () => {
+			const made = [];
+			const { lazy, eager } = await againstEager(
+				(w) => {
+					const inner = { b: {} };
+					const object = {
+						calls: 0,
+						inner,
+						get a() {
+							object.calls++;
+							return inner;
+						}
+					};
+					made.push(object);
+					w.x = object;
+				},
+				(w) => {
+					w.x.a.b.z = 1;
+				},
+				() => made[made.length - 1].inner.b.z
+			);
+			// The lazy twin queued first and the eager twin second: the getter ran once for each, and the write landed below it.
+			expect(made).toHaveLength(2);
+			expect(made[0].calls).toBe(1);
+			expect(made[1].calls).toBe(1);
+			expect(eager.answer).toBe(1);
+			expect(lazy).toBe(1);
+		});
+
 		it("warns when the hand-over to the successor fails, the load itself ends, and a held reference follows the successor (reload mnt.o)", async () => {
 			const HOSTILE = Symbol.for("slothlet.test.i1486.hostile");
 			// An array member of the new file that the module wraps in a Proxy: reading its own members back to keep them runs the

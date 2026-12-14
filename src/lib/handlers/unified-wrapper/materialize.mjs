@@ -52,6 +52,7 @@ import {
 	setToArray,
 	splitText,
 	String,
+	TypeError,
 	WeakMap,
 	WeakMapMethods,
 	WeakSet,
@@ -775,11 +776,16 @@ function replayWrites(node, ops) {
 		// one that throws is reported and left, and the writes after it still go on.
 		try {
 			let target = top;
-			// Read as a plain assignment reads each member on its way (`get`), so a getter or a trap runs as it would there.
-			for (let step = 0; step < op.path.length && target !== undefined; step++)
-				target =
-					target !== null && (typeof target === "object" || typeof target === "function") ? Reflect.get(target, op.path[step]) : undefined;
-			if (target === undefined || target === null || (typeof target !== "object" && typeof target !== "function")) continue;
+			// Read as a plain assignment reads each member on its way (`get`), so a getter or a trap runs as it would there. A walk that
+			// runs out on a member that is not there fails as plain JS fails at that write: refused with a warning, not dropped.
+			for (let step = 0; step < op.path.length; step++) {
+				if (target === undefined || target === null)
+					throw new TypeError(`Cannot read properties of ${target} (reading '${String(op.path[step])}')`);
+				target = typeof target === "object" || typeof target === "function" ? Reflect.get(target, op.path[step]) : undefined;
+			}
+			if (target === undefined || target === null) throw new TypeError(`Cannot set properties of ${target} (setting '${String(op.key)}')`);
+			if (typeof target !== "object" && typeof target !== "function")
+				throw new TypeError(`Cannot create property '${String(op.key)}' on ${typeof target} '${String(target)}'`);
 			if (op.reorder === true) {
 				if (!canTakeOff(target, op.key, op.kind === "define")) continue;
 				Reflect.deleteProperty(target, op.key);
