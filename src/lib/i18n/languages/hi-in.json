@@ -583,7 +583,7 @@
 		"STRUCTURE_CLOSE_WHERE_CLOSING_NODE": "api नोड को बंद करना",
 		"STRUCTURE_CLOSE_WHERE_DEFINE_NODE": "api नोड पर एक गैर-कॉन्फ़िगरेबल परिभाषा",
 		"STRUCTURE_CLOSE_WHERE_CLOSING_UNLOADED": "एक नोड को बंद करना जो लोड नहीं हुआ",
-		"STRUCTURE_CLOSE_WHERE_DEFINE_UNLOADED": "एक नोड पर एक गैर-कॉन्फ़िगरेबल परिभाषा जो लोड नहीं हुआ",
+		"STRUCTURE_CLOSE_WHERE_DEFINE_UNLOADED": "लोड न हुए नोड पर एक गैर-कॉन्फ़िगरेबल परिभाषा",
 		"STRUCTURE_CLOSE_WHERE_CLOSING_DISPATCHER": "एक वर्शन डिस्पैचर को बंद करना",
 		"STRUCTURE_CLOSE_WHERE_CLOSING_VIEW": "एक रन के api नोड के दृश्य को बंद करना",
 		"STRUCTURE_CLOSE_WHERE_DEFINE_VIEW": "एक रन के api नोड के दृश्य पर एक गैर-कॉन्फ़िगरेबल परिभाषा",
