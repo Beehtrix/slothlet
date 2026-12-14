@@ -5927,6 +5927,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const started = atInstanceRoot ? undefined : startAccessor(prop);
 			if (started !== undefined) {
 				if (typeof started.set !== "function") return false;
+				// A write at the node's real path, as a write by direct path makes it.
+				const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+				if (holder !== null) assertOwnedWrite(holder, prop);
 				mayWriteSetter(prop, value);
 				runSetter(started.set, receiver, value);
 				return true;
