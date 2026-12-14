@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T16:55:00-08:00 (1797209700)
+ *	@Last modified time: 2026-12-13T23:14:41-08:00 (1797232481)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -22,7 +22,8 @@
  *
  * @description
  * R1: a full run's view's set, definition, removal and prototype set on a module-Proxy node are refused. R2: a nested
- * run's set is refused the same way. R3: a run the module opens itself is refused the same way. R4: a run with a tree of
+ * run's set is refused the same way. R7: with the permission system on, a full run's view is refused the same way. R3: a
+ * run the module opens itself is refused the same way. R4: a run with a tree of
  * its own is refused a module-Proxy node's set too — its tree would be a copy of the Proxy. R5: an array node's element.
  * R6: a member whose write would run the Proxy's setter member. A1: a write through a run's view of an instance's
  * inherited accessor lands where the setter puts it, and the plain-object shape beside it answers the same; the same
@@ -46,7 +47,7 @@ const CONFIGS = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runti
 const REFUSED = "RUN_PROXY_WRITE_REFUSED";
 
 /** The module-Proxy node's state as it stood before any row wrote it (the `v` getter answers as JSON.stringify reads it). */
-const cleanDef = JSON.stringify({ n: 0, _v: 0, v: 0 });
+const cleanDef = JSON.stringify({ n: 0, b: 0, v: 0 });
 
 /** The array node's state as it stood before any row wrote it. */
 const cleanArr = JSON.stringify([0, 1]);
@@ -78,10 +79,18 @@ describe.each(CONFIGS)("a run cannot keep a copy of a module's own Proxy ($mode,
 	 * Boot the api with every node the rows touch read, and open a full run.
 	 * @param {boolean} tree - Whether the run mounts a module, which gives it a tree of its own.
 	 * @param {function(object, object): Promise<*>} body - Gets the run's view and the host's api.
+	 * @param {boolean} [permissions] - Whether the permission system is on (policy allow, so every allowed write is
+	 *   allowed and only the refusals under test refuse).
 	 * @returns {Promise<*>} What the body answered.
 	 */
-	async function withRun(tree, body) {
-		const api = await slothlet({ base: BASE, mode, runtime, silent: true });
+	async function withRun(tree, body, permissions = false) {
+		const api = await slothlet({
+			base: BASE,
+			mode,
+			runtime,
+			silent: true,
+			...(permissions ? { permissions: { mode: "on", policy: "allow" } } : {})
+		});
 		opened.push(api);
 		// Every node is read before the run opens, so a lazy build has loaded the modules the run will touch.
 		await api.m.def;
@@ -129,6 +138,31 @@ describe.each(CONFIGS)("a run cannot keep a copy of a module's own Proxy ($mode,
 			// The outer run's view reads the module's own value still.
 			expect(view.m.def.n).toBe(0);
 		}));
+
+	// With the permission system on, the run's view answers through the composition layer the build put over the node,
+	// and the refusal must see the module's own Proxy behind it all the same (#1394 round 2).
+	it("R7: with permissions on, a full run's view's set, definition, removal and prototype set are refused too", async () =>
+		withRun(
+			false,
+			async (view) => {
+				expect(outcome(() => ((view.m.def.n = 5), "made"))).toBe(`refused ${REFUSED} / ${cleanDef} / -`);
+				expect(view.m.def.n).toBe(0);
+				expect(
+					outcome(() => {
+						Object.defineProperty(view.m.def, "d2", { value: 1, writable: true, enumerable: true, configurable: true });
+						return "made";
+					})
+				).toBe(`refused ${REFUSED} / ${cleanDef} / -`);
+				expect(outcome(() => (delete view.m.def.n, "made"))).toBe(`refused ${REFUSED} / ${cleanDef} / -`);
+				expect(
+					outcome(() => {
+						Object.setPrototypeOf(view.m.def, { p: 1 });
+						return "made";
+					})
+				).toBe(`refused ${REFUSED} / ${cleanDef} / -`);
+			},
+			true
+		));
 
 	it.each([
 		["set", "assign", "n", 5, 0],

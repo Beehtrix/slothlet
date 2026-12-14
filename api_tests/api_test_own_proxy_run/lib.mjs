@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T17:27:08-08:00 (1797211628)
+ *	@Last modified time: 2026-12-13T23:07:35-08:00 (1797232055)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -40,7 +40,9 @@ export const logged = (id, t, over = {}) => {
 				n,
 				(...a) => {
 					calls.push(n);
-					return Reflect[n](...a);
+					// The set trap forwards without the receiver: a receiver kept would have the engine define the
+					// data property on it, asking the receiver's defineProperty trap beside the set.
+					return n === "set" ? Reflect.set(...a.slice(0, 3)) : Reflect[n](...a);
 				}
 			])
 		),
@@ -54,12 +56,12 @@ export const logged = (id, t, over = {}) => {
  */
 export const obj = () => ({
 	n: 0,
-	_v: 0,
+	b: 0,
 	set put(v) {
-		this._v = v;
+		this.b = v;
 	},
 	get v() {
-		return this._v;
+		return this.b;
 	}
 });
 

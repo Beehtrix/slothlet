@@ -1,0 +1,37 @@
+/**
+ *
+ *	@Project: @cldmv/slothlet
+ *	@Filename: api_tests/api_test_own_proxy_run/api/m/wr.mjs
+ *	@Date: 2026-12-13T22:40:37-08:00 (1797230437)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-13T23:07:35-08:00 (1797232055)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview A module whose functions write through `self`, so a row can drive the module-side write path at the
+ * module's own Proxy node (#1394).
+ * @module api_test_own_proxy_run/api/m/wr
+ */
+
+import { self } from "@cldmv/slothlet/runtime";
+
+export default {
+	setN(value) {
+		self.m.def.n = value;
+	},
+	defineDn(value) {
+		Object.defineProperty(self.m.def, "dn", { value, writable: true, enumerable: true, configurable: true });
+	},
+	deleteN() {
+		delete self.m.def.n;
+	},
+	setProto(proto) {
+		Object.setPrototypeOf(self.m.def, proto);
+	}
+};

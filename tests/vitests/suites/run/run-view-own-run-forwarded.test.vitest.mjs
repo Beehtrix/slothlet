@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T17:32:50-08:00 (1797211970)
+ *	@Last modified time: 2026-12-13T23:14:48-08:00 (1797232488)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -71,37 +71,21 @@ function twinData(world) {
 				globalThis.r4log.push([value, world.who, world.obj.x]);
 			}
 		},
-		// A run cannot keep a copy of a module's own Proxy, so a write through its view is refused before the Proxy's
-		// traps run (decided, #1394): the twin's outer layer refuses, the asks (has, get) of the inner Proxy still go
-		// through and log.
 		trapped: new Proxy(
-			new Proxy(
-				{ k: 1 },
-				{
-					set(target, key, value) {
-						globalThis.r4log.push(["set", String(key), world.who]);
-						target[key] = value;
-						return true;
-					},
-					defineProperty(target, key, descriptor) {
-						globalThis.r4log.push(["defineProperty", String(key), world.who]);
-						return Reflect.defineProperty(target, key, descriptor);
-					},
-					deleteProperty(target, key) {
-						globalThis.r4log.push(["deleteProperty", String(key), world.who]);
-						return Reflect.deleteProperty(target, key);
-					}
-				}
-			),
+			{ k: 1 },
 			{
-				set() {
-					throw refusal();
+				set(target, key, value) {
+					globalThis.r4log.push(["set", String(key), world.who]);
+					target[key] = value;
+					return true;
 				},
-				defineProperty() {
-					throw refusal();
+				defineProperty(target, key, descriptor) {
+					globalThis.r4log.push(["defineProperty", String(key), world.who]);
+					return Reflect.defineProperty(target, key, descriptor);
 				},
-				deleteProperty() {
-					throw refusal();
+				deleteProperty(target, key) {
+					globalThis.r4log.push(["deleteProperty", String(key), world.who]);
+					return Reflect.deleteProperty(target, key);
 				}
 			}
 		),
@@ -123,15 +107,6 @@ function twinData(world) {
 			}
 		}
 	};
-}
-
-/**
- * The refusal a write through a run's view of a module's own Proxy gets, in the twin's own shape: the code the api's
- * SlothletError carries.
- * @returns {TypeError} The refusal.
- */
-function refusal() {
-	return Object.assign(new TypeError("a run cannot keep a copy of a module's own Proxy"), { code: "RUN_PROXY_WRITE_REFUSED" });
 }
 
 /**
@@ -266,11 +241,14 @@ describe.each(CONFIGS)("a nested view's writes, and a view used by any run ($mod
 
 		// A module's own Proxy is read as the view's run reads it (its `has` and `get` traps answer for that run); a change
 		// through its view is refused before the Proxy's change traps run: a run reads a Proxy's members live and cannot
-		// keep a copy of it (decided, #1394).
+		// keep a copy of it (decided, #1394). The twin is not driven for this row: plain JavaScript has no framework
+		// refusal for it to answer the same, so the row asserts the slothlet leg directly.
 		it.each(vias)(
 			"H1: through the view of run %i a module Proxy's has and get asks run as that run, and a set, define and delete are refused with RUN_PROXY_WRITE_REFUSED without calling the Proxy's set, define or delete traps",
-			(via) =>
-				same(trees, async (views) => {
+			async (via) => {
+				const got = await drive(await slothletEnv(NAMES), trees, (views) => {
+					// The log holds only what the runs' window asked: the env's boot reads its members as no run,
+					// and those asks are not this row's.
 					globalThis.r4log = [];
 					const data = views[via].data;
 					const write = (make) => {
@@ -286,8 +264,19 @@ describe.each(CONFIGS)("a nested view's writes, and a view used by any run ($mod
 						write(() => Object.defineProperty(data.trapped, "d", { value: 1, configurable: true })),
 						write(() => delete data.trapped.k)
 					];
-					return [settled(globalThis.r4log, NAMES[via]).asks, refused];
-				})
+					const changeTraps = globalThis.r4log.filter(
+						(entry) => entry[0] === "set" || entry[0] === "defineProperty" || entry[0] === "deleteProperty"
+					).length;
+					return { asks: settled(globalThis.r4log, NAMES[via]).asks, refused, changeTraps };
+				});
+				expect(got.asks).toBe(true);
+				expect(got.refused).toEqual([
+					"refused RUN_PROXY_WRITE_REFUSED",
+					"refused RUN_PROXY_WRITE_REFUSED",
+					"refused RUN_PROXY_WRITE_REFUSED"
+				]);
+				expect(got.changeTraps).toBe(0);
+			}
 		);
 
 		it.each(vias)("H1: a define and a delete on a plain object through the view of run %i stay in that run", (via) =>
