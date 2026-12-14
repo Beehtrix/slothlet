@@ -391,6 +391,8 @@ This option is experimental and not fully supported. The problems listed below a
 **What to expect**
 
 - Once the root is closed, `reload()`, `restart()` and adding a new member to the root throw `API_ROOT_CLOSED`.
+- Adding a member below a closed node throws `API_NODE_CLOSED`, and nothing mounts.
+- A version dispatcher's node (several versions registered at one path) is refused closing with the option on or off: it answers for every version, so it cannot hold a closed object's invariants — with the option on the host gets the engine's `TypeError`.
 - Reloading a frozen folder puts a new, open folder at its path. A reference to the old one keeps the old members.
 - The member names of a closed folder are visible to every module, also names the rules would leave out of an open one.
 
