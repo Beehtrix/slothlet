@@ -1284,6 +1284,12 @@ export function MaterializeLayer(Base) {
 					if (raw === null || WeakSetMethods.has(seen, raw)) return;
 					WeakSetMethods.add(seen, raw);
 					raw.____slothletInternal.removed = true;
+					// No longer re-pointed: it is a dead node of the live tree, as a removed one is, not a forwarder to whatever is at its path
+					// later.
+					if (raw.____slothletInternal.repointed === true && raw.____slothletInternal.repointedEpoch !== undefined) {
+						raw.____slothletInternal.epoch = raw.____slothletInternal.repointedEpoch;
+					}
+					raw.____slothletInternal.repointed = false;
 					const ownPath = raw.____slothletInternal.apiPath;
 					for (let ofKey = 0, ofKeys = Reflect.ownKeys(raw); ofKey < ofKeys.length; ofKey++) {
 						if (isFrameworkReservedKey(ofKeys[ofKey])) continue;
