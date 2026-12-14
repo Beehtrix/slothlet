@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T05:37:23-08:00 (1797082643)
+ *	@Last modified time: 2026-12-13T17:29:23-08:00 (1797211763)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -157,6 +157,7 @@ let trustedRootOwn,
 	moduleObjectOf,
 	INTRINSICS,
 	isSlothletValue,
+	isModuleProxy,
 	makerOf,
 	makerInstanceID,
 	resolveWrapper,
@@ -282,16 +283,44 @@ function runWrite(node, prop, sink, change) {
 /**
  * The sink a change a trap is about to make goes to instead of the node (see {@link runWrite}): only for the
  * change the run's `self` is making on this very node and member, once. Null for every other change.
+ *
+ * A node whose impl is a module's own Proxy refuses the change instead (see {@link runWrite}): a run reads the
+ * Proxy's members live, so a change it keeps would have to come out of the run when it ends or reach the app the
+ * run never owned — the run cannot keep a copy of the Proxy. Thrown before anything is kept and before the
+ * Proxy's change traps run, for a set, a definition, a removal, a prototype set and a closing alike (#1394).
  * @param {object} node - The wrapper (or bound api) making the change.
  * @param {string|symbol|null} prop - The member; null for a change to the node itself.
  * @returns {function(object): boolean|null} The sink, or null.
+ * @throws {SlothletError} `RUN_PROXY_WRITE_REFUSED` when the node's impl is a module's own Proxy.
  * @internal
  */
 function takeRunWrite(node, prop) {
 	const pending = runShared.RUN_WRITE;
 	if (pending === null || pending.node !== node || pending.prop !== prop) return null;
 	runShared.RUN_WRITE = null;
+	const impl = node === null || node === undefined ? null : node.____slothletInternal?.impl;
+	if (isModuleProxy(impl))
+		throw new node.____SlothletError("RUN_PROXY_WRITE_REFUSED", { path: segmentsOf(node.____slothletInternal.apiPath) });
 	return pending.sink;
+}
+
+/**
+ * Refuse a change a run's view is about to make on a node without going through the node's own trap (the routes that
+ * make it on the run's tree, or on a node the run wrote): a node whose impl is a module's own Proxy cannot be kept by
+ * the run, its tree included — a tree copy of the Proxy would hold copies of members the Proxy answers live (#1394).
+ * Nothing to do for any other node.
+ * @param {*} node - The node the change would be made on.
+ * @returns {void}
+ * @throws {SlothletError} `RUN_PROXY_WRITE_REFUSED` when the node's impl is a module's own Proxy.
+ * @private
+ */
+function refuseRunProxyChange(node) {
+	if (node === null || node === undefined) return;
+	const wrapper = nodeWrapperOf(node);
+	if (wrapper === null) return;
+	const impl = wrapper.____slothletInternal?.impl;
+	if (isModuleProxy(impl))
+		throw new wrapper.____SlothletError("RUN_PROXY_WRITE_REFUSED", { path: segmentsOf(wrapper.____slothletInternal.apiPath) });
 }
 
 /**
@@ -5338,9 +5367,15 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					: op === "define"
 						? Reflect.defineProperty(target, prop, payload)
 						: Reflect.deleteProperty(target, prop);
-			if (forked()) return apply(current());
+			if (forked()) {
+				refuseRunProxyChange(current());
+				return apply(current());
+			}
 			// A node the run wrote is the run's own: the change is made on it, by its own checks.
-			if (local && real !== undefined) return apply(real);
+			if (local && real !== undefined) {
+				refuseRunProxyChange(real);
+				return apply(real);
+			}
 			// A setter the module's object holds runs with the view as `this`, so what it writes stays in the run.
 			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade) {
 				const accessor = viewAccessor(real, prop);
@@ -5477,6 +5512,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			};
 			// A node the run wrote is the run's own: the change is made on it.
 			if (local && real !== undefined) {
+				refuseRunProxyChange(real);
 				if (!keepHere) return sink({ op, prototype });
 				return op === "prototype" ? Reflect.setPrototypeOf(real, prototype) : Reflect.preventExtensions(real);
 			}
@@ -7049,6 +7085,7 @@ export function RunLayer(Base) {
 					INTRINSICS = methods.values.INTRINSICS;
 					holdsDataKind = methods.holds.dataKind;
 					isSlothletValue = methods.is.slothletValue;
+					isModuleProxy = methods.is.moduleProxy;
 					ownsPrototype = methods.values.ownsPrototype;
 					makerInstanceID = methods.nodes.makerInstanceID;
 					makerOf = methods.nodes.makerOf;
