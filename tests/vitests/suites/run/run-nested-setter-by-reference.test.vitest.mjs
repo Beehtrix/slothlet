@@ -77,6 +77,20 @@ function writeFixture() {
 			"export function viaReflect(x) {",
 			'\tReflect.set(self.holder.ref, "v", x, {});',
 			'\treturn "written";',
+			"}",
+			"export async function heldCreate(x, hold) {",
+			"\tself.holder.ref.v;",
+			"\thold.reached();",
+			"\tawait hold.gate;",
+			"\tObject.create(self.holder.ref).v = x;",
+			'\treturn "written";',
+			"}",
+			"export async function heldReflect(x, hold) {",
+			"\tself.holder.ref.v;",
+			"\thold.reached();",
+			"\tawait hold.gate;",
+			'\tReflect.set(self.holder.ref, "v", x, {});',
+			'\treturn "written";',
 			"}"
 		].join("\n") + "\n"
 	);
@@ -162,34 +176,93 @@ describe.each(CONFIGS)("a setter reached through a reference stored at another p
 			}
 		});
 
-		it.each(Object.entries(PLACES))("is refused in %s when written on an object inheriting from the reference, or given a receiver", async (_placeLabel, places) => {
-			const api = await slothlet({
-				base: writeFixture(),
-				silent: true,
-				mode,
-				runtime,
-				permissions: { mode: "on", policy: "allow", rules }
-			});
-			try {
-				await api.user;
-				await api.data;
-				await api.holder;
-				api.holder.ref = api.data.obj;
-				const attempt = (name) =>
-					inPlaces(api, places, async () => {
-						try {
-							return await api.user[name](5);
-						} catch (error) {
-							return error.code;
-						}
-					});
-				expect(await attempt("direct")).toBe("PERMISSION_DENIED");
-				expect(await attempt("viaCreate")).toBe("PERMISSION_DENIED");
-				expect(await attempt("viaReflect")).toBe("PERMISSION_DENIED");
-				expect(api.data.app()).toBe(0);
-			} finally {
-				await api.shutdown();
+		it.each(Object.entries(PLACES))(
+			"is refused in %s when written on an object inheriting from the reference, or given a receiver",
+			async (_placeLabel, places) => {
+				const api = await slothlet({
+					base: writeFixture(),
+					silent: true,
+					mode,
+					runtime,
+					permissions: { mode: "on", policy: "allow", rules }
+				});
+				try {
+					await api.user;
+					await api.data;
+					await api.holder;
+					api.holder.ref = api.data.obj;
+					const attempt = (name) =>
+						inPlaces(api, places, async () => {
+							try {
+								return await api.user[name](5);
+							} catch (error) {
+								return error.code;
+							}
+						});
+					expect(await attempt("direct")).toBe("PERMISSION_DENIED");
+					expect(await attempt("viaCreate")).toBe("PERMISSION_DENIED");
+					expect(await attempt("viaReflect")).toBe("PERMISSION_DENIED");
+					expect(api.data.app()).toBe(0);
+				} finally {
+					await api.shutdown();
+				}
 			}
-		});
+		);
+
+		it.each([
+			["a single run", ["plain"]],
+			["a full run", ["full"]]
+		])(
+			"is refused in %s on an object inheriting from the reference, or given a receiver, once the host has removed the setter the run started with",
+			async (_placeLabel, places) => {
+				const api = await slothlet({
+					base: writeFixture(),
+					silent: true,
+					mode,
+					runtime,
+					permissions: { mode: "on", policy: "allow", rules }
+				});
+				try {
+					await api.user;
+					await api.data;
+					await api.holder;
+					api.holder.ref = api.data.obj;
+					for (const name of ["heldCreate", "heldReflect"]) {
+						let release;
+						const gate = new Promise((resolve) => {
+							release = resolve;
+						});
+						let reached;
+						const at = new Promise((resolve) => {
+							reached = resolve;
+						});
+						const code = await inPlaces(api, places, async () => {
+							const pending = api.user[name](5, { reached, gate }).then(
+								(value) => value,
+								(error) => error.code
+							);
+							await at;
+							Reflect.deleteProperty(api.data.obj, "v");
+							release();
+							return pending;
+						});
+						expect(code).toBe("PERMISSION_DENIED");
+						expect(api.data.app()).toBe(0);
+						// The next attempt starts from the setter back in place.
+						Reflect.defineProperty(api.data.obj, "v", {
+							configurable: true,
+							get() {
+								return this._v;
+							},
+							set(x) {
+								this._v = x;
+							}
+						});
+					}
+				} finally {
+					await api.shutdown();
+				}
+			}
+		);
 	});
 });
