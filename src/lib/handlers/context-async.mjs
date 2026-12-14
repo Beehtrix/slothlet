@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-06T22:21:08-08:00 (1796624468)
+ *	@Last modified time: 2026-12-14T03:03:03-08:00 (1797246183)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2218,9 +2218,6 @@ export class AsyncContextManager {
 			return callerIsHost ? attributeResult(currentWrapper, value, callerIsHost) : value;
 		if (isHandedOut(value)) return value;
 		if (runtime_isClassInstance(value)) {
-			// A class instance a module made runs as that module, as everything else it hands out does; one handed to
-			// the module comes back as itself (#597).
-			if (currentWrapper && handsOutAsModule(currentWrapper)) return attributeResult(currentWrapper, value, callerIsHost);
 			// What the caller handed the call and gets back is its value as it handed it (#1026): the caller already holds
 			// it, so handing back a second wrapper of it would break plain JavaScript's identity (#1121). The caller-held
 			// set is known when the permission system computed it for the call; with the system off the call's arguments
@@ -2241,6 +2238,18 @@ export class AsyncContextManager {
 					}
 				}
 			}
+			// A class instance a node holds, handed back by its own method or getter as its receiver (#625): it comes back
+			// as the node, whose own rules decide every access through it, so the reader's identity with the node holds as
+			// it does in the live runtime and as plain JavaScript answers it (#1448). Decided before the module's own
+			// attribution below wraps it, as the caller-held return above is. An instance the module made is its own to
+			// hand out (#328) and is wrapped below.
+			if (currentWrapper) {
+				const echoed = currentWrapper.___instanceEchoNode(value);
+				if (echoed !== undefined) return echoed;
+			}
+			// A class instance a module made runs as that module, as everything else it hands out does; one handed to
+			// the module comes back as itself (#597).
+			if (currentWrapper && handsOutAsModule(currentWrapper)) return attributeResult(currentWrapper, value, callerIsHost);
 			// Otherwise 3.23.0's context wrapper (#328): each method runs as its creator, under the caller running it as its
 			// ceiling, so it grants nothing (#726).
 			const instanceCache = new WeakMap();

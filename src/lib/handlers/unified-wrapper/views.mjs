@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T21:15:42-08:00 (1797052542)
+ *	@Last modified time: 2026-12-14T03:03:07-08:00 (1797246187)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4177,6 +4177,37 @@ export function ViewsLayer(Base) {
 					result[index] = runtime_unwrapClassInstance(value);
 				}
 				return result;
+			}
+
+			/**
+			 * The node a class instance stands for when it comes back through the code it is `this` of (#625): an instance a
+			 * method or getter of a node received as its receiver is handed back as the node, whose own rules decide every
+			 * access through it and whose identity the reader holds. Undefined for any other value — an instance the module
+			 * made is its own code's to hand out (#328), and a value that fronts no registered instance stands for nothing.
+			 *
+			 * @param {*} value - What the module's code returned.
+			 * @returns {object|undefined} The node, or undefined.
+			 * @private
+			 */
+			___instanceEchoNode(value) {
+				if (!isWrapper(this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/views", import.meta.url);
+				if (value === null || (typeof value !== "object" && typeof value !== "function")) return undefined;
+				let at = unwrapSelfView(behindMemberView(value));
+				at = runtime_unwrapClassInstance(at);
+				const echo = WeakMapMethods.get(SELF_INSTANCE_NODES, at);
+				if (echo !== undefined) return echo;
+				// The value the node itself fronts, which its own code answers as its receiver (`return this` in a getter):
+				// the node, as the read of it answers. The live runtime hands the instance back and the read's own cycle
+				// check maps it to the node; a handback that is already the node's wrap of it answers the same node.
+				const impl = this.____slothletInternal?.impl;
+				if (impl !== null && impl !== undefined && (at === impl || at === layerUnderlying(impl)))
+					return this.____slothletInternal?.proxy ?? this;
+				// The wrapper instance an accessor run on the wrapper answers as (`this` is the wrapper, no proxy): the value
+				// it fronts is the instance the echo was registered for.
+				const wrapper = resolveWrapper(at);
+				const held = wrapper === null || wrapper === at ? undefined : wrapper.____slothletInternal?.impl;
+				if (held === undefined || held === null) return undefined;
+				return WeakMapMethods.get(SELF_INSTANCE_NODES, runtime_unwrapClassInstance(held));
 			}
 
 			/**
