@@ -451,6 +451,42 @@ function keepsItsObject(value, raw = value) {
 }
 
 /**
+ * The writes carried to a loaded node, less every member the node has written or changed itself since, at any depth (#1486).
+ * @param {object} carried - The writes the node it was carried from held.
+ * @param {object|null} current - The writes the loaded node holds.
+ * @returns {object} The writes to carry.
+ * @private
+ *
+ * @example
+ * carried = withoutWrittenSince(carried, node.___runtimeWrites());
+ */
+function withoutWrittenSince(carried, current) {
+	if (current === null || current === undefined) return carried;
+	const skip = (map, held, held2) => {
+		const kept = new Map();
+		if (map == null) return kept;
+		for (let index = 0, list = mapEntriesToArray(map); index < list.length; index++) {
+			const key = list[index][0];
+			if (!(held && MapMethods.has(held, key)) && !(held2 && MapMethods.has(held2, key))) MapMethods.set(kept, key, list[index][1]);
+		}
+		return kept;
+	};
+	const children = new Map();
+	if (carried.children != null) {
+		for (let index = 0, list = mapEntriesToArray(carried.children); index < list.length; index++) {
+			const below = current.children != null ? MapMethods.get(current.children, list[index][0]) : undefined;
+			MapMethods.set(children, list[index][0], below === undefined ? list[index][1] : withoutWrittenSince(list[index][1], below));
+		}
+	}
+	return {
+		...carried,
+		own: skip(carried.own, current.own, current.changed),
+		changed: skip(carried.changed, current.own, current.changed),
+		children
+	};
+}
+
+/**
  * Hand what a node holds to the node now at its api path in the live tree (#1486), found through the nodes' own members so
  * nothing loads. Below the deepest node found that is not loaded the writes wait where the reload keeps them for a node that
  * has not loaded, under the names left on the path, and go onto it when it does.
@@ -480,6 +516,10 @@ function carryWritesToPath(wrapper) {
 		const children = new Map();
 		MapMethods.set(children, segments[index], carried);
 		carried = { own: new Map(), changed: new Map(), children, after: new Set() };
+	}
+	// A node already loaded keeps what was written on it since the reload: the carried writes were made before them (#1486).
+	if (found === segments.length && !(node.____slothletInternal.mode === "lazy" && !node.____slothletInternal.state.materialized)) {
+		carried = withoutWrittenSince(carried, node.___runtimeWrites());
 	}
 	node.___keepRuntimeWrites(carried);
 }
@@ -1698,6 +1738,8 @@ export function MaterializeLayer(Base) {
 									? undefined
 									: SetMethods.delete(WeakMapMethods.get(PENDING_CHANGES, this.____slothlet), this);
 							}
+							// A re-point waiting for this load is spent whether the load ended or failed (#1486).
+							this.____slothletInternal.repointAfterLoad = null;
 							// CRITICAL: Always clear inFlight flag and promise reference
 							this.____slothletInternal.state.inFlight = false;
 							this.____slothletInternal.materializationPromise = null;

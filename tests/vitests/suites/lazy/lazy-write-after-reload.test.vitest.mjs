@@ -33,6 +33,7 @@ const FIXTURE = TEST_DIRS.API_TEST_LAZY_UNLOADED_WRITE;
 const RELAY = Symbol.for("slothlet.test.i653.relay");
 const GATE = Symbol.for("slothlet.test.i653.relayGate");
 const HELD_GATE = Symbol.for("slothlet.test.i1486.heldGate");
+const HELD_STARTED = Symbol.for("slothlet.test.i1486.heldStarted");
 const HELD_ROOT = path.join(process.cwd(), "tmp", "lazy-write-after-reload");
 
 /**
@@ -42,7 +43,11 @@ const HELD_ROOT = path.join(process.cwd(), "tmp", "lazy-write-after-reload");
  * @returns {void}
  */
 function writeHeld(version) {
-	const gated = `await globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\nexport function v() {\n\treturn "${version}";\n}\n`;
+	const gate =
+		version === "v1"
+			? 'globalThis[Symbol.for("slothlet.test.i1486.heldStarted")]?.();\nawait globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\n'
+			: "";
+	const gated = `${gate}export function v() {\n\treturn "${version}";\n}\n`;
 	for (const file of [path.join(HELD_ROOT, "mnt", "q", "w.mjs"), path.join(HELD_ROOT, "mnt", "r", "deep", "w.mjs")]) {
 		mkdirSync(path.dirname(file), { recursive: true });
 		writeFileSync(file, gated);
@@ -66,6 +71,20 @@ async function settled(value) {
 	}
 }
 
+/**
+ * Start a load that waits on its gate and wait until its file has been read, so a rewrite after it can only reach a reload.
+ * @param {function(): *} trigger - What starts the load.
+ * @returns {Promise<void>} Resolves once the gated file has started to evaluate.
+ */
+async function startGatedLoad(trigger) {
+	const started = new Promise((resolve) => {
+		globalThis[HELD_STARTED] = resolve;
+	});
+	trigger();
+	await started;
+	delete globalThis[HELD_STARTED];
+}
+
 describe.each([{ runtime: "async" }, { runtime: "live" }])(
 	"a change queued on a node still loading, across a reload (#1486) — $runtime",
 	({ runtime }) => {
@@ -73,6 +92,7 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 
 		afterEach(async () => {
 			delete globalThis[HELD_GATE];
+			delete globalThis[HELD_STARTED];
 			delete globalThis[RELAY];
 			delete globalThis[GATE];
 			if (api?.slothlet?.shutdown) await api.slothlet.shutdown();
@@ -108,7 +128,7 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			expect(await settled(held)).toBe("LAZY_WRITE_REFUSED");
 		});
 
-		it("follows the successor for a node loading while a sibling path reloads, after its queued change replays (reload m.o)", async () => {
+		it("follows the successor for a node loading while the path reloads, after its queued change replays (reload mnt.o)", async () => {
 			rmSync(HELD_ROOT, { recursive: true, force: true });
 			writeHeld("v1");
 			let open;
@@ -120,7 +140,7 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			await api.mnt;
 			const held = api.mnt.q;
 			// Reading a member of the folder starts its load, which waits on the gate; the write queues behind it.
-			void held.w;
+			await startGatedLoad(() => held.w);
 			held.w.queued = 7;
 			writeHeld("v2");
 			// The sibling's reload does not wait for the load in flight: it is over while the gate is still closed.
@@ -140,7 +160,35 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			expect(held.w.fromApi).toBe(2);
 		});
 
-		it("follows the successor for a node loading below a loaded node while a sibling path reloads (reload m.o)", async () => {
+		it("keeps a write made on the loaded successor over the one queued before the reload (reload mnt.o)", async () => {
+			rmSync(HELD_ROOT, { recursive: true, force: true });
+			writeHeld("v1");
+			let open;
+			globalThis[HELD_GATE] = new Promise((resolve) => {
+				open = resolve;
+			});
+			api = await slothlet({ base: path.join(FIXTURE, "base"), mode: "lazy", runtime, silent: true, diagnostics: true });
+			await api.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
+			await api.mnt;
+			const held = api.mnt.q;
+			// The first file waits on its gate; the write queues behind it.
+			await startGatedLoad(() => held.w);
+			held.w.x = "A";
+			// The reload's files are not gated, so the successor loads before the gate opens, and the write made on it comes after
+			// the queued one. The sibling path is reloaded: #1449 narrows a path reload to the path, and this row follows it.
+			writeHeld("v2");
+			await api.slothlet.api.reload("mnt.o");
+			await api.mnt.q.w.v();
+			api.mnt.q.w.x = "B";
+			delete globalThis[HELD_GATE];
+			open();
+			await held.w;
+			// Plain JS order: the write made last stands.
+			expect(api.mnt.q.w.x).toBe("B");
+			expect(held.w.x).toBe("B");
+		});
+
+		it("follows the successor for a node loading below a loaded node while its path reloads (reload mnt.o)", async () => {
 			rmSync(HELD_ROOT, { recursive: true, force: true });
 			writeHeld("v1");
 			let open;
@@ -153,7 +201,7 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			// `r` loads first; `r.deep` is the node still loading when the sibling reloads.
 			await api.mnt.r.plain();
 			const held = api.mnt.r;
-			void held.deep.w;
+			await startGatedLoad(() => held.deep.w);
 			held.deep.w.queued = 7;
 			writeHeld("v2");
 			// The reload waits for the loads in flight, so it is started now and awaited once the gate is open.
