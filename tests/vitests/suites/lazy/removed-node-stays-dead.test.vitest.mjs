@@ -206,3 +206,68 @@ describe.each(CONFIGS)("a reference to a removed node stays dead (#1452) > $name
 		expect(await answers(kept)).toEqual(await answers(twinKept));
 	});
 });
+
+describe.each(CONFIGS)("a reload one or two levels down, then a remove of the top folder (#1452) > $name", ({ mode, runtime }) => {
+	let opened = [];
+	const roots = [];
+
+	afterEach(async () => {
+		for (const instance of opened) await instance.slothlet.shutdown();
+		opened = [];
+		for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	});
+
+	/**
+	 * Build a tree `d1/<folders>/leaf.mjs` and a v2 tree of the same shape.
+	 * @param {string} m - The instance mode.
+	 * @param {string[]} folders - The folders below d1.
+	 * @returns {Promise<{api: object, v2: string}>} The instance and the v2 folder.
+	 */
+	async function open(m, folders) {
+		const root = makeTestTmpDirSync("removed-node-stays-dead-deep");
+		roots.push(root);
+		const base = path.join(root, "base");
+		const v2 = path.join(root, "v2");
+		mkdirSync(path.join(base, "d1", ...folders), { recursive: true });
+		mkdirSync(path.join(v2, ...folders), { recursive: true });
+		writeFileSync(path.join(base, "d1", ...folders, "leaf.mjs"), LEAF("v1"));
+		writeFileSync(path.join(v2, ...folders, "leaf.mjs"), LEAF("v2"));
+		const api = await slothlet({ base, mode: m, runtime, silent: true, api: { mutations: { add: true, remove: true, reload: true } } });
+		opened.push(api);
+		return { api, v2 };
+	}
+
+	const walk = (api, folders) => folders.reduce((node, key) => node[key], api.d1);
+
+	for (const folders of [["d2"], ["d2", "d3"]]) {
+		for (const readd of [false, true]) {
+			it(`reload d1.${folders.join(".")}, then remove d1${readd ? " and add it again" : ""}: every kept node stays dead as in eager mode`, async () => {
+				const lazy = await open(mode, folders);
+				const twin = await open("eager", folders);
+				const keepAll = async (api) => {
+					expect(await walk(api, folders).leaf.f()).toBe("v1");
+					// Each kept node, with the way down from it to the leaf.
+					const nodes = [{ key: "d1", node: api.d1, down: folders }];
+					for (let depth = 1; depth <= folders.length; depth++) {
+						nodes[nodes.length] = { key: folders[depth - 1], node: walk(api, folders.slice(0, depth)), down: folders.slice(depth) };
+					}
+					nodes[nodes.length] = { key: "leaf", node: walk(api, folders).leaf, down: null };
+					return nodes;
+				};
+				const call = ({ node, down }) => attempt(() => (down === null ? node.f() : walk({ d1: node }, down).leaf.f()));
+				const kept = await keepAll(lazy.api);
+				const twinKept = await keepAll(twin.api);
+				for (const { api, v2 } of [lazy, twin]) {
+					await api.slothlet.api.reload(`d1.${folders.join(".")}`);
+					await api.slothlet.api.remove("d1");
+					if (readd) await api.slothlet.api.add("d1", v2);
+				}
+				for (let index = 0; index < kept.length; index++) {
+					const got = await call(kept[index]);
+					expect(got, `${kept[index].key} answers as eager's does`).toBe(await call(twinKept[index]));
+					expect(got, `${kept[index].key} does not answer v1 or v2`).not.toMatch(/^v[12]$/);
+				}
+			});
+		}
+	}
+});
