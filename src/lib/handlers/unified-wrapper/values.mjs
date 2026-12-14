@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T19:09:39-08:00 (1797044979)
+ *	@Last modified time: 2026-12-12T12:38:47-08:00 (1797107927)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -172,7 +172,8 @@ let trustedRootOwn,
 	resolveWrapper,
 	snapshotBarrier,
 	definesOnInstance,
-	isClassInstance;
+	isClassInstance,
+	liveReceiver;
 /** The proxy registry's accessors (see `Values.#proxyRegistry`), set when the class is defined. */
 let registeredWrapper, isRegisteredProxy, registerProxy;
 /** The registered `UnifiedWrapper`: the only class this layer's constructor builds for. @type {Function|undefined} */
@@ -2910,6 +2911,70 @@ function inspectLabel(text) {
 }
 
 /**
+ * What `this` is in the hook a node's value holds under `util.inspect.custom` (#1395). A node fronting a value a
+ * module keeps whole (a class instance, a built-in, an emitter, a value grafted at runtime) runs it on the value
+ * itself, whose state a proxy cannot read; any other node (a plain object, a function or a class) runs it on the
+ * node, which holds the object's members, as a method called on it does. It is the one decision a method call makes
+ * (see `liveReceiver` in `traps`), with the steps that go with it: a node of a run's own tree that holds members the
+ * run gave it stays the receiver, and the runs open save the node before the hook runs on the value.
+ * @param {object} wrapper - The node's wrapper.
+ * @param {*} [thisArg] - What the hook was read through: the node, or a view of it.
+ * @returns {*} The receiver.
+ * @private
+ */
+function inspectReceiver(wrapper, thisArg = wrapper.____slothletInternal.proxy) {
+	const receiver = liveReceiver(thisArg, wrapper);
+	const impl = wrapper.____slothletInternal.impl;
+	return receiver === impl ? layerUnderlying(impl) : receiver;
+}
+
+/**
+ * A function named as `hook` is, which returns the receiver it is called on.
+ * @param {Function} hook - The hook the function stands in for.
+ * @returns {Function} The function.
+ * @private
+ */
+function returningThis(hook) {
+	const stand = function () {
+		return this;
+	};
+	Objects.defineProperty(stand, "name", { __proto__: null, value: hook.name, configurable: true });
+	return stand;
+}
+
+/**
+ * Run a node's value's own inspect hook and give what `util.inspect` is to format. A hook that answers the node
+ * itself would have the engine format the node's empty target, so the node's members are shown instead, as the object
+ * shows its own: a hook held as an enumerable member is listed as one that returns its receiver, so it does not run
+ * again on the members, and a function node shows them on its function's form.
+ * @param {object} wrapper - The node's wrapper.
+ * @param {Function} hook - The hook.
+ * @param {*} receiver - What `this` is in it.
+ * @param {Array<*>} args - The hook's arguments.
+ * @returns {*} What is shown.
+ * @private
+ */
+function ownHookShown(wrapper, hook, receiver, args) {
+	const internal = wrapper.____slothletInternal;
+	const result = Reflect.apply(hook, receiver, args);
+	if (result === null || result !== internal.proxy) return result;
+	const members = wrapper.___inspectMembers();
+	// Held as the other displays are, while the members stand: a node that reads as itself through a member is shown as
+	// the very object the render is walking, which marks the repeat (see stableShown).
+	const listed = () => {
+		const shown = {};
+		for (let ofIndex = 0, ofList = Reflect.ownKeys(members); ofIndex < ofList.length; ofIndex++)
+			shown[ofList[ofIndex]] = members[ofList[ofIndex]];
+		if (hasOwn(shown, INSPECT_CUSTOM)) shown[INSPECT_CUSTOM] = returningThis(hook);
+		return shown;
+	};
+	if (typeof internal.impl !== "function") return stableShown(internal.impl ?? wrapper, members, listed);
+	const shownImpl = isCompositionLayer(internal.impl) ? layerUnderlying(internal.impl) : internal.impl;
+	if (Reflect.ownKeys(members).length === 0) return codeLabel(shownImpl);
+	return stableShown(internal.impl ?? wrapper, members, () => membersOnForm(shownImpl, listed()));
+}
+
+/**
  * What a node shows to `util.inspect`: its members for a namespace, its function form for a lazy node not loaded yet,
  * and otherwise its value — which, to a module, is never the module's runnable code (#632). A function or an object
  * holding code is shown to a module as its form instead (see {@link inspectSafe}), so a hook a module reads
@@ -2928,7 +2993,7 @@ function inspectShown(wrapper, args, forModule = wrapper.___inspectReaderIsModul
 	// code (#632), and a reader that cannot be told counts as one.
 	if (!forModule) {
 		const own = wrapper.___valueInspectHook();
-		if (own !== null) return Reflect.apply(own, internal.proxy, args);
+		if (own !== null) return ownHookShown(wrapper, own, inspectReceiver(wrapper), args);
 	}
 	const childKeys = filterList(Objects.keys(wrapper), (k) => !isFrameworkReservedKey(k));
 	// A class instance the node holds as it is holds every member written or defined through the node (see
@@ -3351,6 +3416,8 @@ export function ValuesLayer(Base) {
 				Base.define("inspect", {
 					label: inspectLabel,
 					shown: inspectShown,
+					receiver: inspectReceiver,
+					ownHook: ownHookShown,
 					safe: inspectSafe,
 					stable: stableShown,
 					form: membersOnForm,
@@ -3360,6 +3427,7 @@ export function ValuesLayer(Base) {
 				Base.define("is", { wrapper: (value) => value !== null && typeof value === "object" && #brand in value });
 				Base.linkLayer(this, (methods, registered) => {
 					definesOnInstance = methods.rules.definesOnInstance;
+					liveReceiver = methods.traps.liveReceiver;
 					snapshotBarrier = methods.run.snapshotBarrier;
 					realClass = registered;
 					moduleKey = methods.module.key;
@@ -3537,8 +3605,35 @@ export function ValuesLayer(Base) {
 				if (!(#brand in this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/values", import.meta.url);
 				const wrapper = this;
 				const prototype = wrapper.___nodeInherits(prop);
-				if (prototype === undefined) return prop in impl;
+				if (prototype === undefined) {
+					// An unloaded node (a lazy folder's) holds no value yet and a primitive holds no members: neither
+					// answers `in` (a primitive's read throws), so both answer no, as the has trap's guard does (#1377).
+					if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
+					return prop in impl;
+				}
 				return prototype !== null && Reflect.has(prototype, prop);
+			}
+
+			/**
+			 * Whether a symbol read on the node would be answered by the value itself, decided from descriptors along
+			 * the value's prototype chain without running any of the value's code: a plain read runs no `has` trap, so
+			 * the decision before it must not either (#1377 review). A Proxy anywhere on the chain decides nothing
+			 * here — a plain read of it takes the ordinary get path, which runs only its get trap, and the read below
+			 * takes that path.
+			 * @param {symbol} prop - The key.
+			 * @returns {boolean} Whether the read reaches the value's own answer.
+			 * @private
+			 */
+			___symbolOnImpl(prop) {
+				if (!(#brand in this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/values", import.meta.url);
+				let link = this.____slothletInternal.impl;
+				if (link === null || (typeof link !== "object" && typeof link !== "function")) return false;
+				while (link !== null) {
+					if (util.types.isProxy(link)) return true;
+					if (Objects.getOwnPropertyDescriptor(link, prop) !== undefined) return true;
+					link = Reflect.getPrototypeOf(link);
+				}
+				return false;
 			}
 
 			/**
