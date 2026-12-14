@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T04:22:08-08:00 (1797078128)
+ *	@Last modified time: 2026-12-13T20:47:50-08:00 (1797223670)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -30,7 +30,6 @@
 // Node-only AsyncResource resolved in the platform module so node:async_hooks stays out of the
 // browser graph (#123). AsyncResource.bind only captures ALS context under Node — in a browser
 // (live context) bind is identity. loadJson reads package.json for the version (Node only).
-import { refuseNamespaceClose } from "#helpers/structure-close";
 import { segmentsOf } from "#helpers/segments";
 import { internals as brandRecordInternals } from "#handlers/unified-wrapper/brand-record";
 import { isNode, AsyncResource, loadJson, util } from "#helpers/platform";
@@ -1482,8 +1481,6 @@ export class ApiBuilder extends ComponentBase {
 				},
 
 				preventExtensions(target) {
-					// Closing the namespace, or anything below it, is refused whatever the instance's options say.
-					refuseNamespaceClose("Closing the framework namespace", routePath);
 					assertNamespaceChange(routePath);
 					return Reflect.preventExtensions(target);
 				},

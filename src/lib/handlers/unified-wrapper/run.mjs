@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T11:00:24-08:00 (1797102024)
+ *	@Last modified time: 2026-12-13T20:47:50-08:00 (1797223670)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -23,7 +23,7 @@
  * @internal
  */
 
-import { refuseStructureClose, refusesStructureClose, refuseNamespaceClose, isStructureWrapper } from "#helpers/structure-close";
+import { refuseStructureClose, refusesStructureClose, isStructureWrapper } from "#helpers/structure-close";
 import { util } from "#helpers/platform";
 import { treeBorrow } from "#helpers/tree-borrow";
 import { handOn, markPromiseView, ownReaction, ownThen } from "#helpers/promise-context";
@@ -6396,8 +6396,6 @@ function makeRunSelf(slothlet, parentSelf, record) {
 	 */
 	const makeFrameworkView = (parts, real, receivers, detached) => {
 		const key = (detached ? "\u0002" : "") + keyOf(parts);
-		const inNamespace = parts[0] === "slothlet";
-		const namespacePath = (prop) => ArrayMethods.join(typeof prop === "string" ? concatLists(parts, [prop]) : parts, ".");
 		// An array's view has an array for its target, so `Array.isArray` answers for it as for the array (#1112).
 		const arrayShell = typeof real !== "function" && Arrays.isArray(real);
 		const shell = runViewShell(typeof real === "function" ? FunctionMethods.bind(function () {}) : arrayShell ? [] : {}, real);
@@ -6874,7 +6872,6 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				},
 				// Closing the view fixes the members the run reads now on the view itself; the namespace stays as it is.
 				preventExtensions() {
-					if (inNamespace) refuseNamespaceClose("Closing the framework namespace", namespacePath(null));
 					if (closed()) return true;
 					guard(null);
 					if (forked()) Reflect.preventExtensions(current());

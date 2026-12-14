@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
+ *	@Last modified time: 2026-12-13T20:47:50-08:00 (1797223670)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -35,13 +35,7 @@ import { internals as brandRecordInternals } from "#handlers/unified-wrapper/bra
 import { isNode, util, EventEmitter } from "#helpers/platform";
 import { isCompositionLayer, layerForwards, layerHeldKeys, layerUnderlying } from "#helpers/composition";
 import { SlothletError } from "#errors";
-import {
-	refuseNamespaceClose,
-	refuseStructureClose,
-	refusesStructureClose,
-	isFixedDefinition,
-	isStructureWrapper
-} from "#helpers/structure-close";
+import { refuseStructureClose, refusesStructureClose, isFixedDefinition, isStructureWrapper } from "#helpers/structure-close";
 import { isFrameworkReservedKey } from "#helpers/reserved-keys";
 import { combineCeilings, identityCeilings } from "#handlers/trusted-root";
 import { absorbsFrameworkName, isFrameworkInternal, isFrameworkMarkerKey } from "#handlers/framework-internals";
@@ -544,8 +538,6 @@ function frameworkViewOf(member, slothlet, reader, path) {
 		},
 		preventExtensions(target) {
 			refuseEnded();
-			// Closing the namespace, or anything below it, is refused whatever the instance's options say.
-			if (path === "slothlet" || StringMethods.startsWith(path, "slothlet.")) refuseNamespaceClose("Closing the framework namespace", path);
 			refuseChange(null);
 			return asReader(() => Reflect.preventExtensions(target));
 		},

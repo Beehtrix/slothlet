@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T15:09:50-08:00 (1797116990)
+ *	@Last modified time: 2026-12-13T20:47:51-08:00 (1797223671)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -17,7 +17,7 @@
  * @fileoverview The creation option `api.mutations.freeze`: off unless it is exactly `true`, any other non-boolean value is refused
  * with `INVALID_CONFIG`, it is read once when the instance is created and held for the instance alone (two instances, an instance a
  * module creates, versioned mounts, `reload()`, a failed reload, `restart()`, a changed options object, module code looking for a
- * way in), and `Object.freeze(api)` goes through with it on while `api.slothlet` stays closed to closing either way.
+ * way in), and `Object.freeze(api)` goes through with it on while `api.slothlet` closes as on any object either way.
  * @module tests/vitests/suites/proxies/api-structure-close-option
  */
 
@@ -119,15 +119,14 @@ describe.each(CONFIGS)("api.mutations.freeze ($mode, $runtime)", ({ mode, runtim
 	});
 
 	describe("on: the instance closes its structure", () => {
-		it("Object.freeze(api) goes through completely, and Object.freeze(api.slothlet) still throws", async () => {
+		it("Object.freeze(api) and Object.freeze(api.slothlet) go through completely", async () => {
 			const api = await make({ api: { mutations: { freeze: true } } });
-			expect(() => Object.freeze(api.slothlet)).toThrow(expect.objectContaining({ code: REFUSED }));
-			expect(() => Object.seal(api.slothlet)).toThrow(expect.objectContaining({ code: REFUSED }));
-			expect(() => Object.preventExtensions(api.slothlet)).toThrow(expect.objectContaining({ code: REFUSED }));
+			// The framework's namespace closes as on any object: the host's own change goes through (its freezing is
+			// another item's, #1430). The api root and its nodes are what this option closes.
+			expect(() => Object.freeze(api.slothlet)).not.toThrow();
 			expect(() => Object.freeze(api)).not.toThrow();
 			expect([Object.isFrozen(api), Object.isSealed(api), Object.isExtensible(api)]).toEqual([true, true, false]);
-			expect(() => Object.freeze(api.slothlet)).toThrow(expect.objectContaining({ code: REFUSED }));
-			expect(Object.isExtensible(api.slothlet)).toBe(true);
+			expect(Object.isFrozen(api.slothlet)).toBe(true);
 			expect(await api.math.add(1, 2)).toBe(3);
 		});
 
@@ -147,12 +146,13 @@ describe.each(CONFIGS)("api.mutations.freeze ($mode, $runtime)", ({ mode, runtim
 		});
 	});
 
-	describe("off: the api's structure and the namespace stay open", () => {
-		it("Object.freeze(api) and Object.freeze(api.slothlet) are refused", async () => {
+	describe("off: the api's structure stays open, the namespace closes as on any object", () => {
+		it("Object.freeze(api) is refused, and Object.freeze(api.slothlet) goes through", async () => {
 			const api = await make();
 			expect(() => Object.freeze(api)).toThrow(expect.objectContaining({ code: REFUSED }));
-			expect(() => Object.freeze(api.slothlet)).toThrow(expect.objectContaining({ code: REFUSED }));
-			expect([Object.isExtensible(api), Object.isExtensible(api.slothlet)]).toEqual([true, true]);
+			expect(() => Object.freeze(api.slothlet)).not.toThrow();
+			// The root's closing is refused, so the root stays extensible; the namespace froze as on any object.
+			expect([Object.isExtensible(api), Object.isFrozen(api.slothlet)]).toEqual([true, true]);
 		});
 
 		it("data and plain functions close either way", async () => {
@@ -171,7 +171,8 @@ describe.each(CONFIGS)("api.mutations.freeze ($mode, $runtime)", ({ mode, runtim
 			const on = await make({ api: { mutations: { freeze: true } } });
 			const off = await make();
 			expect([closeNamed(on), closeNamed(off)]).toEqual(["ok", REFUSED]);
-			expect([answerOf(() => Object.freeze(on.slothlet)), answerOf(() => Object.freeze(off.slothlet))]).toEqual([REFUSED, REFUSED]);
+			// The namespace closes as on any object whichever setting holds; the api root's closing is what the setting decides.
+			expect([answerOf(() => Object.freeze(on.slothlet)), answerOf(() => Object.freeze(off.slothlet))]).toEqual(["ok", "ok"]);
 		});
 
 		it.each([
