@@ -26,7 +26,8 @@
  * its own is refused a module-Proxy node's set too — its tree would be a copy of the Proxy. R5: an array node's element.
  * R6: a member whose write would run the Proxy's setter member. A1: a write through a run's view of an instance's
  * inherited accessor lands where the setter puts it, and the plain-object shape beside it answers the same; the same
- * inside a run the module opens itself.
+ * inside a run the module opens itself. A2: a module's own Proxy over a class instance is refused an inherited
+ * accessor's write, its traps unheard, and its get trap answers the inherited accessor's read.
  *
  * Fixture: `api_tests/api_test_own_proxy_run`, and `api_test_run_write_copies_extra` as the module that gives a run a tree.
  * @module tests/vitests/suites/run/own-proxy-run-refusals
@@ -86,6 +87,7 @@ describe.each(CONFIGS)("a run cannot keep a copy of a module's own Proxy ($mode,
 		await api.m.def;
 		await api.m.inst;
 		await api.m.obj;
+		await api.m.px;
 		await api.k.arr;
 		await api.m.inRun;
 		return api.slothlet.context.run.self({}, async (view) => {
@@ -138,10 +140,12 @@ describe.each(CONFIGS)("a run cannot keep a copy of a module's own Proxy ($mode,
 		opened.push(api);
 		await api.m.def;
 		await api.m.inRun;
+		globalThis.PXCALLS.length = 0;
 		const got = JSON.parse(await api.m.inRun(["m", "def"], route, member, value));
 		expect(got).toEqual({ code: REFUSED, after: wantAfter });
 		expect(JSON.stringify(globalThis.PXT.def)).toBe(cleanDef);
-		expect(globalThis.PXCALLS.join(",") || "-").toBe("-");
+		// No change trap of the Proxy's ran (reads may log the get trap of a Proxy that has one).
+		expect(globalThis.PXCALLS.every((c) => c === "get")).toBe(true);
 	});
 
 	it("R4: a run with a tree of its own is refused a module-Proxy node's set too — its tree would be a copy of it", async () =>
@@ -215,4 +219,37 @@ describe.each(CONFIGS)("a run cannot keep a copy of a module's own Proxy ($mode,
 		const inst = await api.m.inst;
 		expect(inst.store).toBe(1);
 	});
+
+	it("A2: a module's own Proxy over a class instance is refused an inherited accessor's write, its traps unheard", async () =>
+		withRun(false, async (view) => {
+			// The Proxy's traps answer every operation on the node, the accessor it inherits included: the read first, then
+			// a write through the run's view of it is refused like any write to the Proxy, and the class's own setter never
+			// runs — nothing of the class's is the run's to run, and nothing is kept in the run.
+			globalThis.PXCALLS.length = 0;
+			expect(view.m.px.side).toBe(1);
+			globalThis.PXCALLS.length = 0;
+			let out;
+			try {
+				view.m.px.side = 7;
+				out = "accepted";
+			} catch (error) {
+				out = `refused ${error.code ?? error.name}`;
+			}
+			expect(out).toBe(`refused ${REFUSED}`);
+			// Nothing reached the Proxy (no change trap ran), and nothing was kept in the run: the read-back is the
+			// instance's still.
+			expect(globalThis.PXCALLS.join(",") || "-").toBe("-");
+			expect(view.m.px.side).toBe(1);
+			expect(globalThis.PXT.px.store).toBe(1);
+		}));
+
+	it("A2: the Proxy's get trap answers an inherited accessor's read through the run's view", async () =>
+		withRun(false, async (view) => {
+			globalThis.PXCALLS.length = 0;
+			expect(view.m.px.side).toBe(1);
+			// The members are read live: the read fell through to the Proxy, whose get trap ran — for the accessor and for
+			// the backing member its getter reads, and nothing else.
+			expect(globalThis.PXCALLS.length).toBeGreaterThan(0);
+			expect(globalThis.PXCALLS.every((c) => c === "get")).toBe(true);
+		}));
 });

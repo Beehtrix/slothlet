@@ -112,6 +112,7 @@ let trustedRootOwn,
 	isRestartStale,
 	standInNode,
 	isClassInstance,
+	isModuleStandIn,
 	resolveWrapper,
 	registeredWrapper,
 	isWrapper,
@@ -155,6 +156,12 @@ function viewAccessor(node, prop) {
 	if (typeof prop !== "string") return null;
 	const wrapper = nodeWrapperOf(node);
 	if (wrapper === null || isFrameworkReservedKey(prop)) return null;
+	// A module's own Proxy — or a stand-in for one, behind a composition layer or not — answers every member with its
+	// traps (see ___implAccessor): nothing of the class's is the run's to run, and the node routes through the Proxy,
+	// its reads and writes alike (#1394).
+	const impl = wrapper.____slothletInternal?.impl;
+	const proxy = isCompositionLayer(impl) ? layerUnderlying(impl) : impl;
+	if (isModuleProxy(proxy) || isModuleStandIn(proxy)) return null;
 	const held = Reflect.getOwnPropertyDescriptor(wrapper, prop);
 	if (held !== undefined) {
 		if ("value" in held) return null;
@@ -164,7 +171,6 @@ function viewAccessor(node, prop) {
 	}
 	// A class instance's own accessor is its class's: the halves the run runs are the class's own code, with the view
 	// as `this`, so what the setter writes stays in the run and what the getter reads is what the run wrote.
-	const impl = wrapper.____slothletInternal?.impl;
 	if (!isClassInstance(impl)) return null;
 	const inherited = inheritedClassAccessor(impl, prop);
 	return inherited === undefined ? null : { wrapper, get: inherited.get, set: inherited.set };
@@ -1926,6 +1932,7 @@ export function NodesLayer(Base) {
 					standInNode = methods.stand.inNode;
 					defineAdoptedAccessor = methods.materialize.defineAdoptedAccessor;
 					isClassInstance = methods.is.classInstance;
+					isModuleStandIn = methods.is.moduleStandIn;
 					resolveWrapper = methods.uw.resolveWrapper;
 					dropLeafFileRefs = methods.uw.dropLeafFileReferences;
 					trustedRootOwn = methods.uw.trustedRootOwn;

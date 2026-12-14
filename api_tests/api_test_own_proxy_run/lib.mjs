@@ -101,3 +101,21 @@ export class Holder {
 		this.store = value;
 	}
 }
+
+/**
+ * The class behind the Proxy-over-instance shape: one accessor pair on the prototype, the backing member the
+ * instance's own.
+ */
+export class Side {
+	constructor() {
+		this.store = 1;
+	}
+
+	get side() {
+		return this.store;
+	}
+
+	set side(value) {
+		this.store = value;
+	}
+}
