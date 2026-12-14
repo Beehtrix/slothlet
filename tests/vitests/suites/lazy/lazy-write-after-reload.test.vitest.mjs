@@ -34,19 +34,22 @@ const RELAY = Symbol.for("slothlet.test.i653.relay");
 const GATE = Symbol.for("slothlet.test.i653.relayGate");
 const HELD_GATE = Symbol.for("slothlet.test.i1486.heldGate");
 const HELD_ROOT = path.join(process.cwd(), "tmp", "lazy-write-after-reload");
-const HELD_FILE = path.join(HELD_ROOT, "mnt", "f", "y.mjs");
 
 /**
- * Write the held-reference fixture: `f/y.mjs` waits for the test to open its gate while it loads, then answers a version.
- * @param {string} version - What `y()` answers.
+ * Write the held-reference fixture: `mnt/q/w.mjs` and `mnt/r/deep/w.mjs` wait for the test to open their gate while they
+ * load, then answer a version; `mnt/r/plain.mjs` loads at once; `mnt/o/x.mjs` is the sibling that reloads.
+ * @param {string} version - What `v()` answers.
  * @returns {void}
  */
 function writeHeld(version) {
-	mkdirSync(path.dirname(HELD_FILE), { recursive: true });
-	writeFileSync(
-		HELD_FILE,
-		`await globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\nexport function y() {\n\treturn "${version}";\n}\n`
-	);
+	const gated = `await globalThis[Symbol.for("slothlet.test.i1486.heldGate")];\nexport function v() {\n\treturn "${version}";\n}\n`;
+	for (const file of [path.join(HELD_ROOT, "mnt", "q", "w.mjs"), path.join(HELD_ROOT, "mnt", "r", "deep", "w.mjs")]) {
+		mkdirSync(path.dirname(file), { recursive: true });
+		writeFileSync(file, gated);
+	}
+	writeFileSync(path.join(HELD_ROOT, "mnt", "r", "plain.mjs"), "export function plain() {\n\treturn 1;\n}\n");
+	mkdirSync(path.join(HELD_ROOT, "mnt", "o"), { recursive: true });
+	writeFileSync(path.join(HELD_ROOT, "mnt", "o", "x.mjs"), `export function x() {\n\treturn "${version}";\n}\n`);
 }
 
 /**
@@ -105,7 +108,7 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			expect(await settled(held)).toBe("LAZY_WRITE_REFUSED");
 		});
 
-		it("answers a reference held to a folder still loading at the reload as it answers a read of the path (reload mnt)", async () => {
+		it("follows the successor for a node loading while a sibling path reloads, after its queued change replays (reload m.o)", async () => {
 			rmSync(HELD_ROOT, { recursive: true, force: true });
 			writeHeld("v1");
 			let open;
@@ -115,17 +118,59 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			api = await slothlet({ base: path.join(FIXTURE, "base"), mode: "lazy", runtime, silent: true, diagnostics: true });
 			await api.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
 			await api.mnt;
-			const held = api.mnt.f;
-			// Reading a member of the folder starts its load, which waits on the gate.
-			void held.y;
+			const held = api.mnt.q;
+			// Reading a member of the folder starts its load, which waits on the gate; the write queues behind it.
+			void held.w;
+			held.w.queued = 7;
 			writeHeld("v2");
-			const reloaded = api.slothlet.api.reload("mnt");
+			// The sibling's reload does not wait for the load in flight: it is over while the gate is still closed.
+			await api.slothlet.api.reload("mnt.o");
+			delete globalThis[HELD_GATE];
+			open();
+			await held.w;
+			// The change queued on the node replayed on it, and is seen through the path and through the held reference.
+			expect(api.mnt.q.w.queued).toBe(7);
+			expect(held.w.queued).toBe(7);
+			// The reference held to the node reads the reloaded file, and a write goes both ways.
+			expect(await held.w.v()).toBe("v2");
+			expect(await api.mnt.q.w.v()).toBe("v2");
+			held.w.fromHeld = 1;
+			api.mnt.q.w.fromApi = 2;
+			expect(api.mnt.q.w.fromHeld).toBe(1);
+			expect(held.w.fromApi).toBe(2);
+		});
+
+		it("follows the successor for a node loading below a loaded node while a sibling path reloads (reload m.o)", async () => {
+			rmSync(HELD_ROOT, { recursive: true, force: true });
+			writeHeld("v1");
+			let open;
+			globalThis[HELD_GATE] = new Promise((resolve) => {
+				open = resolve;
+			});
+			api = await slothlet({ base: path.join(FIXTURE, "base"), mode: "lazy", runtime, silent: true, diagnostics: true });
+			await api.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
+			await api.mnt;
+			// `r` loads first; `r.deep` is the node still loading when the sibling reloads.
+			await api.mnt.r.plain();
+			const held = api.mnt.r;
+			void held.deep.w;
+			held.deep.w.queued = 7;
+			writeHeld("v2");
+			// The reload waits for the loads in flight, so it is started now and awaited once the gate is open.
+			const reloaded = api.slothlet.api.reload("mnt.o");
 			delete globalThis[HELD_GATE];
 			open();
 			await reloaded;
-			await settled(held);
-			expect(await api.mnt.f.y()).toBe("v2");
-			expect(await held.y()).toBe("v2");
+			await held.deep.w;
+			// The change queued on the node still loading replayed on it, and is seen through both.
+			expect(api.mnt.r.deep.w.queued).toBe(7);
+			// The successor loaded from its file and kept the file's members beside the carried write: it is no plain object put there.
+			expect(typeof api.mnt.r.deep.w.v).toBe("function");
+			expect(await api.mnt.r.deep.w.v()).toBe("v2");
+			expect(Object.keys(api.mnt.r.deep.w)).toEqual(expect.arrayContaining(["v", "queued"]));
+			expect(await held.deep.w.v()).toBe("v2");
+			held.deep.w.fromHeld = 1;
+			expect(api.mnt.r.deep.w.fromHeld).toBe(1);
 		});
 	}
 );

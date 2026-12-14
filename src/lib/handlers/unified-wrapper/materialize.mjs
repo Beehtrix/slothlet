@@ -451,6 +451,40 @@ function keepsItsObject(value, raw = value) {
 }
 
 /**
+ * Hand what a node holds to the node now at its api path in the live tree (#1486), found through the nodes' own members so
+ * nothing loads. Below the deepest node found that is not loaded the writes wait where the reload keeps them for a node that
+ * has not loaded, under the names left on the path, and go onto it when it does.
+ * @param {object} wrapper - A node's raw wrapper.
+ * @returns {void}
+ * @private
+ *
+ * @example
+ * carryWritesToPath(oldRaw);
+ */
+function carryWritesToPath(wrapper) {
+	const writes = wrapper.___runtimeWrites();
+	if (writes === null) return;
+	// The api root has no wrapper of its own: the walk starts on the object it is.
+	let node = wrapper.____slothlet.api;
+	const segments = filterList(splitText(String(wrapper.____slothletInternal.apiPath ?? ""), "."), (segment) => segment !== "");
+	let found = 0;
+	for (; found < segments.length; found++) {
+		const descriptor = Objects.getOwnPropertyDescriptor(node, segments[found]);
+		const next = descriptor !== undefined && "value" in descriptor ? resolveWrapper(descriptor.value) : null;
+		if (next === null) break;
+		node = next;
+	}
+	if (found === 0 || node === wrapper) return;
+	let carried = writes;
+	for (let index = segments.length - 1; index >= found; index--) {
+		const children = new Map();
+		MapMethods.set(children, segments[index], carried);
+		carried = { own: new Map(), changed: new Map(), children, after: new Set() };
+	}
+	node.___keepRuntimeWrites(carried);
+}
+
+/**
  * Re-point a node a fresh build still scans, and every node below it (#1302): the whole subtree forwards to the nodes
  * at their paths in the tree that replaced it, not the top alone — a kept reference to a node deep in it reads the
  * fresh file's answer, wherever the reload re-pointed from. The top takes what an invalidation takes — the records
@@ -470,8 +504,14 @@ function keepsItsObject(value, raw = value) {
  * @example
  * repointTree(childRaw, child);
  */
-function repointTree(top, topValue = top) {
+function repointTree(top, topValue = top, afterLoad = false) {
 	if (keepsItsObject(topValue, top)) return false;
+	// A node still loading is left alone while it does (#1486): the changes queued on it replay on it when its load ends, and
+	// the re-point follows then, so the refusals they leave stand and a reference held to the node follows the successor.
+	if (!afterLoad && top.____slothletInternal.state?.inFlight === true) {
+		top.____slothletInternal.repointAfterLoad = () => repointTree(top, topValue, true);
+		return true;
+	}
 	releaseModuleObjectNodes(top);
 	releaseLeafFileRefs(top);
 	// The count first: a re-pointed node never loads again, and the tracker takes nothing of one once it is marked (#1302).
@@ -479,8 +519,11 @@ function repointTree(top, topValue = top) {
 	top.____slothletInternal.pendingChanges = null;
 	const pending = WeakMapMethods.get(PENDING_CHANGES, top.____slothlet);
 	if (pending != null) SetMethods.delete(pending, top);
-	top.____slothletInternal.changeGeneration++;
-	dropRefusedChanges(top);
+	// The refusals a load left stand when the node was re-pointed after it (#1486).
+	if (!afterLoad) {
+		top.____slothletInternal.changeGeneration++;
+		dropRefusedChanges(top);
+	}
 	top.____slothletInternal.epoch = -1;
 	top.____slothletInternal.repointed = true;
 	top.____slothletInternal.repointedAt = top.____slothlet._liveEpoch ?? 0;
@@ -497,6 +540,11 @@ function repointTree(top, topValue = top) {
 			SetMethods.add(seen, child);
 			// A node that keeps its object keeps what hangs below it too: nothing of that subtree is re-pointed.
 			if (keepsItsObject(descriptor.value, child)) continue;
+			// A node below that is still loading is re-pointed once its own load ends, as the top would be (#1486).
+			if (child.____slothletInternal.state?.inFlight === true) {
+				child.____slothletInternal.repointAfterLoad = () => repointTree(child, descriptor.value, true);
+				continue;
+			}
 			child.___trackLazyLoad("discard");
 			child.____slothletInternal.epoch = -1;
 			child.____slothletInternal.repointed = true;
@@ -505,6 +553,9 @@ function repointTree(top, topValue = top) {
 		}
 	};
 	walk(top);
+	// What the load left on a node that was re-pointed once it ended goes to the node at its path, the changes queued on it among
+	// them, as a reload keeps what was written onto the nodes it replaces (#707, #1486).
+	if (afterLoad) carryWritesToPath(top);
 	return true;
 }
 
@@ -1616,6 +1667,10 @@ export function MaterializeLayer(Base) {
 								if (anyRunOpen()) checkpointLoaded(this);
 								// Changes made through stand-ins for it while it loaded, now that it has (#653).
 								replayStandInChanges(this, changeGeneration);
+								// A reload that replaced this node while it loaded re-points it now that its changes have replayed (#1486).
+								const repointAfterLoad = this.____slothletInternal.repointAfterLoad ?? null;
+								this.____slothletInternal.repointAfterLoad = null;
+								if (repointAfterLoad !== null) repointAfterLoad();
 
 								if ((wrapperDebugEnabled || this.____config?.debug?.wrapper) && this.____slothletInternal.apiPath === "string") {
 									this.____slothlet.debug("wrapper", {
@@ -2714,10 +2769,7 @@ export function MaterializeLayer(Base) {
 							listPush(displacedChildren, displaced);
 							// A module's reload replaces its nodes whole (a mount's, here), so a kept reference to one follows the node at
 							// its path as a reload of a base module's does (#1302). A sealed or frozen node keeps the object it was.
-							// A node still loading is not re-pointed (#1486): its queued changes apply when its load ends, on the node it is, as the
-							// load that began before the reload finished with it.
-							if (this.____slothletInternal.adoptOwner != null && displaced.____slothletInternal.state?.inFlight !== true)
-								repointTree(displaced, existingChild);
+							if (this.____slothletInternal.adoptOwner != null) repointTree(displaced, existingChild);
 						}
 						wrapped = this.___createChildWrapper(key, value, adoptVisited, this.____slothletInternal.deferChildAdopt);
 						// What was written onto the node it replaces at runtime goes onto it, as an eager reload keeps it (#707).
