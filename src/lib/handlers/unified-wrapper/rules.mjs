@@ -2985,19 +2985,9 @@ export function RulesLayer(Base) {
 				}
 				const accessor = wrapper.___implAccessor(prop);
 				if (accessor?.proxy) {
-					// A member the module's own Proxy answers with an accessor of its own, or of what it stands for, runs
-					// that accessor, as the member read on the value itself runs it: checked as a call of the node (#597).
-					// The accessor is found behind the Proxy by descriptors alone, the way the walk on the value itself
-					// finds one, since a read is not a call and the call of what a data read hands out gates when it is made.
-					let holder = impl;
-					for (let depth = 0; holder !== null && holder !== undefined && holder !== Objects.prototype && depth < 64; depth++) {
-						const descriptor = Reflect.getOwnPropertyDescriptor(holder, prop);
-						if (descriptor) {
-							if (typeof descriptor.get === "function") return wrapper.___runAccessor(descriptor.get, outer ?? impl, [], false);
-							break;
-						}
-						holder = Reflect.getPrototypeOf(holder);
-					}
+					// A read of a member of a module's own Proxy runs its get trap, and nothing else of the module's: an accessor of
+					// its own, or of what it stands for, is run by that trap as the read of the value itself runs it. It is checked as
+					// a call of the node (#597); no descriptor is asked of the Proxy first, which would run another of its traps.
 					return wrapper.___runAccessor(() => impl[prop], undefined, [], true);
 				}
 				if (accessor)
