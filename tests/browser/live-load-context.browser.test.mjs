@@ -32,7 +32,6 @@ import { env } from "./helpers/browser-env.mjs";
 
 const FIXTURE = "api_tests/api_test_live_load_context_browser";
 const FILES = ["near/plain.mjs", "near/more.mjs", "y/item.mjs", "y/more.mjs", "x/x.mjs", "z/z.mjs"];
-const PAUSE = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const ALLOWED = ["near", "near.**", "y", "y.**", "z", "z.**"];
 const SETS = {
@@ -90,7 +89,7 @@ async function row(set, flow, starter, body) {
 		} catch (error) {
 			result = `!!${error?.code ?? error?.name}`;
 		}
-		await PAUSE(200);
+		if (starter !== "none") await api.y.item.v;
 		return result;
 	} finally {
 		await api.shutdown();
@@ -120,7 +119,7 @@ describe("browser: code that runs while a lazy folder loads (#1393)", () => {
 		it("a call of `near` once the load is over", async () => {
 			const out = await row("permitted", "plain", starter, async (a, how) => {
 				if (how === "own") await a.x.go("own", "none", "get");
-				await PAUSE(200);
+				if (starter !== "none") await a.y.item.v;
 				return a.x.go("none", "none", "call");
 			});
 			expect(out).toBe(CALLED);
@@ -162,7 +161,7 @@ describe("browser: code that runs while a lazy folder loads (#1393)", () => {
 					await api.slothlet[kind]();
 					expect(await api.x.go("none", "tick", "call")).toBe(CALLED);
 					expect(await api.slothlet.context.run({ k: 1 }, () => api.x.ctx("none", "tick"))).toBe(1);
-					await PAUSE(200);
+					if (starter !== "none") await api.y.item.v;
 					expect(await api.x.go("none", "tick", "call")).toBe(CALLED);
 					expect(await api.slothlet.context.run({ k: 1 }, () => api.x.ctx("none", "tick"))).toBe(1);
 					expect(await api.near.plain.call()).toBe("RESULT by null");
