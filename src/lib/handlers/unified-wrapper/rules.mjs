@@ -113,6 +113,7 @@ let trustedRootOwn,
 	isSlothletValue,
 	isModuleStandIn,
 	isModuleProxy,
+	STAND_IN_RECORDS,
 	isBuiltinFunction,
 	makerOf,
 	runAsMaker,
@@ -2710,6 +2711,7 @@ export function RulesLayer(Base) {
 					isDataMemberNode = methods.is.dataMemberNode;
 					isModuleProxy = methods.is.moduleProxy;
 					isModuleStandIn = methods.is.moduleStandIn;
+					STAND_IN_RECORDS = methods.membrane.STAND_IN_RECORDS;
 					isRestartStale = methods.is.restartStale;
 					isSharedValue = methods.is.sharedValue;
 					isSlothletValue = methods.is.slothletValue;
@@ -2852,10 +2854,35 @@ export function RulesLayer(Base) {
 			}
 
 			/**
+			 * Whether the node fronts a Proxy a module made itself, directly or behind slothlet's composition layer over it: the
+			 * real Proxy, whose traps are the module's code, and not the stand-in slothlet hands a module's function member out
+			 * as, which runs no module trap of its own.
+			 * @returns {boolean} True when the impl is a module's own Proxy.
+			 * @private
+			 */
+			___holdsModuleProxy() {
+				if (!isWrapper(this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/rules", import.meta.url);
+				let holder = this.____slothletInternal.impl;
+				for (let depth = 0; depth < 64 && holder !== null && holder !== undefined; depth++) {
+					if (typeof holder !== "object" && typeof holder !== "function") return false;
+					if (!util.types.isProxy(holder)) return false;
+					if (isModuleProxy(holder)) return true;
+					if (isCompositionLayer(holder)) {
+						holder = layerUnderlying(holder);
+						continue;
+					}
+					// The stand-in slothlet hands a module's Proxy out as stands for that Proxy; the one it hands a function out as
+					// stands for no Proxy of a module's, and runs no trap of a module's.
+					return util.types.isProxy(WeakMapMethods.get(STAND_IN_RECORDS, holder)?.original);
+				}
+				return false;
+			}
+
+			/**
 			 * Check the reader as a call of the node when a read of `prop` runs a module's own Proxy: the description of the
 			 * member carries the value a read answers, so it is gated where the read is, by the same check (see
 			 * {@link UnifiedWrapper#___runAccessor}).
-			 * @param {string} prop - The member.
+			 * @param {string|symbol} prop - The member.
 			 * @param {object|null} [kept] - The access a node a module kept is making, when the caller already took it.
 			 * @returns {void}
 			 * @throws {SlothletError} PERMISSION_DENIED when the reader may not call the node.
@@ -2863,6 +2890,7 @@ export function RulesLayer(Base) {
 			 */
 			___checkProxyRead(prop, kept = null) {
 				if (!isWrapper(this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/rules", import.meta.url);
+				if (!util.types.isProxy(this.____slothletInternal.impl)) return;
 				if (!this.___implAccessor(prop)?.proxy) return;
 				try {
 					checkAccessorCall(this, [], kept);
