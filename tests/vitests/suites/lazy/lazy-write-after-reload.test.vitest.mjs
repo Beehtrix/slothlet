@@ -203,14 +203,21 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 		 * @param {boolean} [fail=false] - Whether the gated file throws once the gate opens.
 		 * @returns {Promise<object>} The held reference.
 		 */
-		async function raceWithSuccessor(queue, onSuccessor, fail = false) {
+		async function raceWithSuccessor(queue, onSuccessor, fail = false, scope = undefined) {
 			rmSync(HELD_ROOT, { recursive: true, force: true });
 			writeHeld("v1", fail);
 			let open;
 			globalThis[HELD_GATE] = new Promise((resolve) => {
 				open = resolve;
 			});
-			api = await slothlet({ base: path.join(FIXTURE, "base"), mode: "lazy", runtime, silent: true, diagnostics: true });
+			api = await slothlet({
+				base: path.join(FIXTURE, "base"),
+				mode: "lazy",
+				runtime,
+				silent: true,
+				diagnostics: true,
+				...(scope ? { scope } : {})
+			});
 			await api.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
 			await api.mnt;
 			const held = api.mnt.q;
@@ -219,7 +226,7 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			writeHeld("v2");
 			await api.slothlet.api.reload("mnt.o");
 			await api.mnt.q.w.v();
-			onSuccessor(api.mnt.q.w);
+			await onSuccessor(api.mnt.q.w, api);
 			delete globalThis[HELD_GATE];
 			open();
 			await settled(held.w);
@@ -234,17 +241,24 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 		 * @param {function(object): *} read - Reads the answer off `w`.
 		 * @returns {Promise<{answer: *, threw: (string|null)}>} The answer, and the name of what the later write threw.
 		 */
-		async function eagerAnswer(queue, after, read) {
+		async function eagerAnswer(queue, after, read, scope = undefined) {
 			rmSync(HELD_ROOT, { recursive: true, force: true });
 			writeHeld("v2");
-			const eager = await slothlet({ base: path.join(FIXTURE, "base"), mode: "eager", runtime, silent: true, diagnostics: true });
+			const eager = await slothlet({
+				base: path.join(FIXTURE, "base"),
+				mode: "eager",
+				runtime,
+				silent: true,
+				diagnostics: true,
+				...(scope ? { scope } : {})
+			});
 			try {
 				await eager.slothlet.api.add("mnt", path.join(HELD_ROOT, "mnt"), { id: "mnt" });
 				queue(eager.mnt.q.w);
 				await eager.slothlet.api.reload("mnt.o");
 				let threw = null;
 				try {
-					after(eager.mnt.q.w);
+					await after(eager.mnt.q.w, eager);
 				} catch (error) {
 					threw = error?.name ?? "threw";
 				}
@@ -261,11 +275,11 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 		 * @param {function(object): *} read - Reads the answer.
 		 * @returns {Promise<{lazy: *, eager: {answer: *, threw: (string|null)}, refused: number}>} Both answers, and the refusals warned.
 		 */
-		async function againstEager(queue, after, read) {
-			await raceWithSuccessor(queue, after);
+		async function againstEager(queue, after, read, scope = undefined) {
+			await raceWithSuccessor(queue, after, false, scope);
 			const refused = api.slothlet.warnings.get().filter((warning) => warning.code === "WARNING_LAZY_WRITE_REFUSED").length;
 			const lazy = read(api.mnt.q.w);
-			return { lazy, eager: await eagerAnswer(queue, after, read), refused };
+			return { lazy, eager: await eagerAnswer(queue, after, read, scope), refused };
 		}
 
 		it("leaves a member of a carried object where eager leaves it when the successor writes it (reload mnt.o)", async () => {
@@ -299,28 +313,33 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 		});
 
 		it("calls the setter of the carried object once, as eager does, and keeps the accessor (reload mnt.o)", async () => {
-			let calls = 0;
-			const assigned = {
-				z: "A",
-				set y(value) {
-					calls++;
-				},
-				get y() {
-					return "g";
-				}
-			};
+			const made = [];
 			const { eager } = await againstEager(
 				(w) => {
-					w.x = assigned;
+					const object = {
+						calls: 0,
+						z: "A",
+						set y(value) {
+							object.calls++;
+						},
+						get y() {
+							return "g";
+						}
+					};
+					made.push(object);
+					w.x = object;
 				},
 				(w) => {
 					w.x.y = "B";
 				},
-				() => typeof Object.getOwnPropertyDescriptor(assigned, "y")?.set
+				() => typeof Object.getOwnPropertyDescriptor(made[made.length - 1], "y")?.set
 			);
-			expect(calls).toBe(2);
+			// The lazy twin queued first and the eager twin second: one call each.
+			expect(made).toHaveLength(2);
+			expect(made[0].calls).toBe(1);
+			expect(made[1].calls).toBe(1);
 			expect(eager.answer).toBe("function");
-			expect(typeof Object.getOwnPropertyDescriptor(assigned, "y")?.set).toBe("function");
+			expect(typeof Object.getOwnPropertyDescriptor(made[0], "y")?.set).toBe("function");
 		});
 
 		it("warns of a carried write whose setter throws, where eager throws at the write (reload mnt.o)", async () => {
@@ -382,6 +401,90 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 			);
 			expect(eager.threw).toBe("TypeError");
 			expect(refused).toBeGreaterThan(0);
+		});
+
+		it.each(["full", "partial"])(
+			"leaves a write made in a %s-isolation run on the successor out of the instance, as eager does (reload mnt.o)",
+			async (isolation) => {
+				let held;
+				const answer = (w) => ({ n: w.n, y: held?.y, own: Object.keys(held ?? {}) });
+				const { lazy, eager } = await againstEager(
+					(w) => {
+						held = {};
+						w.x = held;
+					},
+					async (w, root) => {
+						await root.slothlet.context.run.self({}, (view) => {
+							view.mnt.q.w.x.y = "R";
+							view.mnt.q.w.n = 9;
+						});
+					},
+					answer,
+					{ isolation }
+				);
+				expect(lazy).toEqual(eager.answer);
+			}
+		);
+
+		it("names the path of the object that refused a replayed write, and says the write was made after the reload (reload mnt.o)", async () => {
+			await raceWithSuccessor(
+				(w) => {
+					w.x = new Proxy({}, { set: () => false });
+				},
+				(w) => {
+					w.x.y = "B";
+				}
+			);
+			const refusals = api.slothlet.warnings.get().filter((warning) => warning.code === "WARNING_LAZY_WRITE_REFUSED");
+			expect(refusals.map((warning) => warning.details.path.join("."))).toContain("mnt.q.w.x.y");
+			expect(refusals.map((warning) => warning.details.key)).toContain("WARNING_LAZY_WRITE_REFUSED_REPLAYED");
+		});
+
+		it("lists a member the successor newly defined after the queued one, as eager does (reload mnt.o)", async () => {
+			const { lazy, eager } = await againstEager(
+				(w) => {
+					w.k = "K";
+				},
+				(w) => {
+					Object.defineProperty(w, "acc", { get: () => 1, enumerable: true, configurable: true });
+				},
+				(w) => Object.keys(w).filter((key) => key === "k" || key === "acc")
+			);
+			expect(lazy).toEqual(eager.answer);
+			expect(lazy).toEqual(["k", "acc"]);
+		});
+
+		it("warns when the hand-over to the successor fails on a caller's object, and the load itself ends (reload mnt.o)", async () => {
+			const HOSTILE = Symbol.for("slothlet.test.i1486.hostile");
+			// The object queued on the node answers a read of one of its members by throwing, once the flag is up: the hand-over
+			// walks from the node to the member a write was made below, through the node over this object.
+			const hostile = new Proxy(
+				{},
+				{
+					getOwnPropertyDescriptor(target, key) {
+						if (globalThis[HOSTILE]) throw new Error("hostile object");
+						return Reflect.getOwnPropertyDescriptor(target, key);
+					}
+				}
+			);
+			try {
+				await raceWithSuccessor(
+					(w) => {
+						w.x = hostile;
+					},
+					(w) => {
+						w.x.a.b.z = 1;
+						globalThis[HOSTILE] = true;
+					}
+				);
+			} finally {
+				delete globalThis[HOSTILE];
+			}
+			const failed = api.slothlet.warnings.get().filter((warning) => warning.code === "WARNING_LAZY_REPOINT_FAILED");
+			expect(failed.length).toBeGreaterThan(0);
+			expect(failed[0].cause?.message).toBe("hostile object");
+			// The load itself ended: the node answers, and a reference held to it follows the successor.
+			expect(await api.mnt.q.w.v()).toBe("v2");
 		});
 
 		/**

@@ -371,6 +371,8 @@
 		"HINT_WARNING_LAZY_WRITE_REFUSED": "読み込み前に開始された '{path}' の次の await またはそれを通した呼び出しも同じ理由で拒否されます。変更箇所で拒否を確認するには、変更前にノードを待機してください。",
 		"WARNING_LAZY_WRITE_REFUSED_CARRIED": "'{path}' に対して再読み込み前に行った変更 ({operation}) は、現在そのパスにあるノードに拒否され、適用されませんでした。",
 		"HINT_WARNING_LAZY_WRITE_REFUSED_CARRIED": "この変更は再読み込み前に行われ、再読み込み後のノードに引き継げませんでした。これによって await が拒否されることはありません。変更箇所で拒否を確認するには、変更前にノードを await してください。",
+		"WARNING_LAZY_WRITE_REFUSED_REPLAYED": "'{path}' に対して再読み込み後に行った変更 ({operation}) は、再度適用先となったオブジェクトに拒否され、適用されませんでした。",
+		"HINT_WARNING_LAZY_WRITE_REFUSED_REPLAYED": "この変更は以前の読み込みがまだ続いている間に再読み込み後のノードに対して行われ、待機中の変更が置いたオブジェクトには再適用できませんでした。これによって await が拒否されることはありません。",
 		"WARNING_LAZY_REPOINT_FAILED": "'{path}' の再読み込みは、読み込み中に書き込まれた内容を引き継げませんでした。",
 		"HINT_WARNING_LAZY_REPOINT_FAILED": "読み込み自体は完了しています。ノードをもう一度再読み込みするか、再読み込み後に変更を書き直してください。",
 		"TYPESCRIPT_ESBUILD_NOT_INSTALLED": "TypeScript の {mode} モードには 'esbuild' のインストールが必要です。",

@@ -612,19 +612,22 @@ function carryWritesToPath(wrapper, from = 0) {
  * @param {string|symbol} key - The member.
  * @param {string} [operation] - The operation refused: set, define or delete.
  * @param {*} [cause] - The error the member threw, when it threw.
+ * @param {Array<string>|null} [below=null] - The path from the node to the object that refused, for a write made again on the
+ *   successor after the reload; null for a write carried across it.
  * @returns {void}
  * @private
  *
  * @example
  * refuseCarriedWrite(xRaw, "z", "set"); // WARNING_LAZY_WRITE_REFUSED for m.q.w.x.z
+ * refuseCarriedWrite(wRaw, "y", "set", undefined, ["x"]); // for m.q.w.x.y, a write made after the reload
  */
-function refuseCarriedWrite(node, key, operation = "set", cause = undefined) {
-	const base = String(node.____slothletInternal.apiPath ?? "");
-	const apiPath = typeof key === "symbol" || base === "" ? base : `${base}.${key}`;
-	const path = filterList(splitText(apiPath, "."), (segment) => segment !== "");
+function refuseCarriedWrite(node, key, operation = "set", cause = undefined, below = null) {
+	const base = filterList(splitText(String(node.____slothletInternal.apiPath ?? ""), "."), (segment) => segment !== "");
+	const path = below === null ? base : concatLists(base, below);
+	if (typeof key !== "symbol") listPush(path, String(key));
 	new node.____SlothletWarning(
 		"WARNING_LAZY_WRITE_REFUSED",
-		{ key: "WARNING_LAZY_WRITE_REFUSED_CARRIED", path, operation },
+		{ key: below === null ? "WARNING_LAZY_WRITE_REFUSED_CARRIED" : "WARNING_LAZY_WRITE_REFUSED_REPLAYED", path, operation },
 		cause === undefined ? {} : { cause }
 	);
 }
@@ -684,6 +687,14 @@ function writesToReplay(node, carried, list, from) {
 		if (!within) continue;
 		const path = [];
 		for (let step = base.length; step < apiSegments.length; step++) listPush(path, apiSegments[step]);
+		// Only a write made on a node the successor tree holds is replayed: one made on a node of a run's own tree, or of any copy,
+		// does not reach the holder by walking the node's members.
+		let reached = node;
+		for (let step = 0; step < path.length && reached !== null; step++) {
+			const descriptor = Reflect.getOwnPropertyDescriptor(reached, path[step]);
+			reached = descriptor !== undefined && "value" in descriptor ? resolveWrapper(descriptor.value) : null;
+		}
+		if (reached !== holder) continue;
 		// Walk the carried writes along the path: through the nodes they were made below (children), to the node the write was made
 		// on, or to a member they put in place (an object the code assigned), under which the write lands on that object.
 		let level = carried;
@@ -704,9 +715,11 @@ function writesToReplay(node, carried, list, from) {
 		}
 		// A member the node newly made, taking a primitive, stands after the members the carried writes put on it. One that was
 		// there, an accessor, an object (taking it off would end the node it is held as) and a deletion stay as they are.
-		const primitive =
-			entry.kind === "set" && (entry.value === null || (typeof entry.value !== "object" && typeof entry.value !== "function"));
-		if (primitive && entry.existed === false && holdsAny(level) && !holds(level, entry.key)) {
+		const plain = (value) => value === null || (typeof value !== "object" && typeof value !== "function");
+		const primitive = entry.kind === "set" && plain(entry.value);
+		// A member newly defined (a value, or an accessor) goes the same way.
+		const defined = entry.kind === "define" && (!("value" in entry.descriptor) || plain(entry.descriptor.value));
+		if ((primitive || defined) && entry.existed === false && holdsAny(level) && !holds(level, entry.key)) {
 			op.reorder = true;
 			listPush(ops, op);
 		}
@@ -720,20 +733,22 @@ function writesToReplay(node, carried, list, from) {
  * (taking it off would drop the caller's own accessor instead of running its setter).
  * @param {object} target - The member's holder as the node answers it.
  * @param {string|symbol} key - The member.
+ * @param {boolean} [accessorOk=false] - Whether a member held as an accessor may be taken off: true for one the node's own code
+ *   newly defined and is put back by the same definition, never for a member of the caller's object.
  * @returns {boolean} True when it can be taken off and put back.
  * @private
  *
  * @example
  * if (canTakeOff(target, "s")) Reflect.deleteProperty(target, "s");
  */
-function canTakeOff(target, key) {
+function canTakeOff(target, key, accessorOk = false) {
 	const raw = resolveWrapper(target);
 	const impl = raw === null ? target : raw.____slothletInternal.impl;
 	if (impl !== null && impl !== undefined && (typeof impl === "object" || typeof impl === "function") && util.types.isProxy(impl))
 		return false;
 	if (!Reflect.isExtensible(target)) return false;
 	const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
-	return descriptor === undefined || (descriptor.configurable === true && "value" in descriptor);
+	return descriptor === undefined || (descriptor.configurable === true && ("value" in descriptor || accessorOk));
 }
 
 /**
@@ -764,7 +779,7 @@ function replayWrites(node, ops) {
 		}
 		if (target === undefined || target === null || (typeof target !== "object" && typeof target !== "function")) continue;
 		if (op.reorder === true) {
-			if (!canTakeOff(target, op.key)) continue;
+			if (!canTakeOff(target, op.key, op.kind === "define")) continue;
 			Reflect.deleteProperty(target, op.key);
 		}
 		let done = false;
@@ -781,7 +796,7 @@ function replayWrites(node, ops) {
 		} catch (error) {
 			cause = error;
 		}
-		if (done !== true) refuseCarriedWrite(resolveWrapper(target) ?? node, op.key, op.kind === "define" ? "define" : op.kind, cause);
+		if (done !== true) refuseCarriedWrite(node, op.key, op.kind, cause, op.path);
 	}
 }
 

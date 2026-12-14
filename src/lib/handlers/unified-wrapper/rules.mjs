@@ -145,6 +145,7 @@ let trustedRootOwn,
 	inherits,
 	isPrivateFunctionMember,
 	hostOnInstance,
+	runShared,
 	hostChange,
 	asHostInstanceChange,
 	noteInstanceChange,
@@ -622,8 +623,16 @@ function placingTrap(wrapper, trap, valueOf, kind) {
 		const prop = args[1];
 		if ((typeof prop !== "string" && typeof prop !== "symbol") || isFrameworkReservedKey(prop) || receiverIsForeign(wrapper, args[3]))
 			return FunctionMethods.apply(place, undefined, args);
-		// A node not loaded yet loads first, so whether the member was there is known.
+		// A write made in a run's own tree is no write to the instance: only the instance's live nodes are journaled.
 		const internal = wrapper.____slothletInternal;
+		if ((internal.epoch ?? 0) < 0 || wrapper.____slothlet.api !== wrapper.____slothlet[INSTANCE_FIELD]("api"))
+			return FunctionMethods.apply(place, undefined, args);
+		// A full-isolation run's write through a node of the instance is kept in the run's own record: the node's trap hands it to
+		// the run, and the instance's node is not written (see takeRunWrite).
+		const heldForRun = runShared.RUN_WRITE;
+		if (heldForRun !== null && heldForRun.node === wrapper && heldForRun.prop === prop)
+			return FunctionMethods.apply(place, undefined, args);
+		// A node not loaded yet loads first, so whether the member was there is known.
 		if (internal.mode === "lazy" && !internal.state.materialized && !internal.state.inFlight) wrapper.___materialize();
 		const existed = Reflect.getOwnPropertyDescriptor(wrapper, prop) !== undefined;
 		const done = FunctionMethods.apply(place, undefined, args);
@@ -2691,6 +2700,7 @@ export function RulesLayer(Base) {
 					prototypeGiven = methods.prototype.given;
 					runAsMaker = methods.run.asMaker;
 					hostOnInstance = methods.run.hostOnInstance;
+					runShared = methods.run.shared;
 					hostChange = methods.run.hostChange;
 					asHostInstanceChange = methods.run.asHostInstanceChange;
 					noteInstanceChange = methods.run.noteInstanceChange;
