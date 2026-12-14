@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T04:22:09-08:00 (1797078129)
+ *	@Last modified time: 2026-12-12T19:56:12-08:00 (1797134172)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3107,6 +3107,15 @@ export class ApiManager extends ComponentBase {
 				file: metadata?.filePath,
 				folder: metadata?.sourceFolder
 			});
+		}
+
+		// The records the removed node filled go with it (#1375): they are keyed by the objects and functions the
+		// ESM loader keeps for as long as the process runs, so leaving them holds the node — and the tree it still
+		// has — reachable for the instance's whole life. The walk gives up what it held, the way a reload's replace
+		// does (#1041). An alias removed is only the member holding it: the node it stands for stays whole (#625).
+		if (!removesAlias && removedImpl && (typeof removedImpl === "object" || typeof removedImpl === "function")) {
+			const removedWrapper = resolveWrapper(removedImpl);
+			if (removedWrapper !== null) releaseReplacedSubtree(removedWrapper);
 		}
 
 		// CRITICAL: Delete from wrapper's child properties AND ____impl if current is a proxy
