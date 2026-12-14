@@ -19,7 +19,7 @@
  *
  * @description
  * Fixture (written at run time): a base with one file, and a module folder of 30 files with 5 exported functions each,
- * mounted at a new top-level key per add. The cost of the 50th add against the 1st is a benchmark, in tests/performance/run-copy-cost.mjs.
+ * mounted at a new top-level key per add. The cost of the 50th add against the 1st is a benchmark, in tests/performance/cost-checks.mjs.
  */
 import path from "node:path";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
