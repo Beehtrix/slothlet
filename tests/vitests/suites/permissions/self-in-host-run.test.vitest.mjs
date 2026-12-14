@@ -34,6 +34,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { resolve } from "node:path";
+import { Worker } from "node:worker_threads";
 import slothlet from "@cldmv/slothlet";
 import { self } from "@cldmv/slothlet/runtime";
 
@@ -53,7 +54,14 @@ const PERMISSIONS = {
 		]
 	}
 };
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+// A gate the host opens: a call of `f` waits for it, so "a call is waiting" holds for as long as the row says.
+const deferred = () => {
+	let open;
+	const promise = new Promise((done) => {
+		open = done;
+	});
+	return { promise, open };
+};
 
 const WHOS = ["r", "e", "c", "ei"];
 const READS = ["get", "descriptor", "descriptors", "entries", "inherit"];
@@ -140,11 +148,16 @@ describe.each(combos)(
 							: fn();
 
 		beforeAll(async () => {
+			globalThis.__gate = Promise.resolve();
 			api = await build({ rule, runtime, mode, warm });
 			globalThis.__h = [];
+			globalThis.__p = [];
+			const gate = deferred();
+			globalThis.__gate = gate.promise;
+			let pending;
 			const body = async () => {
 				const objects = [await api.r.act.make(), await api.e.act.make(), await api.c.act.make(), await api.c.inner.act.make()];
-				if (waiting) api.f.act.slow();
+				if (waiting) pending = api.f.act.slow();
 				for (const object of objects) object.x;
 				for (const who of ["r", "e", "c"]) {
 					const uses = {
@@ -156,20 +169,29 @@ describe.each(combos)(
 					};
 					for (const kind of KINDS) uses[kind](await api[who].act.makeKind(kind));
 				}
-				await sleep(60);
+				await Promise.all(globalThis.__p);
+				gate.open();
+				await pending;
 			};
 			await place(api, body);
 			hits = [...globalThis.__h];
 			// The reference: an ordinary call of each module in the same place, on an instance of its own in a fresh state.
+			globalThis.__gate = Promise.resolve();
 			const reference = await build({ rule, runtime, mode, warm });
 			globalThis.__h = [];
+			globalThis.__p = [];
+			const referenceGate = deferred();
+			globalThis.__gate = referenceGate.promise;
+			let referencePending;
 			await place(reference, async () => {
 				await reference.r.act.direct();
 				await reference.e.act.direct();
 				await reference.c.act.direct();
 				await reference.c.inner.act.direct();
-				if (waiting) reference.f.act.slow();
-				await sleep(60);
+				if (waiting) referencePending = reference.f.act.slow();
+				await Promise.all(globalThis.__p);
+				referenceGate.open();
+				await referencePending;
 			});
 			direct = [...globalThis.__h];
 			await reference.slothlet.shutdown();
@@ -178,6 +200,8 @@ describe.each(combos)(
 		afterAll(async () => {
 			await api?.slothlet.shutdown();
 			delete globalThis.__h;
+			delete globalThis.__p;
+			delete globalThis.__gate;
 		});
 
 		const answers = (list, who, tag, routes) =>
@@ -242,6 +266,60 @@ describe.each(combos)(
 			expect(typeof nested.items.slot).toBe("function");
 			expect(["marker", "marker2", "marker3"].filter((key) => key in nested)).toEqual([]);
 		});
+	}
+);
+
+describe.each(["async", "live"].flatMap((runtime) => ["eager", "lazy"].map((mode) => ({ runtime, mode }))))(
+	"module code the host runs puts a node back where it sits, in run() > $runtime / $mode",
+	({ runtime, mode }) => {
+		it("does so any number of times without the cost growing", async () => {
+			// Run in a worker, so a run that never returns fails the row at the limit instead of holding the file.
+			const worker = new Worker(resolve("api_tests/api_test_self_in_host_run_chain_worker/run.mjs"), {
+				workerData: { base: resolve("api_tests/api_test_self_in_host_run_chain"), mode, runtime, times: 30 }
+			});
+			const answer = await new Promise((done) => {
+				const limit = setTimeout(() => done({ ok: false, took: Infinity }), 30_000);
+				worker.once("message", (message) => {
+					clearTimeout(limit);
+					done(message);
+				});
+				worker.once("error", (error) => {
+					clearTimeout(limit);
+					done({ ok: false, took: -1, error: String(error) });
+				});
+			});
+			await worker.terminate();
+			expect(answer.ok).toBe(true);
+		}, 60_000);
+	}
+);
+
+describe.each(
+	["async", "live"].flatMap((runtime) =>
+		["eager", "lazy"].flatMap((mode) => ["outside a run", "in a run"].map((where) => ({ runtime, mode, where })))
+	)
+)(
+	"a module stores what it kept of self.w after the host replaced w, as an object stores it > $runtime / $mode / $where",
+	({ runtime, mode, where }) => {
+		it("stores the kept node, it is not the node at that path any more", async () => {
+			const api = await slothlet({ base: resolve("api_tests/api_test_self_in_host_run_chain"), mode, runtime, silent: true });
+			try {
+				await api.r.act.keep();
+				api.w = { t: { value: 2 } };
+				expect(await api.w.t.value).toBe(2);
+				// A run keeps the write it makes in its own record (see `runWrite`), so the module reads it back inside the run.
+				const read =
+					where === "in a run"
+						? await api.slothlet.context.run({}, async () => {
+								await api.r.act.restore();
+								return api.r.act.read();
+							})
+						: (await api.r.act.restore(), await api.w.t.value);
+				expect(read).toBe(1);
+			} finally {
+				await api.slothlet.shutdown();
+			}
+		}, 60_000);
 	}
 );
 

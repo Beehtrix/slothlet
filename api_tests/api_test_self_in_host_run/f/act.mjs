@@ -14,15 +14,15 @@
  */
 
 /**
- * @fileoverview A call that stays pending for a while.
+ * @fileoverview A call that stays pending until the host opens its gate (`globalThis.__gate`).
  * @module api_test_self_in_host_run/f/act
  */
 
 /**
- * Wait.
+ * Wait for the gate.
  * @returns {Promise<number>} 1.
  */
 export async function slow() {
-	await new Promise((resolve) => setTimeout(resolve, 60));
+	await globalThis.__gate;
 	return 1;
 }
