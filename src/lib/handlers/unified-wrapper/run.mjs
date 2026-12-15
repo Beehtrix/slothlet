@@ -5158,8 +5158,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				const inherited = inheritedAtStart(real, null, snap, prop, false);
 				if (inherited !== undefined && !inherited.same) return inheritedRead(prop, inherited.from, receiver);
 			}
+			// Read through an outer run's view, a getter runs with this view as `this`, so it reads what this run wrote.
 			let value = WeakMapMethods.has(RUN_OF_VIEW, real)
-				? readThroughOuter(() => Reflect.get(real, prop))
+				? readThroughOuter(() => Reflect.get(real, prop, receiver))
 				: throughRunView(() => Reflect.get(real, prop));
 			// A member of the instance's root is handed to a reader as `self` hands it: a view keeping who read it.
 			if (atInstanceRoot && typeof prop === "string" && !SetMethods.has(RUN_FRAMEWORK_ROOTS, prop)) value = selfView(value);
@@ -5376,6 +5377,18 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					mayWriteSetter(prop, payload);
 					runViewAccessor(accessor, accessor.set, view, [payload]);
 					return true;
+				}
+				// The same setter, held by the node an outer run's view reads through: it runs with this view as `this`.
+				if (WeakMapMethods.has(RUN_OF_VIEW, real) && own(prop) === undefined) {
+					const held = readThroughOuter(() => Reflect.getOwnPropertyDescriptor(real, prop));
+					if (held !== undefined && !("value" in held)) {
+						// A write at the node's real path, as the single run's branch above makes it: a reference stored at another path
+						// reaches this setter, and the rules on its own path hold.
+						const holder = nodeWrapperOf(instanceNodeOf(real));
+						if (holder !== null) assertOwnedWrite(holder, prop);
+						mayWriteSetter(prop, payload);
+						return receiverSet(prop, payload, view);
+					}
 				}
 			}
 			let sink = delegatedRunSink ?? ((made) => keep(parts, prop, made));
@@ -5892,6 +5905,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				const node = apart ? null : nodeHolds(prop);
 				if (node !== null) {
 					if (typeof node.set !== "function") return false;
+					// A write at the node's real path, as a write by direct path makes it: a reference stored at another path reaches
+					// this setter, and the rules on its own path hold.
+					const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+					if (holder !== null) assertOwnedWrite(holder, prop);
 					mayWriteSetter(prop, value);
 					runViewAccessor(node, node.set, receiver, [value]);
 					return true;
@@ -5920,12 +5937,19 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const started = atInstanceRoot ? undefined : startAccessor(prop);
 			if (started !== undefined) {
 				if (typeof started.set !== "function") return false;
+				// A write at the node's real path, as a write by direct path makes it.
+				const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+				if (holder !== null) assertOwnedWrite(holder, prop);
 				mayWriteSetter(prop, value);
 				runSetter(started.set, receiver, value);
 				return true;
 			}
 			const accessor = real === undefined || atInstanceRoot ? null : (viewAccessor(real, prop) ?? nodeHolds(prop));
 			if (accessor !== null && typeof accessor.set === "function") {
+				// A write at the node's real path, as a write by direct path makes it: a reference stored at another path reaches
+				// this setter, and the rules on its own path hold.
+				const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+				if (holder !== null) assertOwnedWrite(holder, prop);
 				mayWriteSetter(prop, value);
 				runViewAccessor(accessor, accessor.set, receiver, [value]);
 				return true;
