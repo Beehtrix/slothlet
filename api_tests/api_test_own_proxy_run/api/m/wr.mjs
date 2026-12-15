@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T09:59:24-08:00 (1797271164)
+ *	@Last modified time: 2026-12-14T18:01:39-08:00 (1797300099)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -39,6 +39,18 @@ export default {
 	},
 	setHeld(value) {
 		self.held.n = value;
+	},
+	grabHeld() {
+		const t = self.held;
+		return {
+			set: (value) => Reflect.set(t, "n", value),
+			define: (value) => Object.defineProperty(t, "dn", { value, writable: true, enumerable: true, configurable: true }),
+			del: () => Reflect.deleteProperty(t, "n"),
+			close: () => Object.preventExtensions(t),
+			seal: () => Object.seal(t),
+			freeze: () => Object.freeze(t),
+			proto: (target) => Reflect.setPrototypeOf(t, target)
+		};
 	},
 	deepChain(levels) {
 		self.chain0 = {};
