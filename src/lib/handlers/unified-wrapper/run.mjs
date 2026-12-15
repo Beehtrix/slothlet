@@ -640,6 +640,46 @@ function runSelfAt(slothlet, parts, standsFor = undefined) {
 }
 
 /**
+ * The view of the run's `self` at an api path, for a change a node a full-isolation run stored delegates to the node
+ * it fronts (see {@link runSelfAt}): the change is the run's own wherever it is made from, so it goes to the run's
+ * view of the fronted node and stays in the run's record, never to the instance's node (#1394 round 5). Unlike
+ * {@link runSelfAt}, whoever makes the change answers here — the run's stored node is the run's own to change — while
+ * the host's writes through `api` never reach this path (a host change through `api` runs as one, see
+ * `HOST_CHANGE_DEPTH`). Null when no such run is answering, or its `self` reads nothing of the node's at the path.
+ * @param {object} slothlet - The instance.
+ * @param {string[]} parts - The api path of the fronted node.
+ * @returns {object|null} The run's `self` view at the path, or null.
+ * @internal
+ */
+function runStoredSelfAt(slothlet, parts) {
+	if (RUN_SELF_DELEGATION !== 0) return null;
+	// A view of a run answering is the run's own change delegating out of a node it fronts: it routes back here
+	// (see the delegation, #1394 round 5). A view of another run's answering does not answer for this one.
+	const record = runningRecord(slothlet);
+	if (record === null || record.frameworkOps > 0 || slothlet.____buildDepth > 0 || HOST_CHANGE_DEPTH !== 0 || HOST_INSTANCE_CHANGE !== 0)
+		return null;
+	const run = record[RUN_SELF];
+	if (run === undefined || run === null || run.forked) return null;
+	const snap = record.snap ?? null;
+	if (snap === null || snap.closed) return null;
+	const contextManager = slothlet.contextManager;
+	const store = contextManager?.tryGetContext?.(slothlet.instanceID) ?? contextManager?.tryGetContext?.() ?? null;
+	let at = store === null ? undefined : store.self;
+	if (at === undefined || at === null) return null;
+	RUN_SELF_DELEGATION++;
+	try {
+		for (let index = 0; index < parts.length; index++) {
+			if (at === null || at === undefined) return null;
+			at = at[parts[index]];
+		}
+	} finally {
+		RUN_SELF_DELEGATION--;
+	}
+	if (at === null || (typeof at !== "object" && typeof at !== "function")) return null;
+	return at;
+}
+
+/**
  * How deep the accesses delegated to a run's `self` through captured views are (see {@link runSelfAt} and
  * {@link runSelfDelegated}).
  * @type {number}
@@ -7058,6 +7098,7 @@ export function RunLayer(Base) {
 					snapshotPrototype,
 					runningRecord,
 					runSelfAt,
+					runStoredSelfAt,
 					runSelfDelegated,
 					getterCopy: runGetterCopy,
 					snapshotBarrier,

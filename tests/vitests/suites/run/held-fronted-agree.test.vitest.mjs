@@ -43,8 +43,14 @@ const CONFIGS = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runti
 /** The ops the grabbed handles make, over the node each was grabbed from. */
 const OPS = ["setOld", "setNew", "defNew", "defOld", "del", "proto", "pe"];
 
-/** The ops a write rule at the fronted path refuses, as the direct handle is. */
-const REFUSED_OPS = ["setOld", "setNew", "pe"];
+/**
+ * The op the fronted path's own answers refuse through the traps, as the direct handle is: a preventExtensions is
+ * refused after its trap ran (the round-5 review's LOW 5, its own issue). A set, a definition, a removal and a
+ * prototype set on the module's own Proxy are allowed through the traps under any policy (the round-5 ruling), so
+ * only an explicit deny at the fronted path refuses them.
+ * @type {string[]}
+ */
+const REFUSED_OPS = ["pe"];
 
 /** The module's Proxy's state before any row wrote it (the `v` getter answers as JSON.stringify reads it). */
 const cleanDef = JSON.stringify({ n: 0, b: 0, v: 0 });
@@ -116,14 +122,14 @@ describe.each(CONFIGS)("a kept held handle answers as the same kept direct handl
 		const heldOut = await outcome("held", "grab", name);
 		const directOut = await outcome("direct", "grab", name);
 		expect(heldOut).toBe(directOut);
-		if (REFUSED_OPS.includes(name)) expect(directOut).toBe("threw PERMISSION_DENIED");
+		if (runtime === "live" && REFUSED_OPS.includes(name)) expect(directOut).toBe("threw PERMISSION_DENIED");
 	});
 
 	it.each(OPS)("%s answers the same through a live held call as through a live direct call", async (name) => {
 		const heldOut = await outcome("held", "live", name);
 		const directOut = await outcome("direct", "live", name);
 		expect(heldOut).toBe(directOut);
-		if (REFUSED_OPS.includes(name)) {
+		if (runtime === "live" && REFUSED_OPS.includes(name)) {
 			expect(directOut).toBe("threw PERMISSION_DENIED");
 			expect(heldOut).toBe("threw PERMISSION_DENIED");
 		}

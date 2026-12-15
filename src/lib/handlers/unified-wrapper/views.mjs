@@ -397,17 +397,6 @@ function unwrapSelfView(value) {
  */
 function unwrapStoredView(value) {
 	if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
-	// A full-isolation run's view of a node stands for what it reads through (see registerRunView), and the
-	// host's front over a run's copy of a built-in stands for that copy — the same unwrapping a view handed
-	// to its reader gets (see unwrapSelfView): what is stored is the node, never a view of it.
-	while (WeakMapMethods.has(RUN_VIEWS, value)) value = WeakMapMethods.get(RUN_VIEWS, value);
-	if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
-	const hostCopy = WeakMapMethods.get(HOST_FRONTS, value);
-	if (hostCopy !== undefined) {
-		const instead = viewsShared.instanceFronts;
-		if (instead !== null && MapMethods.has(instead, value)) return MapMethods.get(instead, value);
-		return viewsShared.frontTarget?.(value) ?? hostCopy;
-	}
 	let unwrapped = value;
 	for (;;) {
 		const captured =
@@ -1975,11 +1964,14 @@ function selfView(node, reader, from = null, access = null) {
 	// A change this view lets through is made on the node as decided here, never decided again by a view under it.
 	const vouched = (change) => {
 		const previous = VOUCHED_CHANGE;
+		const previousReader = VOUCHED_READER;
 		VOUCHED_CHANGE = node;
+		VOUCHED_READER = reader;
 		try {
 			return change();
 		} finally {
 			VOUCHED_CHANGE = previous;
+			VOUCHED_READER = previousReader;
 		}
 	};
 	// What a dispatcher hands back of its own — `valueOf()`, its inspect function — is no node, but answers
@@ -2770,6 +2762,15 @@ function selfHookHandler(handler, slothlet, reader) {
 let VOUCHED_CHANGE = null;
 
 /**
+ * The reader the change a view is making now was vouched for (see `vouched`): a node the view's change reaches
+ * through another node it fronts reads it to pin the delegated change to that reader, so the fronted node's own
+ * answers meet the same writer the view's checks passed (#1394 round 5).
+ * @type {object|null}
+ * @private
+ */
+let VOUCHED_READER = null;
+
+/**
  * The built-in data object a value is, or a node of one fronts (a node over a `Map` a module exports): what a run
  * copies and what the instance saves before handing it out. Null for anything else.
  * @param {*} value - The value, as read.
@@ -2805,6 +2806,9 @@ const STAND_INS = new WeakSet();
 const viewsShared = {
 	__proto__: null,
 	standInKeptRead: null,
+	// The reader the change a view is making now was vouched for (see `vouched`): the delegation a node the change
+	// reaches through another node it fronts pins the change to this reader (#1394 round 5).
+	vouchedReader: () => VOUCHED_READER,
 	heldStandInRead: null,
 	// The reader a gated view of `self` calls for while it calls through a stand-in for a node not loaded yet: the
 	// stand-in takes it first, before any code the call runs, and checks it against the member its chain reaches once

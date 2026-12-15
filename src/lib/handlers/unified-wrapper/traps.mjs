@@ -44,6 +44,7 @@ import {
 	Arrays,
 	concatLists,
 	copyList as listCopy,
+	Boolean,
 	filterList,
 	FunctionMethods,
 	functionToString,
@@ -150,6 +151,44 @@ const frontedProxyOf = (impl) => {
 };
 
 /**
+ * Make a delegated change the node's impl asks for (see the traps' delegation, #1394 round 3), routed as the change
+ * answers for (#1394 round 5):
+ *
+ * - Inside a full-isolation run with no tree of its own, the change is the run's own wherever it is made from: it
+ *   goes to the run's view of the fronted node and stays in the run's record, and the instance's node never sees it.
+ * - Held to the reader the change was vouched for (see `vouched` in the views layer), the delegated op runs as that
+ *   reader, so the fronted node's own answers make every check the direct path makes — a set the direct path is
+ *   refused, the held path is refused too, and one it is allowed, the held path is allowed (#1394 round 5).
+ *
+ * The change otherwise runs as it is. Past the depth bound the delegation refuses (see `delegateNodeChange`).
+ * @param {object} wrapper - The node making the change.
+ * @param {object} impl - The node's impl, which fronts the node the change goes to.
+ * @param {object} fronted - The fronted node's proxy.
+ * @param {function(object): *} make - The change, taking what it targets.
+ * @returns {*} What the change answered.
+ * @throws {SlothletError} `API_DELEGATION_CYCLE_REFUSED` past the depth bound.
+ * @private
+ */
+const delegatedChangeOf = (wrapper, impl, fronted, make) => {
+	let target = fronted;
+	let pinned = null;
+	const frontedNode = resolveWrapper(impl);
+	if (frontedNode !== null && frontedNode !== undefined && frontedNode.____slothletInternal) {
+		const parts = filterList(splitText(String(frontedNode.____slothletInternal.apiPath), "."), Boolean);
+		const runView = runStoredSelfAt(wrapper.____slothlet, parts);
+		if (runView !== null && runView !== undefined) target = runView;
+		else {
+			// The live runtime only: the direct path's own check resolves the reader a module kept from the access the
+			// call carries, which the async runtime does not answer outside a call — pinning there would make the held
+			// path stricter than the direct path it fronts (#1394 round 5).
+			const reader = wrapper.____slothlet.config?.runtime === "live" ? viewsShared.vouchedReader() : null;
+			if (reader !== null && reader !== undefined && reader !== HOST_READER && reader !== UNATTRIBUTED_READER) pinned = reader;
+		}
+	}
+	return delegateNodeChange(wrapper, () => (pinned === null ? make(target) : runAsMaker(pinned, () => make(target))));
+};
+
+/**
  * Bindings of the other parts of the wrapper this file uses, taken from the wrapper's method table when the chain is
  * registered (see `WrapperBase.link`), before any wrapper exists.
  */
@@ -180,6 +219,11 @@ let reservedKeysOwn,
 	rulesShared,
 	runShared,
 	takeRunWrite,
+	runStoredSelfAt,
+	runAsMaker,
+	viewsShared,
+	HOST_READER,
+	UNATTRIBUTED_READER,
 	NODE_TARGETS,
 	snapshotPrototype,
 	checkpointHandout,
@@ -1711,6 +1755,11 @@ export function TrapsLayer(Base) {
 					isRestartStale = methods.is.restartStale;
 					withRestartForwarding = methods.rules.withRestartForwarding;
 					runShared = methods.run.shared;
+					runStoredSelfAt = methods.run.runStoredSelfAt;
+					runAsMaker = methods.run.asMaker;
+					viewsShared = methods.views.viewsShared;
+					HOST_READER = methods.views.HOST_READER;
+					UNATTRIBUTED_READER = methods.views.UNATTRIBUTED_READER;
 					checkpointHandout = methods.checkpoint.handout;
 					guardPromotedResult = methods.run.guardPromotedResult;
 					inRunTree = methods.run.inRunTree;
@@ -4520,7 +4569,7 @@ export function TrapsLayer(Base) {
 								// answers through the fronted one, as reads already do.
 								const fronted = frontedProxyOf(liveImpl);
 								if (fronted !== null) {
-									const setSucceeded = delegateNodeChange(wrapper, () => Reflect.set(fronted, prop, value));
+									const setSucceeded = delegatedChangeOf(wrapper, liveImpl, fronted, (target) => Reflect.set(target, prop, value));
 									if (!setSucceeded) return false;
 									landed();
 									if (hasOwn(wrapper, prop)) delete wrapper[prop];
@@ -4584,7 +4633,7 @@ export function TrapsLayer(Base) {
 								// as the primitive write is.
 								const fronted = frontedProxyOf(liveImpl);
 								if (fronted !== null) {
-									if (!delegateNodeChange(wrapper, () => Reflect.set(fronted, prop, value))) return false;
+									if (!delegatedChangeOf(wrapper, liveImpl, fronted, (target) => Reflect.set(target, prop, value))) return false;
 									landed();
 									if (hasOwn(wrapper, prop)) delete wrapper[prop];
 									return true;
@@ -4799,7 +4848,8 @@ export function TrapsLayer(Base) {
 					// unwraps to it, #625); the delegation targets the node's proxy either way.
 					const deleteImpl = wrapper.____slothletInternal.impl;
 					const deleteFronted = !isFrameworkReservedKey(prop) && !inRunTree(wrapper) ? frontedProxyOf(deleteImpl) : null;
-					if (deleteFronted !== null) return delegateNodeChange(wrapper, () => Reflect.deleteProperty(deleteFronted, prop));
+					if (deleteFronted !== null)
+						return delegatedChangeOf(wrapper, deleteImpl, deleteFronted, (target) => Reflect.deleteProperty(target, prop));
 					// A node fronting a module's own Proxy (a stand-in for one included) deletes through the Proxy: its
 					// deleteProperty trap decides, as deleting the member from the value the node holds does (#1394). A
 					// framework-reserved key is never a member of it. What the node holds at the key is retired with the
@@ -5443,7 +5493,9 @@ export function TrapsLayer(Base) {
 							const defineImpl = wrapper.____slothletInternal.impl;
 							const defineFronted = !inRunTree(wrapper) ? frontedProxyOf(defineImpl) : null;
 							if (defineFronted !== null) {
-								const defined = delegateNodeChange(wrapper, () => Reflect.defineProperty(defineFronted, prop, raw));
+								const defined = delegatedChangeOf(wrapper, defineImpl, defineFronted, (target) =>
+									Reflect.defineProperty(target, prop, raw)
+								);
 								// The engine checks a non-configurable definition against this proxy's target, so the
 								// shell holds it in the form the fronted node took — a sealed held node reads its
 								// members from the shell (see `sealShell`) (#1394 round 3).
@@ -5650,7 +5702,7 @@ export function TrapsLayer(Base) {
 						const closeImpl = wrapper.____slothletInternal.impl;
 						const closeFronted = frontedProxyOf(closeImpl);
 						if (closeFronted !== null) {
-							const closed = delegateNodeChange(wrapper, () => Reflect.preventExtensions(closeFronted));
+							const closed = delegatedChangeOf(wrapper, closeImpl, closeFronted, (target) => Reflect.preventExtensions(target));
 							if (!closed) return false;
 							return sealShell(target);
 						}
@@ -5724,7 +5776,7 @@ export function TrapsLayer(Base) {
 						const protoFronted = !inRunTree(wrapper) ? frontedProxyOf(impl) : null;
 						if (protoFronted !== null) {
 							if (!Reflect.isExtensible(target)) return Reflect.getPrototypeOf(target) === proto;
-							return delegateNodeChange(wrapper, () => Reflect.setPrototypeOf(protoFronted, unwrapSelfView(proto)));
+							return delegatedChangeOf(wrapper, impl, protoFronted, (target) => Reflect.setPrototypeOf(target, unwrapSelfView(proto)));
 						}
 						// A node fronting a module's own Proxy (a stand-in for one included) sets the prototype through the
 						// Proxy: its setPrototypeOf trap decides, as a prototype set on the value the node holds does (#1394).

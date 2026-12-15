@@ -2948,7 +2948,14 @@ export function RulesLayer(Base) {
 				const wrapper = this;
 				const impl = wrapper.____slothletInternal.impl;
 				const accessor = wrapper.___implAccessor(prop);
-				if (accessor?.proxy) return wrapper.___runAccessor(() => Reflect.set(accessor.underlying ?? impl, prop, value), undefined, []);
+				if (accessor?.proxy) {
+					// A member the module's own Proxy answers is written through the Proxy: its set trap decides, as
+					// the same write on the value the module holds does (#1394). Run as a call of the node, the set
+					// would be refused to a writer that may not call the node — which the member writes beside the
+					// set, a definition, a removal and a prototype set, never meet: they run through the Proxy's own
+					// traps and are not checked as a call (#1394 round 5, the ruling on the set's refusal).
+					return Reflect.set(accessor.underlying ?? impl, prop, value);
+				}
 				if (!accessor) return Reflect.set(impl, prop, value);
 				if (typeof accessor.descriptor.set !== "function") return false;
 				wrapper.___runAccessor(accessor.descriptor.set, accessor.receiver, [value]);
