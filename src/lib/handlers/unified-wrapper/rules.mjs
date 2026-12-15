@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T08:57:40-08:00 (1797094660)
+ *	@Last modified time: 2026-12-13T16:24:30-08:00 (1797207870)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -145,6 +145,7 @@ let trustedRootOwn,
 	inherits,
 	isPrivateFunctionMember,
 	hostOnInstance,
+	runShared,
 	hostChange,
 	asHostInstanceChange,
 	noteInstanceChange,
@@ -203,9 +204,9 @@ function symbolSegments(parts) {
  * @param {UnifiedWrapper} wrapper - The node's wrapper.
  * @param {Array<PropertyKey>} propChain - The member chain below the node (a waiting proxy's), or none.
  * @returns {string} The expression.
- * @private
+ * @internal
  */
-function nodeExpression(wrapper, propChain) {
+export function nodeExpression(wrapper, propChain) {
 	const apiPath = wrapper.____slothletInternal.apiPath;
 	const segments = concatLists(apiPath ? symbolSegments(splitText(String(apiPath), ".")) : [], propChain);
 	let text = "api";
@@ -607,13 +608,56 @@ const NO_STORED_VALUE = Symbol("slothlet.noStoredValue");
  * @param {object} wrapper - The node whose trap it is.
  * @param {function(...*): boolean} trap - The `set`, `defineProperty` or `deleteProperty` trap.
  * @param {?function(Array<*>): *} valueOf - The value the trap's arguments store; null for a deletion.
+ * @param {string} kind - What the trap writes: `set`, `define` or `delete`, as the write journal names it (#1486).
  * @returns {function(...*): boolean} The wrapped trap.
  * @private
  *
  * @example
- * const set = placingTrap(wrapper, setTrap, (args) => args[2]);
+ * const set = placingTrap(wrapper, setTrap, (args) => args[2], "set");
  */
-function placingTrap(wrapper, trap, valueOf) {
+function placingTrap(wrapper, trap, valueOf, kind) {
+	const place = placingTrapOf(wrapper, trap, valueOf);
+	return (...args) => {
+		const journal = wrapper.____slothlet.____writeJournal;
+		if (journal == null || journal.open <= 0 || journal.replaying) return FunctionMethods.apply(place, undefined, args);
+		const prop = args[1];
+		if ((typeof prop !== "string" && typeof prop !== "symbol") || isFrameworkReservedKey(prop) || receiverIsForeign(wrapper, args[3]))
+			return FunctionMethods.apply(place, undefined, args);
+		// A write made in a run's own tree is no write to the instance: only the instance's live nodes are journaled.
+		const internal = wrapper.____slothletInternal;
+		if ((internal.epoch ?? 0) < 0 || wrapper.____slothlet.api !== wrapper.____slothlet[INSTANCE_FIELD]("api"))
+			return FunctionMethods.apply(place, undefined, args);
+		// A full-isolation run's write through a node of the instance is kept in the run's own record: the node's trap hands it to
+		// the run, and the instance's node is not written (see takeRunWrite).
+		const heldForRun = runShared.RUN_WRITE;
+		if (heldForRun !== null && heldForRun.node === wrapper && heldForRun.prop === prop)
+			return FunctionMethods.apply(place, undefined, args);
+		// A node not loaded yet loads first, so whether the member was there is known.
+		if (internal.mode === "lazy" && !internal.state.materialized && !internal.state.inFlight) wrapper.___materialize();
+		const existed = Reflect.getOwnPropertyDescriptor(wrapper, prop) !== undefined;
+		const done = FunctionMethods.apply(place, undefined, args);
+		if (done) {
+			const entry = { wrapper, key: prop, kind, existed };
+			if (kind === "set") entry.value = args[2];
+			else if (kind === "define") entry.descriptor = args[2];
+			listPush(journal.list, entry);
+		}
+		return done;
+	};
+}
+
+/**
+ * The ownership-following write `placingTrap` wraps (see there).
+ * @param {object} wrapper - The node whose trap it is.
+ * @param {function(...*): boolean} trap - The trap.
+ * @param {?function(Array<*>): *} valueOf - The value the trap's arguments store; null for a deletion.
+ * @returns {function(...*): boolean} The wrapped trap.
+ * @private
+ *
+ * @example
+ * const place = placingTrapOf(wrapper, setTrap, (args) => args[2]);
+ */
+function placingTrapOf(wrapper, trap, valueOf) {
 	return (...args) => {
 		// A write the language hands a receiver of its own (#1278) lands on that receiver: the node's paths are not
 		// what is written, so nothing is recorded for anyone on them.
@@ -1396,6 +1440,20 @@ function definesOnInstance(wrapper) {
 		!wrapper.____slothletInternal.deferChildAdopt &&
 		!(EventEmitter && inherits(impl, EventEmitter))
 	);
+}
+
+/**
+ * Whether a node fronts a value a module keeps whole and live (a class instance, an emitter, a value grafted at
+ * runtime), whose members the node reads from the value itself.
+ * @param {UnifiedWrapper} wrapper - The node's wrapper.
+ * @returns {boolean} True for such a node.
+ * @private
+ */
+function frontsLiveValue(wrapper) {
+	const internal = wrapper.____slothletInternal;
+	const impl = internal.impl;
+	if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
+	return internal.deferChildAdopt || (EventEmitter && inherits(impl, EventEmitter)) || isClassInstance(impl);
 }
 
 /**
@@ -2186,6 +2244,8 @@ function hostChangeNode(wrapper) {
 	const apiPath = internal.apiPath;
 	if (typeof apiPath !== "string" || apiPath === "" || apiPath === "slothlet" || StringMethods.startsWith(apiPath, "slothlet.")) return 0;
 	const epoch = internal.epoch;
+	// A node a reload re-pointed holds no change of the instance's tree: its writes land on the successor (#1302).
+	if (internal.repointed === true) return 0;
 	const instanceEpoch = slothlet[INSTANCE_FIELD]("_treeEpoch");
 	if (epoch !== instanceEpoch && epoch !== slothlet._treeEpoch) return 0;
 	if (!hostOnInstance(slothlet, wrapper)) return 0;
@@ -2207,6 +2267,8 @@ function hostChangeNode(wrapper) {
 function noteNodeChange(wrapper, trap, propChain, b, c) {
 	const internal = wrapper.____slothletInternal;
 	if (internal.invalid === true || internal.removed === true) return;
+	// A node a reload re-pointed carries no change into the instance's tree (#1302).
+	if (internal.repointed === true) return;
 	const apiPath = internal.apiPath;
 	if (typeof apiPath !== "string" || apiPath === "" || apiPath === "slothlet" || StringMethods.startsWith(apiPath, "slothlet.")) return;
 	const slothlet = wrapper.____slothlet;
@@ -2346,7 +2408,7 @@ function withRestartForwarding(handler, wrapper, propChain = []) {
 				if (lent) treeBorrow.barrier(wrapper);
 				// A read or a call through a waiting stand-in whose chain the live node does not hold (#1308) answers as
 				// the same stand-in made on the live node does: a member the node does not hold reads as undefined (and a
-				// call on it is the loaded stand-in's CHAIN_NOT_CALLABLE). The stale stand-in's own traps are never run
+				// call on it is the loaded stand-in's engine TypeError, #1333). The stale stand-in's own traps are never run
 				// for it: they read the tree the restart replaced. A chain that ended on a node of that tree is a held
 				// node whose path is gone, refused as eager's held node is (see `restartMissingChain`). Writes stay
 				// forwarded: the walk still fails for them, so a write through a reference whose path is gone is
@@ -2359,8 +2421,27 @@ function withRestartForwarding(handler, wrapper, propChain = []) {
 						trap === "ownKeys" ||
 						trap === "apply" ||
 						trap === "construct");
-				let live = wrapper.___resolveRestartTarget(propChain, reads);
+				let live;
+				try {
+					live = wrapper.___resolveRestartTarget(propChain, reads);
+				} catch (error) {
+					// A re-pointed node whose path an api.remove() took off the tree (no restart since the reload) is a removed
+					// node, as eager's kept node is after the same remove: invalidated, answering as the node it was left (#1302).
+					const internal = wrapper.____slothletInternal;
+					if (
+						error?.code !== "RESTART_REFERENCE_UNRESOLVED" ||
+						internal.repointed !== true ||
+						internal.repointedAt !== (wrapper.____slothlet._liveEpoch ?? 0)
+					)
+						throw error;
+					if (internal.invalid !== true) wrapper.___invalidate();
+					return FunctionMethods.call(original, handler, a, b, c, d);
+				}
 				if (reads && live === undefined) live = restartMissingChain(wrapper, propChain);
+				// A re-pointed node the reader's tree holds at its own path is that tree's node: the walk landing back on
+				// the wrapper is the tree's own answer, and the wrapper's own traps give it — forwarding would re-enter
+				// them (a reload keeps a written node, #707, and re-attaches the written wrapper, #1302).
+				if (resolveWrapper(live) === wrapper) return FunctionMethods.call(original, handler, a, b, c, d);
 				if (lent && trap === "defineProperty" && c !== null && typeof c === "object" && c.configurable === false) {
 					if (!Reflect.defineProperty(a, b, c)) return false;
 					try {
@@ -2558,6 +2639,7 @@ export function RulesLayer(Base) {
 					onImpl,
 					noteInstanceSource,
 					definesOnInstance,
+					frontsLiveValue,
 					hostRunDefiner,
 					memberHoldsCode,
 					gateLeafCopy,
@@ -2618,6 +2700,7 @@ export function RulesLayer(Base) {
 					prototypeGiven = methods.prototype.given;
 					runAsMaker = methods.run.asMaker;
 					hostOnInstance = methods.run.hostOnInstance;
+					runShared = methods.run.shared;
 					hostChange = methods.run.hostChange;
 					asHostInstanceChange = methods.run.asHostInstanceChange;
 					noteInstanceChange = methods.run.noteInstanceChange;
@@ -3177,9 +3260,11 @@ export function RulesLayer(Base) {
 					fail();
 				}
 				// What the reader's tree holds at the path is a node of yet another tree (an alias stored across trees): it has no
-				// node of its own there to forward to.
+				// node of its own there to forward to. A re-pointed node the tree holds at its own path is that tree's node,
+				// not an alias: a reload keeps what was written onto the tree (#707) and re-attaches the written node, so the
+				// node answers itself there — its own traps answer its state — where forwarding would land back on it (#1302).
 				const found = registeredWrapper(node);
-				if (found !== undefined && isRestartStale(found)) fail();
+				if (found !== undefined && found !== wrapper && found.____slothletInternal?.repointed !== true && isRestartStale(found)) fail();
 				return node;
 			}
 		}

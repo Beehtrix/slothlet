@@ -670,7 +670,8 @@ export class Loader extends ComponentBase {
 		let copyFrom = null;
 		const copySource = this.slothlet?.[COPY_SOURCE_URL];
 		if (typeof copySource === "function") {
-			const source = Reflect.apply(copySource, this.slothlet, []);
+			// A load that carries a stamp of its own (a reload of the copy's module) reads the file under it, whatever the copied tree imported.
+			const source = Reflect.apply(copySource, this.slothlet, [cacheBust]);
 			if (typeof source === "number") cacheBust ??= source;
 			else if (source !== null && source !== this) copyFrom = source;
 		}
@@ -886,8 +887,12 @@ export class Loader extends ComponentBase {
 				// Regular JavaScript file
 				const fileUrl = url.pathToFileURL(filePath).href;
 				// A copy's file is imported from the URL the copied tree imported it from: the very module (#876).
-				const copiedUrls = copyFrom?.importedLocationsFor?.(filePath, moduleID ?? null);
+				// A file a reload of its module came after the copied tree's import of it is imported under the reload's stamp, which
+				// is the URL the copied tree's own load takes (#1302): the copied tree's import is of the file as it was.
+				const copiedStamp = copyFrom?.reloadStampOf?.(filePath, moduleID ?? null) ?? null;
+				const copiedUrls = copiedStamp === null ? copyFrom?.importedLocationsFor?.(filePath, moduleID ?? null, true) : null;
 				const copiedUrl = copiedUrls && SetMethods.size(copiedUrls) === 1 ? setToArray(copiedUrls)[0] : null;
+				if (copiedStamp !== null) cacheBust ??= copiedStamp;
 				// Cache bust using instanceID to prevent cross-instance pollution
 				// Add moduleID for api.slothlet.api.add calls to prevent cache reuse between different API paths
 				moduleUrl = `${fileUrl}?slothlet_instance=${instanceID}`;
@@ -917,7 +922,7 @@ export class Loader extends ComponentBase {
 			if (!byMount) MapMethods.set(this.#importedLocations, filePath, (byMount = new Map()));
 			MapMethods.set(byMount, moduleID ?? "", String(moduleUrl));
 			this.#importedLocationList = null;
-			this.#rememberImportedURL(filePath, String(moduleUrl));
+			this.#rememberImportedURL(filePath, String(moduleUrl), moduleID ?? null);
 			// What the file imports is a module's, whichever loader evaluates it and however a require names it.
 			noteModuleFile(filePath);
 			noteModuleFile(String(moduleUrl));
@@ -1700,13 +1705,60 @@ export class Loader extends ComponentBase {
 	}
 
 	/**
+	 * The order imports and reload notes happened in, and the order of each file's latest import.
+	 * @type {number}
+	 * @private
+	 */
+	#seq = 0;
+
+	/** @type {Map<string, number>} Each file's latest import, by file and mount. @private */
+	#importSeqs = new Map();
+
+	/** @type {Map<string, {stamp: number, seq: number}>} The latest reload of each module. @private */
+	#reloads = new Map();
+
+	/**
+	 * Note that a module is being rebuilt by a reload under a stamp (#1302): a lazy file of it that was imported before
+	 * the reload is imported again, under that stamp, when it loads.
+	 * @param {string} moduleID - The module reloaded.
+	 * @param {number} stamp - The reload's cache bust.
+	 * @returns {void}
+	 * @public
+	 *
+	 * @example
+	 * loader.noteReload("base", Date.now());
+	 */
+	noteReload(moduleID, stamp) {
+		MapMethods.set(this.#reloads, `${moduleID ?? ""}`, { stamp, seq: ++this.#seq });
+	}
+
+	/**
+	 * The stamp a reload of the file's module will import it under, when the reload came after this loader's import of
+	 * the file (or the file was never imported here).
+	 * @param {string} filePath - The path the file was loaded as.
+	 * @param {string|null} moduleID - The module the file is loaded for.
+	 * @returns {number|null} The stamp, or null when the file's import here is as new as the module's reload.
+	 * @public
+	 *
+	 * @example
+	 * loader.reloadStampOf("/app/api/ns/a.mjs", "base"); // 1797200000000
+	 */
+	reloadStampOf(filePath, moduleID) {
+		const reload = MapMethods.get(this.#reloads, `${moduleID ?? ""}`);
+		if (reload === undefined) return null;
+		const imported = MapMethods.get(this.#importSeqs, `${filePath}\u0000${moduleID ?? ""}`);
+		return imported === undefined || imported < reload.seq ? reload.stamp : null;
+	}
+
+	/**
 	 * Add a URL to those a file was imported from (see {@link Loader#importedURLs}).
 	 * @param {string} filePath - The path the file was loaded as.
 	 * @param {string} url - The URL it was imported from.
 	 * @returns {void}
 	 * @private
 	 */
-	#rememberImportedURL(filePath, url) {
+	#rememberImportedURL(filePath, url, moduleID = null) {
+		MapMethods.set(this.#importSeqs, `${filePath}\u0000${moduleID ?? ""}`, ++this.#seq);
 		let urls = MapMethods.get(this.#importedURLs, filePath);
 		if (!urls) MapMethods.set(this.#importedURLs, filePath, (urls = []));
 		if (ArrayMethods.includes(urls, url)) return;
@@ -1744,16 +1796,19 @@ export class Loader extends ComponentBase {
 	 * @param {string} filePath - The manifest path the file was loaded as.
 	 * @param {string|null} [moduleID] - A mount: only its copy's URL, when it imported one (two mounts of a folder
 	 *   import their own copies, and a `blob:` / `data:` URL carries no mount to tell them apart by).
+	 * @param {boolean} [exact] - Answer undefined when the mount imported none, instead of every mount's URLs.
 	 * @returns {Set<string>|undefined} The imported URLs, or undefined when the file was not imported.
 	 * @public
 	 *
 	 * @example
 	 * loader.importedLocationsFor("rogue.mjs"); // Set { "blob:https://app.test/0c1f…" }
 	 */
-	importedLocationsFor(filePath, moduleID) {
+	importedLocationsFor(filePath, moduleID, exact = false) {
 		const byMount = MapMethods.get(this.#importedLocations, filePath);
 		if (!byMount) return undefined;
 		if (moduleID != null && MapMethods.has(byMount, moduleID)) return setFrom([MapMethods.get(byMount, moduleID)]);
+		// Exactly the mount asked for: a file another mount imported is not this mount's module (#1502).
+		if (exact && moduleID != null) return undefined;
 		return setFrom(mapValuesToArray(byMount));
 	}
 

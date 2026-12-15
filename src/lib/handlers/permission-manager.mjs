@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T04:22:10-08:00 (1797078130)
+ *	@Last modified time: 2026-12-14T01:29:08-08:00 (1797240548)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4035,18 +4035,42 @@ export class PermissionManager extends ComponentBase {
 	 * @private
 	 *
 	 * @description
-	 * Both owners are the ownership registry's current owner of the exact path, the identity the owner grant reads: the
-	 * base module for the initial load, an `api.add()`'s moduleID (given or generated) for what it composed, and the
-	 * add's moduleID for an in-memory object leaf. A caller with no path (the host) or a path nothing owns has no
-	 * module, so it is refused here and left to the host policy.
+	 * Both owners are the ownership registry's current owner of the path, or, for a path with no entry, of the nearest
+	 * owned ancestor, as #registeredOwner finds it: a member a value holds has no entry of its own and belongs to the
+	 * node that holds it. The identity is the one the owner grant reads: the base module for the initial load, an
+	 * `api.add()`'s moduleID (given or generated) for what it composed, and the add's moduleID for an in-memory object
+	 * leaf. A caller with no path (the host) or a path nothing at or above owns has no module, so it is refused here and
+	 * left to the host policy.
 	 */
 	#privateOwner(callerPath, targetPath) {
 		const ownership = this.slothlet.handlers?.ownership;
 		if (!callerPath || !ownership) return null;
-		const callerOwner = ownership.getCurrentOwner(callerPath)?.moduleID ?? null;
-		const targetOwner = ownership.getCurrentOwner(targetPath)?.moduleID ?? null;
+		const callerOwner = this.#registeredOwner(ownership, callerPath);
+		const targetOwner = this.#registeredOwner(ownership, targetPath);
 		if (callerOwner === null || targetOwner === null) return null;
 		return this.#sameOwner(callerOwner, targetOwner) ? callerOwner : null;
+	}
+
+	/**
+	 * The module that currently owns `path`, or the nearest path above it that has an owner: registration records the
+	 * paths the build composed, so a member a value holds (a private field of a data object, an accessor) has no entry of
+	 * its own and belongs to the node that holds it, as the owner grant reads it (see {@link PermissionManager#sharedOwner}).
+	 * The climb stops at the first live claim, and the framework's reserved roots have no owner here.
+	 *
+	 * @param {object} ownership - The ownership registry.
+	 * @param {string} path - The api path.
+	 * @returns {string|null} The owner's moduleID, or null when nothing at or above the path is owned.
+	 * @private
+	 */
+	#registeredOwner(ownership, path) {
+		let at = String(path);
+		if (SetMethods.has(FRAMEWORK_ROOTS, splitText(at, ".", 1)[0])) return ownership.getCurrentOwner(at)?.moduleID ?? null;
+		let owner = ownership.getCurrentOwner(at)?.moduleID ?? null;
+		for (let cut = StringMethods.lastIndexOf(at, "."); owner === null && cut > 0; cut = StringMethods.lastIndexOf(at, ".")) {
+			at = StringMethods.slice(at, 0, cut);
+			owner = ownership.getCurrentOwner(at)?.moduleID ?? null;
+		}
+		return owner;
 	}
 
 	/**
@@ -4083,17 +4107,30 @@ export class PermissionManager extends ComponentBase {
 	 * Ownership is the registry's CURRENT owner of each exact path — the module whose contribution is
 	 * live there after collision handling (the initial load's base module, or the moduleID of an
 	 * `api.add()`). Matching by owner rather than by path keeps a shared mount honest: a second module
-	 * merged into the same namespace owns its own leaves, not the first module's. A path with no
-	 * ownership entry grants nothing (fail closed) — the grant never climbs to an ancestor namespace,
-	 * whose current owner under a shared mount is whichever module registered it last. The framework's
-	 * reserved roots (`slothlet.*`, `shutdown`, `destroy`) are registered to the base module as part of
-	 * the composed tree, but they are framework surface, not module code, so they are never granted.
+	 * merged into the same namespace owns its own leaves, not the first module's. A path the registry
+	 * never recorded is the nearest registered ancestor's: registration does not read a getter, so an
+	 * accessor's path is recorded nowhere, and the grant covers the module's own accessor exactly as it
+	 * covers its own data member (#1361 review). The climb stops at the first live claim, so it never
+	 * reaches past one, and an ancestor another module owns grants nothing. A path with no ownership
+	 * entry above it at all grants nothing (fail closed). The framework's reserved roots (`slothlet.*`,
+	 * `shutdown`, `destroy`) are registered to the base module as part of the composed tree, but they
+	 * are framework surface, not module code, so they are never granted.
 	 */
 	#sharedOwner(callerPath, targetPath) {
 		if (SetMethods.has(FRAMEWORK_ROOTS, splitText(String(targetPath), ".", 1)[0])) return null;
 		const callerOwner = this.#callerOwner(callerPath);
 		if (callerOwner === null) return null;
-		return this.slothlet.handlers.ownership.getCurrentOwner(targetPath)?.moduleID === callerOwner ? callerOwner : null;
+		const ownership = this.slothlet.handlers.ownership;
+		let owner = ownership.getCurrentOwner(targetPath)?.moduleID ?? null;
+		for (
+			let cut = StringMethods.lastIndexOf(targetPath, ".");
+			owner === null && cut > 0;
+			cut = StringMethods.lastIndexOf(targetPath, ".")
+		) {
+			targetPath = StringMethods.slice(targetPath, 0, cut);
+			owner = ownership.getCurrentOwner(targetPath)?.moduleID ?? null;
+		}
+		return this.#sameOwner(callerOwner, owner) ? callerOwner : null;
 	}
 
 	/**

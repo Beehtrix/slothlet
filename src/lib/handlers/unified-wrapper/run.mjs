@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T05:37:23-08:00 (1797082643)
+ *	@Last modified time: 2026-12-13T14:04:51-08:00 (1797199491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -903,6 +903,8 @@ function borrowAnswersAsItself(slothlet, wrapper, internal) {
 		pass = true;
 	}
 	if (!pass && VIEW_TRAP_DEPTH === 0 && HOST_CHANGE_DEPTH === 0 && runShared.RUN_WRITE === null) return false;
+	// A node a reload re-pointed is no run's borrowed node, however its epoch reads (#1302).
+	if (internal.repointed === true) return false;
 	const borrowed = borrowedOf(slothlet);
 	if (borrowed === null) return false;
 	const top = topKeyOfPath(internal.apiPath);
@@ -977,6 +979,8 @@ function keyBorrowed(slothlet, own, key) {
  */
 function borrowedByReader(wrapper) {
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is no run's borrowed node, however its epoch reads (#1302).
+	if (internal.repointed === true) return false;
 	const borrowed = borrowedOf(wrapper.____slothlet);
 	if (borrowed === null) return false;
 	const top = topKeyOfPath(internal.apiPath);
@@ -1077,6 +1081,8 @@ function mirrorHostChange(wrapper, trap, prop, given) {
 	if (trap !== "set" && trap !== "defineProperty" && trap !== "deleteProperty") return;
 	if (HOST_RUN === null) return;
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is no run's borrowed node: its writes land on the successor (#1302).
+	if (internal.repointed === true) return;
 	const apiPath = internal.apiPath;
 	const top = topKeyOfPath(apiPath);
 	if (top === null || StringMethods.includes(apiPath, "Symbol(")) return;
@@ -3367,6 +3373,8 @@ function fillPrototype(wrapper) {
  * @private
  */
 function inRunTree(wrapper) {
+	// A node a reload re-pointed is no node of a run's own tree, however its epoch reads (#1302).
+	if (wrapper.____slothletInternal.repointed === true) return false;
 	return (wrapper.____slothletInternal.epoch ?? 0) < 0;
 }
 
@@ -3692,12 +3700,22 @@ function privateCallReceiver(node) {
  * that declares `#private` fields (see {@link privateCallReceiver}); null for any other receiver.
  * @param {*} thisArg - The receiver the method was called with.
  * @returns {object|null} The instance.
- * @private
+ * @internal
  */
 function privateCallReceiverOf(thisArg) {
 	if (thisArg === null || (typeof thisArg !== "object" && typeof thisArg !== "function")) return null;
 	if (!WeakMapMethods.has(RUN_VIEW_REALS, thisArg)) return null;
 	return privateCallReceiver(WeakMapMethods.get(RUN_VIEW_REALS, thisArg));
+}
+
+/**
+ * Whether a receiver is one of a run's views of a node (see {@link makeRunSelf}).
+ * @param {*} thisArg - The receiver.
+ * @returns {boolean} True for a run's view.
+ * @internal
+ */
+function isRunViewReceiver(thisArg) {
+	return thisArg !== null && (typeof thisArg === "object" || typeof thisArg === "function") && WeakMapMethods.has(RUN_VIEW_REALS, thisArg);
 }
 
 /**
@@ -3728,7 +3746,7 @@ function callOnRunView(method, thisArg, args) {
  * @param {object} instance - The instance it ran on.
  * @param {object} thisArg - The view it was called on.
  * @returns {*} What the caller gets.
- * @private
+ * @internal
  */
 function privateCallResult(result, instance, thisArg) {
 	if (result === null || (typeof result !== "object" && typeof result !== "function")) return result;
@@ -3755,6 +3773,8 @@ function startNodeOf(node, snap) {
 	const wrapper = nodeWrapperOf(node);
 	if (wrapper === null) return node;
 	const internal = wrapper.____slothletInternal;
+	// A node a reload re-pointed is of no tree a run started on (#1302): it answers the forwarding, not the start tree.
+	if (internal.repointed === true) return node;
 	// A node of the tree the run started on (or of any tree but a copy) answers for itself.
 	if ((internal.epoch ?? 0) >= 0 || typeof internal.apiPath !== "string" || internal.apiPath === "") return node;
 	const segments = splitText(internal.apiPath, ".");
@@ -4180,6 +4200,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		const wrapper = nodeWrapperOf(node);
 		const epoch = wrapper === null ? 0 : (wrapper.____slothletInternal.epoch ?? 0);
 		if (epoch >= 0) return undefined;
+		// A node a reload re-pointed is of no outer run's own tree, however its epoch reads (#1302).
+		if (wrapper !== null && wrapper.____slothletInternal.repointed === true) return undefined;
 		const owner = slothlet._runTreeSnapshot?.(epoch) ?? null;
 		if (owner === null) return undefined;
 		for (let at = snap; at.parent !== null; at = at.parent) {
@@ -5141,8 +5163,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				const inherited = inheritedAtStart(real, null, snap, prop, false);
 				if (inherited !== undefined && !inherited.same) return inheritedRead(prop, inherited.from, receiver);
 			}
+			// Read through an outer run's view, a getter runs with this view as `this`, so it reads what this run wrote.
 			let value = WeakMapMethods.has(RUN_OF_VIEW, real)
-				? readThroughOuter(() => Reflect.get(real, prop))
+				? readThroughOuter(() => Reflect.get(real, prop, receiver))
 				: throughRunView(() => Reflect.get(real, prop));
 			// A member of the instance's root is handed to a reader as `self` hands it: a view keeping who read it.
 			if (atInstanceRoot && typeof prop === "string" && !SetMethods.has(RUN_FRAMEWORK_ROOTS, prop)) value = selfView(value);
@@ -5346,6 +5369,11 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (forked()) return apply(current());
 			// A node the run wrote is the run's own: the change is made on it, by its own checks.
 			if (local && real !== undefined) return apply(real);
+			// Writing a setter is a write at its path, held to the ownership and access rules as a write to a data member is.
+			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade && viewAccessor(real, prop) !== null) {
+				const holder = nodeWrapperOf(real);
+				if (holder !== null) assertOwnedWrite(holder, prop);
+			}
 			// A setter the module's object holds runs with the view as `this`, so what it writes stays in the run.
 			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade) {
 				const accessor = viewAccessor(real, prop);
@@ -5354,6 +5382,18 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					mayWriteSetter(prop, payload);
 					runViewAccessor(accessor, accessor.set, view, [payload]);
 					return true;
+				}
+				// The same setter, held by the node an outer run's view reads through: it runs with this view as `this`.
+				if (WeakMapMethods.has(RUN_OF_VIEW, real) && own(prop) === undefined) {
+					const held = readThroughOuter(() => Reflect.getOwnPropertyDescriptor(real, prop));
+					if (held !== undefined && !("value" in held)) {
+						// A write at the node's real path, as the single run's branch above makes it: a reference stored at another path
+						// reaches this setter, and the rules on its own path hold.
+						const holder = nodeWrapperOf(instanceNodeOf(real));
+						if (holder !== null) assertOwnedWrite(holder, prop);
+						mayWriteSetter(prop, payload);
+						return receiverSet(prop, payload, view);
+					}
 				}
 			}
 			let sink = delegatedRunSink ?? ((made) => keep(parts, prop, made));
@@ -5870,6 +5910,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				const node = apart ? null : nodeHolds(prop);
 				if (node !== null) {
 					if (typeof node.set !== "function") return false;
+					// A write at the node's real path, as a write by direct path makes it: a reference stored at another path reaches
+					// this setter, and the rules on its own path hold.
+					const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+					if (holder !== null) assertOwnedWrite(holder, prop);
 					mayWriteSetter(prop, value);
 					runViewAccessor(node, node.set, receiver, [value]);
 					return true;
@@ -5898,12 +5942,19 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const started = atInstanceRoot ? undefined : startAccessor(prop);
 			if (started !== undefined) {
 				if (typeof started.set !== "function") return false;
+				// A write at the node's real path, as a write by direct path makes it.
+				const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+				if (holder !== null) assertOwnedWrite(holder, prop);
 				mayWriteSetter(prop, value);
 				runSetter(started.set, receiver, value);
 				return true;
 			}
 			const accessor = real === undefined || atInstanceRoot ? null : (viewAccessor(real, prop) ?? nodeHolds(prop));
 			if (accessor !== null && typeof accessor.set === "function") {
+				// A write at the node's real path, as a write by direct path makes it: a reference stored at another path reaches
+				// this setter, and the rules on its own path hold.
+				const holder = real === undefined ? null : nodeWrapperOf(instanceNodeOf(real));
+				if (holder !== null) assertOwnedWrite(holder, prop);
 				mayWriteSetter(prop, value);
 				runViewAccessor(accessor, accessor.set, receiver, [value]);
 				return true;
@@ -7000,6 +7051,9 @@ export function RunLayer(Base) {
 					runsNoModuleCode,
 					runsForHander,
 					shared: runShared,
+					isRunViewReceiver,
+					privateCallReceiverOf,
+					privateCallResult,
 					takeRunWrite,
 					snapshotPrototype,
 					runningRecord,
