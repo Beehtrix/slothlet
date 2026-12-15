@@ -62,3 +62,36 @@ export default {
 		return levels;
 	}
 };
+
+const FULL = { writable: true, enumerable: true, configurable: true };
+
+const OPS = {
+	setOld: (t) => Reflect.set(t, "n", 42),
+	setNew: (t) => Reflect.set(t, "sn", 42),
+	defNew: (t) => Reflect.defineProperty(t, "dn", { value: 42, ...FULL }),
+	defOld: (t) => Reflect.defineProperty(t, "n", { value: 43, ...FULL }),
+	del: (t) => Reflect.deleteProperty(t, "n"),
+	proto: (t) => Reflect.setPrototypeOf(t, { p: 1 }),
+	pe: (t) => Reflect.preventExtensions(t)
+};
+
+const pick = (which) => (which === "held" ? self.held : self.m.def);
+
+/**
+ * The ops over a member the module holds, grabbed while the module runs: `held` (the node it fronts) or `direct`
+ * (the fronted node itself), so a row can call the same op through both handles later (#1394 round 5).
+ * @param {string} which - "held" or "direct".
+ * @returns {object} The ops.
+ */
+export const grab = (which) => {
+	const t = pick(which);
+	return Object.fromEntries(Object.entries(OPS).map(([name, op]) => [name, () => op(t)]));
+};
+
+/**
+ * One op over a member the module holds, run inside the module's own call (#1394 round 5).
+ * @param {string} which - "held" or "direct".
+ * @param {string} name - The op's name.
+ * @returns {*} What the op answered.
+ */
+export const live = (which, name) => OPS[name](pick(which));

@@ -28,7 +28,7 @@
  * instance's node is unchanged and the run's key is gone.
  *
  * Fixtures: `api_tests/api_test_own_proxy_run` (F1 — `m.def` the module's own Proxy with logged write-shaped traps,
- * `m.wr.grabHeld()` the kept handle) and `api_tests/api_test_run_view_r4` (F2 — `data.box`, and
+ * `m.wr.grabHeld()` the kept handle) and `api_tests/api_test_run_view_r5` (F2 — `data.box`, and
  * `api_test_run_write_copies_extra` to give the run a tree of its own).
  * @module tests/vitests/suites/run/held-handle-fronted-writes
  */
@@ -38,7 +38,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import slothlet from "@cldmv/slothlet";
 
 const PROXY_BASE = path.resolve("api_tests/api_test_own_proxy_run/api");
-const RUN_BASE = path.resolve("api_tests/api_test_run_view_r4/api");
+const RUN_BASE = path.resolve("api_tests/api_test_run_view_r5/api");
 const EXTRA = path.resolve("api_tests/api_test_run_write_copies_extra/api");
 
 const CONFIGS = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));

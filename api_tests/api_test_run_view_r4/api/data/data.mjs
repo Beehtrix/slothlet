@@ -21,9 +21,6 @@ import { self, context } from "@cldmv/slothlet/runtime";
 
 export const obj = { x: 7 };
 
-/** A plain object a run may store under its own key and write through, to pin what the write reaches. */
-export const box = { n: 0 };
-
 export const setter = {
 	set who(value) {
 		globalThis.r4log?.push([value, context.who, self.data.obj.x]);
