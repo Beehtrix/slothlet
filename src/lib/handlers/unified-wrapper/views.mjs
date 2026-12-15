@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T21:15:42-08:00 (1797052542)
+ *	@Last modified time: 2026-12-14T18:41:23-08:00 (1797302483)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3402,8 +3402,8 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 		try {
 			childKeys = asKept(() => Reflect.ownKeys(child));
 		} catch (___error) {
-			// Inspecting never throws for a listing it cannot make: plain `util.inspect` does not run a Proxy's traps at all, so a
-			// refusal, or an error the module's own trap throws, leaves the node's members unshown and the holder shown.
+			// Inspecting never throws for a listing it cannot make: a refusal, or an error the module's own trap throws, leaves
+			// the member shown without its members.
 			childKeys = [];
 		}
 		for (let k = 0; k < childKeys.length; k++) {

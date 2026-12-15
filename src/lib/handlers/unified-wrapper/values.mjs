@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T14:04:52-08:00 (1797199492)
+ *	@Last modified time: 2026-12-14T18:41:23-08:00 (1797302483)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3797,8 +3797,8 @@ export function ValuesLayer(Base) {
 				try {
 					listed = Reflect.ownKeys(node);
 				} catch (___error) {
-					// Inspecting never throws for a listing it cannot make: plain `util.inspect` does not run a Proxy's traps at all, so a
-					// refusal, or an error the module's own trap throws, leaves the node's members unshown and the holder shown.
+					// Inspecting never throws for a listing it cannot make: a refusal, or an error the module's own trap throws, leaves
+					// the member shown without its members.
 					return shown;
 				}
 				for (let ofIndex = 0, ofList = listed; ofIndex < ofList.length; ofIndex++) {
