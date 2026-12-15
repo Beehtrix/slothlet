@@ -73,59 +73,62 @@ const CONFIGS = ["eager", "lazy"].flatMap((mode) =>
 	["async", "live"].flatMap((runtime) => ["off", "allow"].map((permissions) => ({ mode, runtime, permissions })))
 );
 
-describe.each(CONFIGS)("an own setter in a nested run.self ($mode, $runtime, permissions $permissions)", ({ mode, runtime, permissions }) => {
-	/**
-	 * Load the fixture under this row's settings.
-	 * @returns {Promise<object>} The api.
-	 */
-	const load = async () => {
-		const api = await slothlet({
-			base: writeFixture(),
-			silent: true,
-			mode,
-			runtime,
-			...(permissions === "allow" ? { permissions: { policy: "allow", rules: [] } } : {})
-		});
-		await api.data;
-		return api;
-	};
+describe.each(CONFIGS)(
+	"an own setter in a nested run.self ($mode, $runtime, permissions $permissions)",
+	({ mode, runtime, permissions }) => {
+		/**
+		 * Load the fixture under this row's settings.
+		 * @returns {Promise<object>} The api.
+		 */
+		const load = async () => {
+			const api = await slothlet({
+				base: writeFixture(),
+				silent: true,
+				mode,
+				runtime,
+				...(permissions === "allow" ? { permissions: { policy: "allow", rules: [] } } : {})
+			});
+			await api.data;
+			return api;
+		};
 
-	it.each([
-		["a full-isolation run", { isolation: "full" }],
-		["a run", {}]
-	])("a write in a run.self inside %s stays in that run.self", async (_label, options) => {
-		const api = await load();
-		try {
-			const seen = await api.slothlet.context.run(options, async () =>
-				api.slothlet.context.run.self({}, async (view) => {
-					view.data.obj.sx = 5;
-					return view.data.obj.sx;
-				})
-			);
-			expect(seen).toBe(5);
-			expect(api.data.app()).toBe(0);
-			expect(api.data.obj.store).toBe(0);
-		} finally {
-			await api.shutdown();
-		}
-	});
-
-	it("a write in a run.self inside a scope with full isolation stays in that run.self", async () => {
-		const api = await load();
-		try {
-			const seen = await api.slothlet.context.scope({
-				context: {},
-				isolation: "full",
-				fn: async () =>
+		it.each([
+			["a full-isolation run", { isolation: "full" }],
+			["a run", {}]
+		])("a write in a run.self inside %s stays in that run.self", async (_label, options) => {
+			const api = await load();
+			try {
+				const seen = await api.slothlet.context.run(options, async () =>
 					api.slothlet.context.run.self({}, async (view) => {
 						view.data.obj.sx = 5;
 						return view.data.obj.sx;
 					})
-			});
-			expect(seen).toBe(5);
-			expect(api.data.app()).toBe(0);
-		} finally {
-			await api.shutdown();
-		}
-	});
-});
+				);
+				expect(seen).toBe(5);
+				expect(api.data.app()).toBe(0);
+				expect(api.data.obj.store).toBe(0);
+			} finally {
+				await api.shutdown();
+			}
+		});
+
+		it("a write in a run.self inside a scope with full isolation stays in that run.self", async () => {
+			const api = await load();
+			try {
+				const seen = await api.slothlet.context.scope({
+					context: {},
+					isolation: "full",
+					fn: async () =>
+						api.slothlet.context.run.self({}, async (view) => {
+							view.data.obj.sx = 5;
+							return view.data.obj.sx;
+						})
+				});
+				expect(seen).toBe(5);
+				expect(api.data.app()).toBe(0);
+			} finally {
+				await api.shutdown();
+			}
+		});
+	}
+);
