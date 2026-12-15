@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T10:01:54-08:00 (1797271314)
+ *	@Last modified time: 2026-12-14T18:04:25-08:00 (1797300265)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -56,6 +56,7 @@ import {
 	PromiseMethods,
 	Reflect,
 	SetMethods,
+	setFrom,
 	splitText,
 	String,
 	StringMethods,
@@ -304,7 +305,28 @@ function refuseWriteWithoutStanding(slothlet, owner, reader, prop) {
 	if (!slothlet.handlers.apiManager.writeChecked(parts) || reader === HOST_READER || selfWriteHasStanding(slothlet)) return;
 	if (reader !== UNATTRIBUTED_READER && owner) {
 		// Held to the reader, the write meets the reader's write rules as well as its ownership (#625).
-		if (slothlet.handlers.apiManager.mayWrite(parts, reader)) return slothlet.handlers.apiManager.assertOwnedWrite(parts, reader);
+		if (slothlet.handlers.apiManager.mayWrite(parts, reader)) {
+			slothlet.handlers.apiManager.assertOwnedWrite(parts, reader);
+			// A node the view stands for can front another node (#1394 round 3): the change lands at the fronted
+			// node's real path, so the reader meets the fronted path's rules too — checked here, before the
+			// fronted node's traps run, which a caller the frame cannot attribute would otherwise meet as a host
+			// write. A chain of nodes fronting nodes is walked to its end; a node already passed is a cycle, and
+			// the walk stops there.
+			const seen = setFrom([owner]);
+			let node = owner;
+			while (node !== null) {
+				const impl = node.____slothletInternal?.impl;
+				const fronted = impl !== null && impl !== undefined ? resolveWrapper(impl) : null;
+				if (fronted === null || SetMethods.has(seen, fronted)) break;
+				SetMethods.add(seen, fronted);
+				const frontedParts = filterList(splitText(String(fronted.____slothletInternal.apiPath), "."), Boolean);
+				if (typeof prop === "string") listPush(frontedParts, prop);
+				if (!slothlet.handlers.apiManager.writeChecked(frontedParts)) break;
+				slothlet.handlers.apiManager.assertOwnedWrite(frontedParts, reader);
+				node = fronted;
+			}
+			return;
+		}
 	}
 	throw new slothlet.SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
 }

@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T10:01:55-08:00 (1797271315)
+ *	@Last modified time: 2026-12-14T18:04:26-08:00 (1797300266)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -397,6 +397,17 @@ function unwrapSelfView(value) {
  */
 function unwrapStoredView(value) {
 	if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+	// A full-isolation run's view of a node stands for what it reads through (see registerRunView), and the
+	// host's front over a run's copy of a built-in stands for that copy — the same unwrapping a view handed
+	// to its reader gets (see unwrapSelfView): what is stored is the node, never a view of it.
+	while (WeakMapMethods.has(RUN_VIEWS, value)) value = WeakMapMethods.get(RUN_VIEWS, value);
+	if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+	const hostCopy = WeakMapMethods.get(HOST_FRONTS, value);
+	if (hostCopy !== undefined) {
+		const instead = viewsShared.instanceFronts;
+		if (instead !== null && MapMethods.has(instead, value)) return MapMethods.get(instead, value);
+		return viewsShared.frontTarget?.(value) ?? hostCopy;
+	}
 	let unwrapped = value;
 	for (;;) {
 		const captured =
