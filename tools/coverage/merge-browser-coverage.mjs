@@ -132,6 +132,11 @@ for (const [file, b] of Object.entries(browser)) {
 	filled++;
 }
 
+if (filled === 0) {
+	console.error(`No browser coverage file matched the node coverage (${BROWSER_FINAL} shares no source file with ${NODE_FINAL}).`);
+	process.exit(1);
+}
+
 writeFileSync(NODE_FINAL, JSON.stringify(node));
 
 // Regenerate coverage-summary.json from the merged map (badge/summary source).
