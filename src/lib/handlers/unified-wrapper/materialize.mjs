@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T16:24:30-08:00 (1797207870)
+ *	@Last modified time: 2026-12-14T17:48:21-08:00 (1797299301)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2386,6 +2386,12 @@ export function MaterializeLayer(Base) {
 						continue;
 					}
 					if (current !== undefined && !current.configurable) continue;
+					// A kept delete of a function's own `name` or `length` was of the function the node held before the
+					// reload (#1496). On a lazy instance the node is reused, so the member the delete was of is gone with
+					// that function and the rebuilt one holds its own: taking the delete over it would strip members the
+					// file's fresh value still answers, the listing contradicting the value it fronts.
+					if (member === null && this.____config?.mode === "lazy" && (key === "name" || key === "length") && typeof impl === "function")
+						continue;
 					if (member !== null) {
 						Reflect.defineProperty(this, key, member);
 						continue;
