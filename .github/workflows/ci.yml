@@ -293,14 +293,15 @@ jobs:
             # arms are counted (a plain `merge --extra` is a union, which corrupts these maps). Coverage itself
             # stays Chromium-only: the v8 provider collects nowhere else. Pushes to next and the release PR
             # (pull_request with base master) additionally run the full browser suite on Firefox and WebKit with
-            # no coverage, after the merge, and install both first.
+            # no coverage, after the shard merge (in `shard_merge_command`, so a skipped browser coverage plan
+            # can't drop it), and install both first.
             coverage_command: ${{ github.event.inputs.coverage_command || 'npm run coverage:node' }}
             coverage_shards: 4
-            shard_merge_command: "npx --no -- vitest-runner merge {blobs_dir} --heap=12288 --conditions=slothlet-dev"
+            shard_merge_command: "${{ ((github.event_name == 'push' && github.ref == 'refs/heads/next') || (github.event_name == 'pull_request' && github.base_ref == 'master')) && 'npx --no -- vitest-runner merge {blobs_dir} --heap=12288 --conditions=slothlet-dev && npx playwright install --with-deps firefox webkit && SLOTHLET_BROWSER_ENGINES=firefox,webkit npm run test:browser:engines' || 'npx --no -- vitest-runner merge {blobs_dir} --heap=12288 --conditions=slothlet-dev' }}"
             browser_coverage_browsers: '["chromium"]'
             browser_coverage_install_command: "npx playwright install --with-deps $COVERAGE_BROWSER"
             browser_coverage_command: "npm run coverage:browser"
-            coverage_merge_command: "${{ ((github.event_name == 'push' && github.ref == 'refs/heads/next') || (github.event_name == 'pull_request' && github.base_ref == 'master')) && 'node tools/coverage/merge-browser-coverage.mjs coverage-browser-chromium/coverage-final.json && npx playwright install --with-deps firefox webkit && SLOTHLET_BROWSER_ENGINES=firefox,webkit npm run test:browser:engines' || 'node tools/coverage/merge-browser-coverage.mjs coverage-browser-chromium/coverage-final.json' }}"
+            coverage_merge_command: "node tools/coverage/merge-browser-coverage.mjs coverage-browser-chromium/coverage-final.json"
             coverage_summary_path: ${{ github.event.inputs.coverage_summary_path || 'coverage/coverage-summary.json' }}
             badges_branch: ${{ github.event.inputs.badges_branch || 'badges' }}
             badge_filename: ${{ github.event.inputs.badge_filename || 'coverage.json' }}
