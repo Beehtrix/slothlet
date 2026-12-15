@@ -257,12 +257,11 @@ jobs:
             # ── Sharding (CLDMV/.github v4.56.0, needs @cldmv/vitest-runner 2.2.0+) ──
             # Each Node leg's tests split across 4 jobs; CI appends `--shard=k/n --blobs-dir=shard-blobs` to
             # `npm test` (tests/test-conditional.mjs forwards them to `npm run vitest`). Two Node legs × 4 shards
-            # is 8 test jobs. The org shares 20 hosted jobs, so max_parallel (which caps the test shard jobs and
-            # the coverage shard jobs each on its own) is 4 on feature-branch runs, which then run in two waves,
-            # and 8 on the runs that matter for a release (pushes to next, hotfixes and master, and the PR into
-            # master).
+            # is 8 test jobs, so max_parallel is 8 and every shard runs at once; it caps the test shard jobs and the
+            # coverage shard jobs each on its own. The org's hosted runners are shared, and how many PR runs go at
+            # once is limited outside this file.
             test_shards: 4
-            max_parallel: ${{ ((github.event_name == 'push' && (github.ref == 'refs/heads/next' || github.ref == 'refs/heads/hotfixes' || github.ref == 'refs/heads/master')) || (github.event_name == 'pull_request' && github.base_ref == 'master')) && 8 || 4 }}
+            max_parallel: 8
             # ── Lint & format (autofix gate) ──────────────────────────────────
             # The lint-format job applies safe fixes (prettier --write, eslint --fix)
             # and commits them back on internal branches; on fork PRs / integration
@@ -297,7 +296,7 @@ jobs:
             # no coverage, after the merge, and install both first.
             coverage_command: ${{ github.event.inputs.coverage_command || 'npm run coverage:node' }}
             coverage_shards: 4
-            shard_merge_command: "npx --no -- vitest-runner merge {blobs_dir} --conditions=slothlet-dev"
+            shard_merge_command: "npx --no -- vitest-runner merge {blobs_dir} --heap=12288 --conditions=slothlet-dev"
             browser_coverage_browsers: '["chromium"]'
             browser_coverage_install_command: "npx playwright install --with-deps $COVERAGE_BROWSER"
             browser_coverage_command: "npm run coverage:browser"
