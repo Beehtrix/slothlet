@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T16:24:30-08:00 (1797207870)
+ *	@Last modified time: 2026-12-16T03:31:15-08:00 (1797420675)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4485,6 +4485,13 @@ class Slothlet {
 
 		// What was written onto the tree's nodes at runtime goes back onto the reloaded tree's nodes at the same paths, over
 		// what the modules export there, as a reload by path keeps it (#707). Only restart() drops it.
+		// A member the capture holds as written that the replaced tree no longer holds was taken off it while the reload
+		// ran (#1576): a remove() through the api manager is the framework's own write, so the root's trap notes nothing
+		// and the capture — read before the files loaded again — still holds the write. The removal is replayed above with
+		// the history, so re-applying the write would resurrect the member: the removal wins, and the write is dropped.
+		// A member the capture holds as deleted stays as the capture holds it (#1132): what holds it again while the reload
+		// ran is the later change the capture cannot see, which a reload by path keeps the same way.
+		runtimeWrites.root = filterList(runtimeWrites.root, (write) => write[1] === null || Objects.hasOwn(replacedApi, write[0]));
 		this.#keepRuntimeWrites(this.api, runtimeWrites);
 		this.handlers.apiManager?.keepCreatedOwners?.(oldHandlers.ownership, this.#runtimeWritePaths(runtimeWrites));
 
