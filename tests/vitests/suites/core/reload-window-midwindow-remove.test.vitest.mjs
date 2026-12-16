@@ -1,0 +1,170 @@
+/**
+ *
+ *	@Project: @cldmv/slothlet
+ *	@Filename: tests/vitests/suites/core/reload-window-midwindow-remove.test.vitest.mjs
+ *	@Date: 2026-12-16T03:18:27-08:00 (1797419907)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-16T03:32:44-08:00 (1797420764)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview A mounted module removed while a full reload builds stays removed, even when a runtime write onto it
+ * was captured before the reload started (#1576). A remove() through the api manager is the framework's own write, so
+ * the root's write trap notes nothing: the captured write is re-applied at the swap over the removal and resurrects
+ * the member. A removal with no captured write on it stays removed, as the control row holds.
+ *
+ * Fixture (written at run time): `api/gone.mjs`, a module at the api root the tests remove mid-reload; `api/kept.mjs`,
+ * a module the tests read after the reload; and `api/slow/slow.mjs`, which waits on `globalThis[HOLD]` while it loads,
+ * when that is set, so a test holds a reload in the middle of building its new copy.
+ */
+import path from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import slothlet from "@cldmv/slothlet";
+
+const ROOT = path.join(process.cwd(), "tmp", "reload-window-midwindow-remove");
+const BASE = path.join(ROOT, "api");
+const HOLD = Symbol.for("slothlet.test.reload-window-midwindow-remove.hold");
+
+beforeAll(() => {
+	rmSync(ROOT, { recursive: true, force: true });
+	mkdirSync(path.join(BASE, "slow"), { recursive: true });
+	writeFileSync(path.join(BASE, "gone.mjs"), 'export function gone() {\n\treturn "gone";\n}\n');
+	writeFileSync(path.join(BASE, "kept.mjs"), 'export function kept() {\n\treturn "kept";\n}\n');
+	writeFileSync(
+		path.join(BASE, "slow", "slow.mjs"),
+		[
+			'const hold = globalThis[Symbol.for("slothlet.test.reload-window-midwindow-remove.hold")];',
+			"if (hold) {",
+			"\thold.entered();",
+			"\tawait hold.promise;",
+			"}",
+			"export function ready() {",
+			"\treturn true;",
+			"}",
+			""
+		].join("\n")
+	);
+});
+
+afterAll(() => {
+	rmSync(ROOT, { recursive: true, force: true });
+});
+
+afterEach(() => {
+	delete globalThis[HOLD];
+});
+
+/**
+ * A promise with its resolve function.
+ * @returns {{promise: Promise<*>, release: Function}} The gate.
+ */
+function gate() {
+	let release;
+	const promise = new Promise((resolve) => {
+		release = resolve;
+	});
+	return { promise, release };
+}
+
+/**
+ * Start a reload and hold it while it loads `slow/slow.mjs`, so the new copy is half built. `slow` is read first, so
+ * the replaced node is loaded in lazy mode too.
+ * @param {object} api - The instance's api.
+ * @returns {Promise<{reloading: Promise<*>, release: Function}>} The reload under way and the function that lets it go on.
+ */
+async function holdReload(api) {
+	api.slow.ready();
+	const entered = gate();
+	const held = gate();
+	globalThis[HOLD] = { entered: entered.release, promise: held.promise };
+	const reloading = api.slothlet.reload();
+	// Let the reload go on if an assertion fails, so shutdown does not wait on it forever.
+	reloading.catch(() => {});
+	await entered.promise;
+	return {
+		reloading,
+		release() {
+			delete globalThis[HOLD];
+			held.release();
+		}
+	};
+}
+
+describe.each([
+	["eager", "async"],
+	["eager", "live"],
+	["lazy", "async"],
+	["lazy", "live"]
+])("a module removed while a reload builds — %s mode, %s runtime", (mode, runtime) => {
+	/**
+	 * Make an instance on the fixture.
+	 * @param {object} [config] - More config.
+	 * @returns {Promise<object>} The api.
+	 */
+	async function make(config = {}) {
+		return slothlet({ base: BASE, mode, runtime, silent: true, ...config });
+	}
+
+	it("a member written before the reload is kept", async () => {
+		const api = await make();
+		try {
+			await api.gone;
+			api.gone = "overwritten";
+			expect(api.gone).toBe("overwritten");
+			await api.slothlet.reload();
+			expect(api.gone).toBe("overwritten");
+		} finally {
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a member the reload captured a write onto and removed mid-reload stays removed", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			await api.gone;
+			api.gone = "overwritten";
+			hold = await holdReload(api);
+			const removed = await api.slothlet.api.remove("gone");
+			expect(removed).toBe(true);
+			expect(api.gone).toBeUndefined();
+			hold.release();
+			await hold.reloading;
+			expect(api.gone).toBeUndefined();
+			expect(Object.keys(api)).not.toContain("gone");
+			expect(await api.kept()).toBe("kept");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a member removed mid-reload with no captured write stays removed", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			await api.gone;
+			hold = await holdReload(api);
+			const removed = await api.slothlet.api.remove("gone");
+			expect(removed).toBe(true);
+			expect(api.gone).toBeUndefined();
+			hold.release();
+			await hold.reloading;
+			expect(api.gone).toBeUndefined();
+			expect(Object.keys(api)).not.toContain("gone");
+			expect(await api.kept()).toBe("kept");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+});
