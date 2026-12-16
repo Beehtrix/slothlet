@@ -901,6 +901,9 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	const absorbed = absorbsFrameworkName(target, prop, descriptor);
 	if (absorbed !== undefined) return absorbed;
 	if ("value" in descriptor) descriptor = { __proto__: null, ...descriptor, value: unwrapSelfView(descriptor.value) };
+	// What the definition stores, taken before the node the root holds it as is made: the record of a created member
+	// keeps the value itself, as an assignment's does (see ApiManager#recordCreated).
+	const defined = "value" in descriptor ? descriptor.value : undefined;
 	// A key only the target holds (its inspect hook) is the target's own.
 	if (!hasOwn(api, prop) && hasOwn(target, prop)) return Reflect.defineProperty(target, prop, descriptor);
 	if (!rootTakesKey(target, prop)) return false;
@@ -917,11 +920,38 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	// A full-isolation run's `self` keeps what it defines on the root in its own record (see runWrite).
 	const runSink = takeRunWrite(slothlet.boundApi, prop);
 	if (runSink !== null) return runSink({ op: "define", descriptor });
+	// A member module code defines at the top of the api is its own once the definition stands, as one it assigns is
+	// (#1483): a definition through the runtime `self` or a root view lands here, its write checks already run (see
+	// `selfChangeTarget`), and records the creating module as its owner the way a top-level assignment through
+	// ApiManager#setOwnedProperty does (see ApiManager#writeOwnerOf, ApiManager#recordCreated). Host code, the build,
+	// the framework's own writes, and a member someone owns already record nothing.
+	const creator =
+		typeof prop === "string" && slothlet.____buildDepth === 0 && !MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi)
+			? rootChangeWriter(slothlet)
+			: null;
+	const placed = creator === null ? null : slothlet.handlers.apiManager.writeOwnerOf([prop], creator);
 	if (!Reflect.defineProperty(api, prop, descriptor)) return false;
+	if (placed?.created) slothlet.handlers.apiManager.recordCreated([prop], placed.owner, defined);
 	noteRootWrite(slothlet, api, prop, true);
 	const held = Reflect.getOwnPropertyDescriptor(api, prop);
 	if (held.configurable && Reflect.isExtensible(target)) return true;
 	return Reflect.defineProperty(target, prop, rootShellDescriptor(held, slothlet, prop));
+}
+
+/**
+ * The module a change to an api root member is recorded as made by: the module executing now, or null for the host.
+ * Code the live runtime cannot attribute was refused by the write checks before it reached here (see
+ * `selfChangeTarget`); it records nothing, as the host's own writes do.
+ * @param {object} slothlet - The instance.
+ * @returns {object|null} The executing module's wrapper, or null for the host.
+ * @private
+ *
+ * @example
+ * const writer = rootChangeWriter(slothlet); // the module executing now, or null
+ */
+function rootChangeWriter(slothlet) {
+	const identity = slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID);
+	return identity && !identity.unresolved ? (identity.currentWrapper ?? null) : null;
 }
 
 /**
@@ -1250,6 +1280,17 @@ function rootProxy(slothlet, records, instanceApi, closeSelf) {
 					const held = Objects.hasOwn(slothlet.api, prop);
 					if (!Reflect.deleteProperty(slothlet.api, prop)) return false;
 					noteRootWrite(slothlet, slothlet.api, prop, false);
+					// A member module code deleted drops the record of it when it was one a module created (see
+					// ApiManager#forgetCreated; #1483), as a delete through a node's own trap does: nothing is left to
+					// own, and a module that creates the member anew creates it as its own. Host code and the
+					// framework's own writes record nothing.
+					if (
+						typeof prop === "string" &&
+						slothlet.____buildDepth === 0 &&
+						!MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi) &&
+						rootChangeWriter(slothlet) !== null
+					)
+						slothlet.handlers.apiManager.forgetCreated([prop]);
 					if (!held && Reflect.isExtensible(target)) return true;
 					return Reflect.deleteProperty(target, prop);
 				},
