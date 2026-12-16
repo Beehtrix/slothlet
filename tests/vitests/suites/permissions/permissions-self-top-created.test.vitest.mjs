@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T02:39:54-08:00 (1797417594)
+ *	@Last modified time: 2026-12-16T03:04:54-08:00 (1797419094)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -58,11 +58,12 @@ describe.each(CONFIGS)("members a module creates at the top of self — $mode / 
 	/**
 	 * Load the base module with the permissions config given.
 	 * @param {object} [permissions=DENY_OWNER] - The permissions config.
+	 * @param {object} [extra={}] - Further instance options (hooks, and the like).
 	 * @returns {Promise<object>} The composed api.
 	 */
-	async function load(permissions = DENY_OWNER) {
+	async function load(permissions = DENY_OWNER, extra = {}) {
 		if (api?.slothlet?.shutdown) await api.slothlet.shutdown();
-		api = await slothlet({ base: BASE, mode, runtime, silent: true, permissions });
+		api = await slothlet({ base: BASE, mode, runtime, silent: true, permissions, ...extra });
 		return api;
 	}
 
@@ -107,5 +108,32 @@ describe.each(CONFIGS)("members a module creates at the top of self — $mode / 
 		expect(withSuppressedSlothletErrorOutputSync(() => api.leaf.remove("acc"))).toBe(true);
 		expect(api.leaf.defineAcc()).toBe("done");
 		expect(withSuppressedSlothletErrorOutputSync(() => api.leaf.read("acc"))).toBe(1);
+	});
+
+	it("owns the member its unpinned hook handler defined at the top of the api the hook hands it", async () => {
+		// The handler registers against a path the built-in baseline would refuse it: the rule lets it arm the hook.
+		await load(
+			{ ...DENY_OWNER, rules: [{ caller: "hook.**", target: "leaf.defineAcc:before", effect: "allow" }] },
+			{
+				hook: { enabled: true, pin: false }
+			}
+		);
+		expect(api.hook.arm()).toBe("done");
+		// The host fires the hook; the handler runs with no module executing and defines at the top of the root
+		// view it was handed, whose reader is `hook` — the write check passes as the reader.
+		expect(api.leaf.defineAcc()).toBe("done");
+		expect(withSuppressedSlothletErrorOutputSync(() => api.hook.readHooked())).toBe(3);
+	});
+
+	it("owns the member its unpinned hook handler assigned at the top of the api the hook hands it", async () => {
+		await load(
+			{ ...DENY_OWNER, rules: [{ caller: "hook.**", target: "leaf.defineAcc:before", effect: "allow" }] },
+			{
+				hook: { enabled: true, pin: false }
+			}
+		);
+		expect(api.hook.arm()).toBe("done");
+		expect(api.leaf.defineAcc()).toBe("done");
+		expect(withSuppressedSlothletErrorOutputSync(() => api.hook.readAssigned())).toBe(4);
 	});
 });
