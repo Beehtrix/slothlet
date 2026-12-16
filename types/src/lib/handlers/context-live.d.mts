@@ -21,7 +21,7 @@ export class LiveContextManager {
      * @type {"live"}
      */
     kind: "live";
-    instances: Map<any, any>;
+    instances: any;
     /**
      * Whether a flow a call starts carries that call however long it runs: not here. Once the call that started an
      * async function has returned, nothing says which call that was when the function picks up again (see
@@ -201,15 +201,26 @@ export class LiveContextManager {
      */
     runMarked(instanceID: string, key: symbol, value: any, fn: () => any): any;
     /**
-     * Run a lazy node's load apart from every flow (see `runtime_loadApart` in unified-wrapper), as
-     * {@link LiveContextManager#runDetached} runs code, keeping the marks the flow asking for it carries (see
-     * {@link LiveContextManager#runMarked}): a load into a run's tree runs as that tree's build, with no caller, in a flow
-     * over the instance's own store, as an eager tree's build does. With no mark to keep, it runs detached.
+     * Run a lazy node's load apart from every flow (see `runtime_loadApart` in unified-wrapper), keeping the marks the
+     * flow asking for it carries (see {@link LiveContextManager#runMarked}): a load into a run's tree runs as that
+     * tree's build, with no caller, in a flow of its own over the instance's own store, as an eager tree's build does.
+     * The flow is the load's own whether the asking flow carries marks or not: a load that ran bare would leave its
+     * continuations on the asking call's store — the browser leaves the active field naming the flow until its promise
+     * settles (see {@link LiveContextManager#runInMarkStore}) — where a call suspended on that store, the read that
+     * asked for the load, is then read off the stack as the one running the load (#776). The flow is built over the
+     * instance the loaded node belongs to (`instanceID`), not over the flow that asked: a node of another instance read
+     * from inside this one's flow joins that node's own instance, and the marks the asking flow carries reach the load
+     * only when that flow belongs to the same instance, since a flow of another instance is not the tree the load
+     * builds into. The load's own code reads as the module whose files it is loading, under no caller (see
+     * {@link LiveContextManager#loadApartEntry}): `definer` is that module, the node being materialized, carried on the
+     * load's flow for the walk to answer with.
      * @param {function(): *} fn - The load.
+     * @param {string} [instanceID] - The instance the loaded node belongs to.
+     * @param {object} [definer] - The node being materialized, whose module the load's own code reads as.
      * @returns {*} What it returned.
      * @internal
      */
-    runLoadApart(fn: () => any): any;
+    runLoadApart(fn: () => any, instanceID?: string, definer?: object): any;
     /**
      * The mark `key` the flow of an instance's code running now carries (see {@link LiveContextManager#runMarked}).
      * @param {string} instanceID - The instance.
@@ -324,7 +335,7 @@ export class LiveContextManager {
     public runInContext(instanceID: string, fn: Function, thisArg: any, args: any[], currentWrapper?: Object, rawErrors?: boolean, asHost?: boolean, ceiling?: object | null, resolved?: {
         store: object | null;
         identity: object;
-    } | null, attribute?: boolean, madeCode?: boolean, follow?: boolean, load?: object | null, loading?: object | null): any;
+    } | null, attribute?: boolean, madeCode?: boolean, follow?: boolean, load?: object | null, loading?: object | null, resultSink?: null): any;
     /**
      * Capture the caller identity of the executing flow so it can be re-entered later.
      *
@@ -381,6 +392,18 @@ export class LiveContextManager {
         callerWrapper?: object | null;
         callerCeiling?: object | ReadonlyArray<object> | null;
     }, fn: () => any): any;
+    /**
+     * Run `fn` in a run's store: its `self`, context and run, with the identity of the code making the call (#1277). A
+     * view of a run answers for that run, whichever run's code uses it, and the code it calls runs in the run's flow; what
+     * the caller is allowed to do is still the caller's, so the caller's identity stays. A run that is over runs `fn` as it is.
+     *
+     * @param {string} instanceID - Instance to run against.
+     * @param {object} runStore - The run's store.
+     * @param {function(): *} fn - What to run.
+     * @returns {*} What `fn` returned.
+     * @internal
+     */
+    runInRunStore(instanceID: string, runStore: object, fn: () => any): any;
     /**
      * Get current active context
      * @returns {Object} Current context store
@@ -510,6 +533,7 @@ export type PromiseFlowRecord = string | null | {
     flow: string | null;
     starter: object | null;
     store?: object;
+    generation?: object;
 };
 /**
  * The functions of the engine's promise hooks slothlet calls, as they were when slothlet loaded.

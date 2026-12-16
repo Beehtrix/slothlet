@@ -7,15 +7,14 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T03:04:48-08:00 (1797246288)
+ *	@Last modified time: 2026-12-16T00:17:30-08:00 (1797409050)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
 /**
- * @fileoverview A class instance's own code that answers with its receiver hands back the node, on both runtimes
- * (#1448).
+ * @fileoverview A class instance's own echo answers the node, and only the node, on both runtimes (#1448).
  *
  * @description
  * `api.m.box.me === api.m.box` — a getter of an exported class instance that returns `this` — held on the live runtime
@@ -23,12 +22,15 @@
  * node: the async handback wraps every class instance a module's code returns, so the receiver's own instance was
  * wrapped where the live runtime hands it back raw and the read's own cycle check maps it to the node. The handback
  * now answers the node for an instance the node itself fronts, as the read of it does, on both runtimes, with the
- * permission system off and on. A method that returns `this` answers the node the same way on the async runtime; the
- * live runtime hands a method's receiver back as the instance itself with the permission system off, so its private
- * fields survive (#597, #625) — which the contrast row pins — and answers the node with the system on, where the
- * result is attributed. A member is held to the node's own rules through the node the getter handed back exactly as it
- * is read directly: a module denied the member is refused both ways, while the host's own reads are not gated. Eager
- * and lazy mode, async and live runtime.
+ * permission system off and on.
+ *
+ * The echo is held to the node the call was made on: two exports of one instance, two instances sharing one object and
+ * runs each register their own receiver for the instance, so an echo that outlives its call would answer a foreign
+ * node. A method's result is a call's, not a read's: with the permission system on it is attributed and answers the
+ * node; with the system off the live runtime hands it back as the instance itself, so its private fields survive
+ * (#597, #625), and the async runtime hands it as it handed it before (#328) — which the contrast rows pin. The
+ * private-field shapes the results are read through (`peek`, a `#secret` argument) hold as the live runtime holds
+ * them. Eager and lazy mode, async and live runtime.
  * @module tests/vitests/suites/context/instance-echo-identity
  */
 
@@ -38,12 +40,15 @@ import slothlet from "@cldmv/slothlet";
 
 const FIXTURE = resolve("api_tests/api_test_instance_echo_identity/mod");
 const DENIED = "PERMISSION_DENIED";
+const PRIVATE = "Cannot read private member #secret from an object whose class did not declare it";
 
 const DENY_STORE = [{ caller: "guest.**", target: "box.store", effect: "deny" }];
 const MATRIX = [];
 for (const mode of ["eager", "lazy"])
 	for (const runtime of ["async", "live"])
 		for (const permissions of [null, { policy: "allow", rules: DENY_STORE }]) MATRIX.push({ mode, runtime, permissions });
+const OFF = MATRIX.filter(({ permissions }) => permissions === null);
+const ON = MATRIX.filter(({ permissions }) => permissions !== null);
 
 /**
  * Boot the fixture with the box module and the guest loaded, under the matrix's settings.
@@ -101,8 +106,8 @@ describe.each(MATRIX)("a class instance's own echo answers the node > $mode / $r
 	});
 });
 
-describe.each(MATRIX.filter(({ runtime }) => runtime === "async"))(
-	"a method of the instance that returns this answers the node on the async runtime > $mode / permissions $permissions",
+describe.each(MATRIX.filter(({ runtime, permissions }) => runtime === "async" && permissions !== null))(
+	"a method of the instance that returns this answers the node on the async runtime with the permission system on > $mode",
 	(settings) => {
 		let api;
 
@@ -125,7 +130,40 @@ describe.each(MATRIX.filter(({ runtime }) => runtime === "async"))(
 	}
 );
 
-describe.each(MATRIX.filter(({ runtime, permissions }) => runtime === "live" && permissions === null))(
+describe.each(OFF.filter(({ runtime }) => runtime === "async"))(
+	"with the permission system off, the async runtime hands a method's receiver back as it handed it before > $mode",
+	(settings) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.slothlet.shutdown();
+			api = undefined;
+		});
+
+		// A method's result is a call's, not a read's: the live runtime hands it back as the instance itself with the
+		// permission system off, so its private fields survive (#597, #625), and the async runtime hands it as it
+		// handed it before (#328), whose context-preserving methods still run the class's own code.
+		it("a method that returns this does not give back the node", async () => {
+			api = await boot(settings);
+			const box = await api.box;
+			const who = box.who();
+			expect(who).not.toBe(box);
+			// The handed-back form still runs the class's own code with the instance as `this`, so its private
+			// fields survive as they do on the live runtime (#597, #625).
+			expect(who.secret()).toBe(42);
+		});
+
+		it("an async method that returns this does not give back the node", async () => {
+			api = await boot(settings);
+			const box = await api.box;
+			const who = await box.whoAsync();
+			expect(who).not.toBe(box);
+			expect(who.secret()).toBe(42);
+		});
+	}
+);
+
+describe.each(OFF.filter(({ runtime }) => runtime === "live"))(
 	"with the permission system off, the live runtime hands a method's receiver back as the instance itself > $mode",
 	(settings) => {
 		let api;
@@ -148,7 +186,7 @@ describe.each(MATRIX.filter(({ runtime, permissions }) => runtime === "live" && 
 	}
 );
 
-describe.each(MATRIX.filter(({ runtime, permissions }) => runtime === "live" && permissions !== null))(
+describe.each(ON.filter(({ runtime }) => runtime === "live"))(
 	"with the permission system on, a method of the instance answers the node on the live runtime > $mode",
 	(settings) => {
 		let api;
@@ -165,3 +203,172 @@ describe.each(MATRIX.filter(({ runtime, permissions }) => runtime === "live" && 
 		});
 	}
 );
+
+describe.each(OFF)(
+	"with the permission system off, the private-field shapes the results are read through hold as the live runtime holds them > $mode / $runtime",
+	(settings) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.slothlet.shutdown();
+			api = undefined;
+		});
+
+		it("a method's result reads the instance's own private field", async () => {
+			api = await boot(settings);
+			const box = await api.box;
+			// The method's result stands for the instance, so `peek` reads the `#secret` of what it handed in.
+			expect(box.peek(box.who())).toBe(42);
+		});
+
+		it("the getter's echo is the node, whose private field no read through it reaches", async () => {
+			api = await boot(settings);
+			const box = await api.box;
+			// The getter answers the node (#1448): a `#private` read needs the instance itself, as on the live runtime.
+			expect(() => box.peek(box.me)).toThrow(PRIVATE);
+		});
+
+		it("a method read through the getter's echo reads its own private field", async () => {
+			api = await boot(settings);
+			const box = await api.box;
+			// The echo is the node: the method read off it runs as the node's own, on the instance.
+			expect(box.me.secret()).toBe(42);
+		});
+	}
+);
+
+describe.each(MATRIX)(
+	"two exports of one instance each answer their own node > $mode / $runtime / permissions $permissions",
+	(settings) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.slothlet.shutdown();
+			api = undefined;
+		});
+
+		it("a getter read on one export answers that export's node", async () => {
+			api = await boot(settings);
+			const a = await api.pair.a;
+			const b = await api.pair.b;
+			expect(a).not.toBe(b);
+			expect(a.me).toBe(a);
+			expect(b.me).toBe(b);
+			expect(a.me).not.toBe(b);
+			expect(b.me).not.toBe(a);
+		});
+
+		it("a method called on one export answers that export's node with the permission system on", async () => {
+			api = await boot(settings);
+			const a = await api.pair.a;
+			const b = await api.pair.b;
+			if (settings.permissions) {
+				expect(a.who()).toBe(a);
+				expect(b.who()).toBe(b);
+				expect(a.who()).not.toBe(b);
+			} else {
+				// The call's result is handed as the call's, not as a read's (#597, #625).
+				expect(a.who()).not.toBe(a);
+				expect(b.who()).not.toBe(b);
+			}
+		});
+	}
+);
+
+describe.each(MATRIX)(
+	"two instances sharing one object each answer their own node > $mode / $runtime / permissions $permissions",
+	(settings) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.slothlet.shutdown();
+			api = undefined;
+		});
+
+		it("an echo registered for one instance's node never answers for the other's", async () => {
+			const first = await slothlet({
+				base: FIXTURE,
+				mode: settings.mode,
+				runtime: settings.runtime,
+				silent: true,
+				...(settings.permissions ? { permissions: settings.permissions } : {})
+			});
+			try {
+				const second = await slothlet({
+					base: FIXTURE,
+					mode: settings.mode,
+					runtime: settings.runtime,
+					silent: true,
+					...(settings.permissions ? { permissions: settings.permissions } : {})
+				});
+				try {
+					const a1 = await first.pair.a;
+					const a2 = await second.pair.a;
+					expect(a1).not.toBe(a2);
+					// Reading one instance's node never hands the other instance's out, whichever was registered last.
+					expect(a1.me).toBe(a1);
+					expect(a2.me).toBe(a2);
+					expect(a2.me).not.toBe(a1);
+					// A method of the shared instance runs as the instance that called it, and answers that instance's node
+					// with the permission system on; with it off the call's result is handed as the call's (#597, #625).
+					if (settings.permissions) {
+						expect(a1.who()).toBe(a1);
+						expect(a2.who()).toBe(a2);
+					} else {
+						expect(a1.who()).not.toBe(a1);
+						expect(a2.who()).not.toBe(a2);
+					}
+					expect(a2.who()).not.toBe(a1);
+				} finally {
+					await second.slothlet.shutdown();
+				}
+			} finally {
+				await first.slothlet.shutdown();
+			}
+		});
+	}
+);
+
+describe.each(MATRIX)("a run reads its own instance as the run holds it > $mode / $runtime / permissions $permissions", (settings) => {
+	let api;
+
+	afterEach(async () => {
+		await api?.slothlet.shutdown();
+		api = undefined;
+	});
+
+	it("a full run reads the getter and the method as its own", async () => {
+		api = await boot(settings);
+		expect(await api.slothlet.context.run({}, () => api.guest.probe())).toEqual({
+			me: true,
+			who: true,
+			store: settings.permissions ? DENIED : 1,
+			throughThis: settings.permissions ? DENIED : 1
+		});
+	});
+
+	it("a run nested in another run reads the method as its own", async () => {
+		api = await boot(settings);
+		expect(await api.slothlet.context.run({}, () => api.slothlet.context.run({}, () => api.guest.probe()))).toEqual({
+			me: true,
+			who: true,
+			store: settings.permissions ? DENIED : 1,
+			throughThis: settings.permissions ? DENIED : 1
+		});
+	});
+
+	it("a run with a tree of its own reads the getter and the method as its own", async () => {
+		api = await boot(settings);
+		expect(
+			await api.slothlet.context.run({}, async () => {
+				await api.slothlet.api.add("extra1448", { mark: () => "x" });
+				return api.guest.probe();
+			})
+		).toEqual({
+			me: true,
+			who: true,
+			store: settings.permissions ? DENIED : 1,
+			throughThis: settings.permissions ? DENIED : 1
+		});
+	});
+});
