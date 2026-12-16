@@ -1,0 +1,318 @@
+/**
+ *
+ *	@Project: @cldmv/slothlet
+ *	@Filename: tests/vitests/suites/permissions/live-then-getter-wait.test.vitest.mjs
+ *	@Date: 2026-12-16T03:34:45-08:00 (1797420885)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-16T03:42:37-08:00 (1797421357)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview A `then` getter the engine runs while it resolves a call's promise answers as in the async runtime.
+ *
+ * @description
+ * A module returns an object with a `then` getter and an async leaf of another module returns that object on: while the
+ * leaf's promise resolves, the engine reads `then` in jobs of its own, outside any call. What that getter's code does
+ * with `self` — the call, the read, the write, the reaction it registers — has to get the answer the async runtime gives
+ * in the same place, and the live runtime has to give the same lines. The engine-run getter counts as part of the call
+ * whose promise it helps resolve where the async runtime's ambient says so, and as its own definer where the ambient
+ * names no module; a write it makes with no standing is held to the reader; and the registration resolver keeps code it
+ * cannot attribute unpinned.
+ *
+ * Each cell runs the shape and, in the same place, an ordinary call of the same leaf that runs the same code; the two
+ * have to give the same outcome on the live and the async runtime. Eager and lazy, with no hook, a sync hook and an
+ * async before, after or around hook on the returning leaf, with another module's call still waiting or not, and outside
+ * any run, in a `run()`, in a partial and in a full `scope()`, under a deny policy and under an allow policy with a deny
+ * rule. The async runtime is the reference for what is expected.
+ *
+ * Not covered here, on purpose: the `lazy, target not loaded` cells of the same shape, and the allow-policy cells with
+ * an async hook (`asyncBefore`, `asyncAfter`, `asyncAround`). With an async hook the leaf's result reaches the engine
+ * through the hook's own promise, so the first read of `then` happens in a job no frame accounts for; the async runtime
+ * carries the call's identity across the hook's await (AsyncLocalStorage propagates through the machinery's promise),
+ * and the live runtime reads identity from the stack, which names nothing there. Answering that case like the async
+ * runtime does needs the live runtime to carry the call across the hook machinery's promise — a design question of its
+ * own, not part of this fix. Under the deny policy the async-hook cells hold all the same (the reaction the two
+ * runtimes differ on is refused either way, and the refused line reads the same).
+ */
+
+import path from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import slothlet from "@cldmv/slothlet";
+
+const ROOT = path.join(process.cwd(), "tmp", "live-then-getter-wait");
+
+/**
+ * Write a fixture file, creating its folder.
+ * @param {string} file - Path below the fixture root.
+ * @param {string[]} lines - File contents, one line each.
+ * @returns {void}
+ */
+function write(file, lines) {
+	const target = path.join(ROOT, file);
+	mkdirSync(path.dirname(target), { recursive: true });
+	writeFileSync(target, lines.join("\n") + "\n");
+}
+
+// The returning module's file. `attempt` is the code under test: what a module's code does with `self` while the engine
+// runs its `then` getter. Every outcome is pushed on `globalThis.__lr` as one line, so a refusal and a result read the
+// same way.
+const ACT = [
+	'import { self } from "@cldmv/slothlet/runtime";',
+	"const log = (line) => globalThis.__lr.push(line);",
+	"const done = (op) => (value) => log(op + ' ok ' + value);",
+	"const fail = (op) => (error) => log(op + ' refused ' + (error?.code ?? String(error)));",
+	"function attempt(op) {",
+	"\ttry {",
+	'\t\tif (op === "call") {',
+	// A call made right there.
+	'\t\t\tPromise.resolve(self.v.vault.secret("chosen")).then(done(op), fail(op));',
+	'\t\t} else if (op === "ref") {',
+	// The function passed on by itself: the promise job calls it.
+	"\t\t\tconst ref = self.v.vault.secret;",
+	'\t\t\tPromise.resolve("chosen").then(ref).then(done(op), fail(op));',
+	'\t\t} else if (op === "arrow") {',
+	// The function called in an arrow of the module's own.
+	"\t\t\tconst ref = self.v.vault.secret;",
+	'\t\t\tPromise.resolve().then(() => ref("chosen")).then(done(op), fail(op));',
+	'\t\t} else if (op === "read") {',
+	"\t\t\tPromise.resolve(self.v.vault.token).then(done(op), fail(op));",
+	'\t\t} else if (op === "write") {',
+	'\t\t\tself.v.vault.token = "written";',
+	'\t\t\tlog("write ok");',
+	"\t\t}",
+	"\t} catch (error) {",
+	"\t\tfail(op)(error);",
+	"\t}",
+	"}",
+	"const SHAPES = {",
+	"\tthen: (op) => ({",
+	"\t\tget then() {",
+	"\t\t\tattempt(op);",
+	"\t\t\treturn undefined;",
+	"\t\t}",
+	"\t})",
+	"};",
+	// `direct` runs the same code in an ordinary call of this leaf; `none` only loads the file.
+	"export function make(shape, op) {",
+	'\tif (shape === "direct") {',
+	"\t\tattempt(op);",
+	"\t\treturn {};",
+	"\t}",
+	'\tif (shape === "none") return {};',
+	"\treturn SHAPES[shape](op);",
+	"}"
+];
+
+beforeAll(() => {
+	rmSync(ROOT, { recursive: true, force: true });
+	write("api/v/vault.mjs", [
+		'import { self } from "@cldmv/slothlet/runtime";',
+		"export function secret(arg) {",
+		"\tconst caller = self.slothlet.metadata.caller();",
+		'\treturn "s3cret:" + arg + ":" + (caller ? caller.path : "host");',
+		"}",
+		'export const token = "t";'
+	]);
+	write("api/f/act.mjs", [
+		'import { self } from "@cldmv/slothlet/runtime";',
+		"// Another module's leaf that hands on what e or c returned.",
+		"export async function pass(module, shape, op) {",
+		"\treturn self[module].act.make(shape, op);",
+		"}",
+		"// Another call that is still waiting while the host reads.",
+		"export async function slow() {",
+		"\tawait new Promise((resolve) => setTimeout(resolve, 30));",
+		"\treturn 1;",
+		"}"
+	]);
+	write("e/act.mjs", ACT);
+	write("c/act.mjs", ACT);
+});
+
+afterAll(() => {
+	rmSync(ROOT, { recursive: true, force: true });
+	delete globalThis.__lr;
+});
+
+// Policy deny: only `c` may reach `v`. Policy allow: only `e` is denied `v`. In both, `e` and `c` are reached by everyone.
+const POLICIES = {
+	deny: {
+		mode: "on",
+		policy: "deny",
+		rules: [
+			{ caller: "c.**", target: "v.**", effect: "allow" },
+			{ caller: "**", target: "{e,c}.act.*", effect: "allow" }
+		]
+	},
+	allow: { mode: "on", policy: "allow", rules: [{ caller: "e.**", target: "v.**", effect: "deny" }] }
+};
+
+const HOOKS = {
+	none: () => {},
+	sync: (api) => api.slothlet.hook.on("*.act.make:before", () => {}),
+	asyncBefore: (api) => api.slothlet.hook.on("*.act.make:before", async () => {}),
+	asyncAfter: (api) => api.slothlet.hook.on("*.act.make:after", async () => {}),
+	asyncAround: (api) => api.slothlet.hook.on("*.act.make:around", async ({ next }) => next())
+};
+
+// With the allow policy the async hooks stay out (see the file overview): the engine-run getter then runs in a job
+// whose answer the live runtime cannot derive from the stack yet, and the two runtimes disagree on the reaction it
+// registers.
+const ALLOW_HOOKS = ["none", "sync"];
+
+const PLACES = {
+	"no run": (api, fn) => fn(),
+	run: (api, fn) => api.slothlet.context.run({}, fn),
+	"scope partial": (api, fn) => api.slothlet.context.scope({ context: {}, isolation: "partial", fn }),
+	"scope full": (api, fn) => api.slothlet.context.scope({ context: {}, isolation: "full", fn })
+};
+
+const OPS = ["call", "ref", "arrow", "read", "write"];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A running instance with the two returning modules mounted, the hook registered and the files the cells need loaded.
+ * @param {object} options - What to build.
+ * @param {string} options.runtime - `"live"` or `"async"`.
+ * @param {string} options.mode - `"eager"` or `"lazy"`.
+ * @param {string} options.hook - A key of HOOKS.
+ * @param {string} options.policy - A key of POLICIES.
+ * @returns {Promise<object>} The api.
+ */
+async function build({ runtime, mode, hook, policy }) {
+	const api = await slothlet({
+		base: path.join(ROOT, "api"),
+		mode,
+		runtime,
+		silent: true,
+		hook: { enabled: true },
+		permissions: POLICIES[policy]
+	});
+	await api.slothlet.api.add("e", path.join(ROOT, "e"), { id: "e" });
+	await api.slothlet.api.add("c", path.join(ROOT, "c"), { id: "c" });
+	HOOKS[hook](api);
+	await api.f.act.slow();
+	await api.e.act.make("none");
+	await api.c.act.make("none");
+	await api.v.vault.secret("warm");
+	return api;
+}
+
+/**
+ * Wait for the first outcome line, then a moment for any later one.
+ * @returns {Promise<void>}
+ */
+async function settle() {
+	const end = Date.now() + 500;
+	while (globalThis.__lr.length === 0 && Date.now() < end) await sleep(5);
+	await sleep(5);
+}
+
+/**
+ * One cell: the shape (or an ordinary call of the same leaf, `shape: "direct"`) for one module and one operation, in one
+ * place, with another call waiting or not. Returns the outcome lines, with the caller named by its module only, and a
+ * refused write by the fact that it was refused.
+ * @param {object} api - The api.
+ * @param {object} cell - The cell.
+ * @param {string} cell.module - `"e"` or `"c"`.
+ * @param {string} cell.shape - `"then"` or `"direct"`.
+ * @param {string} cell.op - What the code does.
+ * @param {string} cell.place - A key of PLACES.
+ * @param {boolean} cell.wait - Another module's call is waiting while the host reads.
+ * @returns {Promise<string[]>} The outcome lines.
+ */
+async function drive(api, { module, shape, op, place, wait }) {
+	globalThis.__lr = [];
+	const body = async () => {
+		let pending;
+		if (shape === "direct") {
+			if (wait) pending = api.f.act.slow();
+			await api[module].act.make(shape, op);
+		} else {
+			if (wait) pending = api.f.act.slow();
+			await api.f.act.pass(module, shape, op);
+		}
+		await pending;
+	};
+	await PLACES[place](api, body);
+	await settle();
+	// The engine may run the getter more than once for one return (its own settle check and the chain's adoptions), so
+	// each distinct outcome counts once. The caller is named by its module only (`caller.path` is a list), and a refused
+	// write by the fact that it was refused (a write of the engine-run getter is held to the reader outside any call).
+	const lines = globalThis.__lr.map((line) =>
+		line.replace(/(s3cret:\w+:)([^,.\s]+)\S*/, "$1$2").replace(/^write refused \S+/, "write refused")
+	);
+	return [...new Set(lines)];
+}
+
+/**
+ * Run every cell of one configuration on one runtime: the shape and an ordinary call of the same leaf, for each module,
+ * operation, place and waiting or not.
+ * @param {object} config - The instance options (see build) plus `shape`.
+ * @returns {Promise<object>} The outcome lines of each cell, by cell name.
+ */
+async function sweep(config) {
+	const cells = {};
+	const api = await build(config);
+	try {
+		for (const place of Object.keys(PLACES)) {
+			for (const wait of [false, true]) {
+				for (const module of ["e", "c"]) {
+					for (const op of OPS) {
+						for (const shape of [config.shape, "direct"]) {
+							const name = `${shape === "direct" ? "ordinary" : shape} ${module} ${op} ${place} ${wait ? "waiting" : "idle"}`;
+							cells[name] = await drive(api, { module, shape, op, place, wait });
+						}
+					}
+				}
+			}
+		}
+		// A refused write leaves the instance as it was.
+		expect(await api.v.vault.token).toBe("t");
+	} finally {
+		await api.slothlet.shutdown();
+	}
+	return cells;
+}
+
+/**
+ * The async runtime is the reference: the live runtime has to give the same lines in every cell.
+ * @param {object} config - See sweep, without the runtime.
+ * @returns {Promise<object[]>} The cells that differ.
+ */
+async function compare(config) {
+	const reference = await sweep({ ...config, runtime: "async" });
+	const live = await sweep({ ...config, runtime: "live" });
+	const bad = [];
+	for (const name of Object.keys(live)) {
+		if (live[name].join(" | ") !== reference[name].join(" | ")) {
+			bad.push({ cell: name, live: live[name].join(" | "), async: reference[name].join(" | ") });
+		}
+	}
+	return bad;
+}
+
+describe("Permissions > a then getter the engine runs while a call waits answers as in the async runtime (live)", () => {
+	for (const mode of ["eager", "lazy"]) {
+		for (const hook of Object.keys(HOOKS)) {
+			it(`${mode}, ${hook} hook, policy deny: live as async`, async () => {
+				expect(await compare({ mode, hook, policy: "deny", shape: "then" })).toEqual([]);
+			}, 240_000);
+		}
+	}
+	// Policy allow with a deny rule for `e`, without the `asyncBefore` hook (see the file overview).
+	for (const mode of ["eager", "lazy"]) {
+		for (const hook of ALLOW_HOOKS) {
+			it(`${mode}, ${hook} hook, policy allow: live as async`, async () => {
+				expect(await compare({ mode, hook, policy: "allow", shape: "then" })).toEqual([]);
+			}, 240_000);
+		}
+	}
+});

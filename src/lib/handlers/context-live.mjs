@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T11:00:30-08:00 (1797102030)
+ *	@Last modified time: 2026-12-16T03:40:10-08:00 (1797421210)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -114,6 +114,7 @@ const {
 	ownReceiver,
 	runningOutsideFlow,
 	runtime_captureFrames,
+	runtime_orphanDefiner,
 	runtime_frameInstanceTag,
 	runtime_captureBudget,
 	stackHoldsInstanceCode,
@@ -1875,13 +1876,15 @@ export class LiveContextManager {
 			if (entered[index] === HOST_ENTRY) return { wrapper: null, inFlight };
 			if (entered[index] === UNATTRIBUTED_ENTRY) return { wrapper: null, inFlight, ambiguous: true };
 			if (entered[index]) {
-				// Code a caller handed the entered call registers as that caller, under the call's ceiling (#597).
+				// Code a caller handed the entered call registers as that caller, under the call's ceiling (#597): the call
+				// executing is what the registration belongs to, whoever wrote the code that registers — a then getter the
+				// engine runs while it resolves the call's promise registers for the call it resolves (#1455).
 				const identity = this.#recordIdentity(entered[index], null, null);
 				if (identity.unresolved) return { wrapper: null, inFlight, ambiguous: true };
 				// The file's own code in a flow its load started registers for that load again, as the async runtime's store
 				// for the load carries on (see runModuleLoad).
 				const loading = entered[index].topLevel && identity.currentWrapper === entered[index].wrapper ? entered[index].loading : null;
-				return { wrapper: identity.currentWrapper, ceiling: identity.ceiling ?? null, inFlight, loading };
+				return { wrapper: entered[index].wrapper, ceiling: identity.ceiling ?? null, inFlight, loading };
 			}
 		}
 		if (SetMethods.size(suspended) === 0) {
@@ -1891,7 +1894,8 @@ export class LiveContextManager {
 		}
 		const resolved = this.#resolveSuspendedFromStack(suspended);
 		// One of several calls, the stack not saying which, is no one call to pin to: left unpinned too.
-		if (resolved === AMBIGUOUS || resolved === UNACCOUNTED || resolved?.tied) return { wrapper: null, inFlight, ambiguous: true };
+		if (resolved === AMBIGUOUS || resolved === UNACCOUNTED || resolved?.tied || resolved?.orphan)
+			return { wrapper: null, inFlight, ambiguous: true };
 		// Code running as no module registers as no one, never as the host (#597).
 		if (!resolved) return this.#unattributedOnStack(suspended) ? { wrapper: null, inFlight, ambiguous: true } : { wrapper: null, inFlight };
 		if (resolved.unattributed) return { wrapper: null, inFlight, ambiguous: true };
@@ -2189,6 +2193,36 @@ export class LiveContextManager {
 			// as the async runtime's store has it. With no waiting call handed a function, it is code no call accounts for.
 			const handed = filterList(setToArray(waiting), (entry) => entry.record?.handed === true);
 			if (handed.length) return handed.length === 1 ? handed[0] : { tied: handed };
+			// Code of the instance no call accounts for, picking up in a job of its own (a then getter the engine runs
+			// while it resolves a call's promise, #1455): its definer answers, under no caller — the leaf its file was
+			// built for, or a helper file's importing modules, as the code's frames tell it (#597's author answer). The
+			// async runtime's ambient for such a job names no module, and the code is held to its definer alone; the
+			// registration resolver keeps it unattributable (see #registrationIdentity, which reads the same stack
+			// without a waiting set).
+			const orphanRecord = setToArray(waiting)[0]?.record ?? null;
+			if (orphanRecord?.wrapper) {
+				let first = null;
+				let ceiling = null;
+				let told = true;
+				for (let ofIndex = 0, ofList = running; ofIndex < ofList.length; ofIndex++) {
+					const answer = runtime_orphanDefiner({ wrapper: orphanRecord.wrapper }, ofList[ofIndex].frame);
+					if (!answer) {
+						told = false;
+						break;
+					}
+					if (first === null) {
+						first = answer.wrapper;
+						ceiling = answer.ceiling ?? null;
+					} else ceiling = Reflect.apply(combineCeilings, undefined, concatLists([ceiling], [answer.wrapper, answer.ceiling ?? null]));
+				}
+				if (told && first !== null)
+					return {
+						currentWrapper: first,
+						callerWrapper: null,
+						record: { wrapper: first, parent: null, flagged: false, ceiling, orphanJob: true },
+						orphan: true
+					};
+			}
 			return UNACCOUNTED;
 		}
 		if (oneCall(agreed)) return agreed[0];
