@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T03:42:37-08:00 (1797421357)
+ *	@Last modified time: 2026-12-16T05:06:55-08:00 (1797426415)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -134,11 +134,46 @@ beforeAll(() => {
 	]);
 	write("e/act.mjs", ACT);
 	write("c/act.mjs", ACT);
+	// The module the two-instance rows use: it registers an after hook on the returning leaf and keeps the root
+	// view the payload hands it, so a getter job of its own can write a root member through that view.
+	write("r/act.mjs", [
+		'import { self } from "@cldmv/slothlet/runtime";',
+		"const log = (line) => globalThis.__lr.push(line);",
+		"export function arm() {",
+		'\tself.slothlet.hook.on("f.act.pass:after", ({ api }) => {',
+		"\t\tglobalThis.__rv = api;",
+		'\t\tlog("hook armed " + (api ? "view" : "nothing"));',
+		"\t});",
+		"}",
+		"function attempt(op) {",
+		"\ttry {",
+		'\t\tif (op === "writetop") {',
+		'\t\t\tglobalThis.__rv.topLevel = "written";',
+		'\t\t\tlog("write ok " + globalThis.__rv.topLevel);',
+		"\t\t}",
+		"\t} catch (error) {",
+		'\t\tlog("write refused " + (error?.code ?? String(error)));',
+		"\t}",
+		"}",
+		"const SHAPES = {",
+		"\tthen: (op) => ({",
+		"\t\tget then() {",
+		"\t\t\tattempt(op);",
+		"\t\t\treturn undefined;",
+		"\t\t}",
+		"\t})",
+		"};",
+		"export function make(shape, op) {",
+		'\tif (shape === "none") return {};',
+		"\treturn SHAPES[shape](op);",
+		"}"
+	]);
 });
 
 afterAll(() => {
 	rmSync(ROOT, { recursive: true, force: true });
 	delete globalThis.__lr;
+	delete globalThis.__rv;
 });
 
 // Policy deny: only `c` may reach `v`. Policy allow: only `e` is denied `v`. In both, `e` and `c` are reached by everyone.
@@ -166,6 +201,18 @@ const HOOKS = {
 // whose answer the live runtime cannot derive from the stack yet, and the two runtimes disagree on the reaction it
 // registers.
 const ALLOW_HOOKS = ["none", "sync"];
+
+// The two-instance rows' policy: the deny policy's rules, with the after hook on the returning leaf allowed,
+// so the root-view row's handler can arm and fire.
+const PAIR_POLICY = {
+	mode: "on",
+	policy: "deny",
+	rules: [
+		{ caller: "c.**", target: "v.**", effect: "allow" },
+		{ caller: "**", target: "{e,c,r}.act.*", effect: "allow" },
+		{ caller: "**", target: "f.act.pass:hook", effect: "allow" }
+	]
+};
 
 const PLACES = {
 	"no run": (api, fn) => fn(),
@@ -315,4 +362,74 @@ describe("Permissions > a then getter the engine runs while a call waits answers
 			}, 240_000);
 		}
 	}
+});
+
+describe("Permissions > a then getter the engine runs while two instances hold waiting calls (live)", () => {
+	/**
+	 * Two instances of the cell fixture, each with an open `run()` whose body holds a suspended call. This
+	 * instance's `run()` is opened first, so the waiting set the live walk reads starts with its call — the
+	 * definer the walk answers the getter job with is told from its frames against that call's instance. The
+	 * several families defeat the active-field early return, so the walk answers from the stack.
+	 * @param {string} runtime - `"live"` or `"async"`.
+	 * @param {string} module - The module whose getter the engine runs (`"e"` or `"r"`).
+	 * @param {string} op - What the getter's code does.
+	 * @returns {Promise<string[]>} The distinct outcome lines.
+	 */
+	async function drivePair(runtime, module, op) {
+		globalThis.__lr = [];
+		const buildInstance = async () => {
+			const api = await slothlet({
+				base: path.join(ROOT, "api"),
+				mode: "eager",
+				runtime,
+				silent: true,
+				hook: { enabled: true },
+				permissions: PAIR_POLICY
+			});
+			await api.slothlet.api.add("e", path.join(ROOT, "e"), { id: "e" });
+			await api.slothlet.api.add("c", path.join(ROOT, "c"), { id: "c" });
+			await api.slothlet.api.add("r", path.join(ROOT, "r"), { id: "r" });
+			await api.f.act.slow();
+			await api.e.act.make("none");
+			await api.c.act.make("none");
+			await api.v.vault.secret("warm");
+			return api;
+		};
+		const first = await buildInstance();
+		const second = await buildInstance();
+		try {
+			if (module === "r") await first.r.act.arm();
+			const runFirst = first.slothlet.context.run({}, async () => {
+				await first.f.act.slow();
+			});
+			const runSecond = second.slothlet.context.run({}, async () => {
+				await second.f.act.slow();
+			});
+			await sleep(10);
+			await first.f.act.pass(module, "then", op);
+			await sleep(150);
+			await Promise.allSettled([runFirst, runSecond]);
+		} finally {
+			await Promise.allSettled([first.slothlet.shutdown(), second.slothlet.shutdown()]);
+		}
+		return [...new Set(globalThis.__lr)];
+	}
+
+	it("the getter of one instance reads as its definer, refused as the deny policy refuses it, live as async", async () => {
+		const reference = await drivePair("async", "e", "read");
+		expect(reference.length).toBeGreaterThan(0);
+		expect(reference.every((line) => line === "read refused PERMISSION_DENIED")).toBe(true);
+		expect(await drivePair("live", "e", "read")).toEqual(reference);
+	}, 120_000);
+
+	it("a write the getter makes through a root view a hook handed its module is held to the reader, live as async", async () => {
+		const normalize = (lines) => [...new Set(lines.map((line) => line.replace(/^write refused.*/, "write refused")))];
+		const reference = normalize(await drivePair("async", "r", "writetop"));
+		// The hook did hand the module its root view, so the attempts it refuses are real ones.
+		expect(reference).toContain("hook armed view");
+		// The write is never made, and no raw failure surfaces where the async runtime refuses.
+		expect(reference.some((line) => line.startsWith("write ok"))).toBe(false);
+		expect(reference.some((line) => line.includes("instanceID"))).toBe(false);
+		expect(normalize(await drivePair("live", "r", "writetop"))).toEqual(reference);
+	}, 120_000);
 });

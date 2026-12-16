@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T03:40:10-08:00 (1797421210)
+ *	@Last modified time: 2026-12-16T05:04:32-08:00 (1797426272)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1456,8 +1456,11 @@ export class LiveContextManager {
 		if (resolved?.tied)
 			resolved = SetMethods.size(setFrom(mapList(resolved.tied, (entry) => entry.store))) === 1 ? resolved.tied[0] : AMBIGUOUS;
 		// Code several instances' calls account for could be any of them: the field would pick one of them at
-		// random, so no instance is active and the access is refused.
-		if (resolved === AMBIGUOUS || resolved === UNACCOUNTED) return SetMethods.size(families) > 1 ? null : raw;
+		// random, so no instance is active and the access is refused. A job of the engine's own that no call accounts
+		// for (a then getter the engine runs while it resolves one, #1455) answers with its definer and no store: no
+		// instance is active for it either, so it is refused the same way rather than read as whichever store the
+		// field names.
+		if (resolved === AMBIGUOUS || resolved === UNACCOUNTED || resolved?.orphan) return SetMethods.size(families) > 1 ? null : raw;
 		if (!resolved) return raw;
 		// The field names a run()/scope() store of the resolved instance: that flow's own store wins.
 		if (resolved.family === rawFamily && raw !== rawFamily) return raw;
