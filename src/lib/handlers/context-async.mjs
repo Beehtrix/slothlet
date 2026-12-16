@@ -2233,9 +2233,10 @@ export class AsyncContextManager {
 	 *   permission system did not compute it for the call.
 	 * @param {ArrayLike<*>|null} [args=null] - The call's arguments, from which the caller-held set is read when `held`
 	 *   is null (see {@link callerHeldCode}).
-	 * @param {boolean} [attribute=false] - Whether the call's result is handed out as its module's: false for a
-	 *   read (a getter's run), whose receiver echo (#1448) is answered here; a call's result is decided above and
-	 *   below instead.
+	 * @param {boolean} [attribute=false] - Whether the call's result is handed out as its module's: true for a leaf's
+	 *   own call, whose result is decided above and below instead; false otherwise — a read (a getter's run), whose
+	 *   receiver echo (#1448) is answered here, and the framework's callback runs too (the lifecycle-hook cascade in
+	 *   routine-manager.mjs, pinned hooks, event subscribers), which arrive with the default.
 	 * @returns {*} A context-preserving proxy for a class instance, otherwise `value` unchanged.
 	 */
 	#wrapClassInstanceResult(value, instanceID, currentWrapper, callerIsHost = false, held = null, args = null, attribute = false) {
