@@ -46,3 +46,7 @@ export const nested = async (place = "run") =>
 	at(place, () => self.slothlet.context.run({}, () => Promise.all([code(() => self.a.l5()), code(() => self.b.other())])));
 /** Two calls started together, each reaching the target module. */
 export const chain = async (place = "run") => at(place, () => Promise.all([code(() => self.a.chain()), code(() => self.b.chain())]));
+/** Two calls started together: one this runner makes, one the callback it was handed makes. */
+export const argCall = async (cb, place = "run") => at(place, () => Promise.all([code(() => self.a.l5()), code(cb)]));
+/** As argCall, with a call that is still pending when the handed callback resumes. */
+export const argSlow = async (cb, place = "run") => at(place, () => Promise.all([code(() => self.a.slow()), code(cb)]));

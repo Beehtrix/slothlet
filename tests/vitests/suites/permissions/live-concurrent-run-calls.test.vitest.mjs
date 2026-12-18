@@ -76,6 +76,46 @@ describe.each(MODES)("Permissions > concurrent calls in one place > $name", (m) 
 		});
 	});
 
+	describe.each(PLACES)("handed callback > %s", (place) => {
+		// The leaf a lazy call loads answers for its own caller (#1628), so the host loads each one first.
+		const load = async () => {
+			await api.a.l5();
+			await api.a.slow();
+			await api.b.other();
+			await api.r.both("outside");
+		};
+		const CALLS = [
+			{ shape: "passAsync", pending: "a.l5", runner: "r.argCall" },
+			{ shape: "passSync", pending: "a.l5", runner: "r.argCall" },
+			{ shape: "slowAsync", pending: "a.slow", runner: "r.argSlow" },
+			{ shape: "slowSync", pending: "a.slow", runner: "r.argSlow" }
+		];
+
+		it.each(CALLS)("$shape: allow-all answers both calls", async ({ shape }) => {
+			await open(m);
+			await load();
+			expect(await api.x[shape](place)).toEqual([42, 42]);
+		});
+
+		it.each(CALLS)("$shape: a deny on x.** refuses the handed callback's call and not the runner's", async ({ shape }) => {
+			await open(m, [
+				{ caller: "x.**", target: "**", effect: "deny" },
+				{ caller: "x.**", target: "r.**", effect: "allow" }
+			]);
+			await load();
+			expect(await api.x[shape](place)).toEqual([42, D]);
+		});
+
+		it.each(CALLS)(
+			"$shape: a deny on the runner for its own call leaves the handed callback's call",
+			async ({ shape, pending, runner }) => {
+				await open(m, [{ caller: runner, target: pending, effect: "deny" }]);
+				await load();
+				expect(await api.x[shape](place)).toEqual([D, 42]);
+			}
+		);
+	});
+
 	it("both: a second pass after the first still answers every call", async () => {
 		await open(m);
 		expect(await api.r.both("run")).toEqual([42, 42]);

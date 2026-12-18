@@ -1741,7 +1741,9 @@ export class LiveContextManager {
 						family: store.parentInstanceID ?? store.instanceID,
 						builtUnder: baseline.____slothletInternal?.builtUnder ?? null,
 						currentWrapper: baseline,
-						record: null,
+						// A run opened inside a call that was handed code keeps that call's record, so code resumed in the run
+						// is held to what it was handed, as a suspended call's is (#917).
+						record: store.record?.wrapper === baseline ? store.record : null,
 						callerWrapper: store.callerWrapper,
 						callerCeiling: null
 					}
