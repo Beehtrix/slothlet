@@ -5096,6 +5096,11 @@ export function TrapsLayer(Base) {
 							// a writable one is not pinned, and reads keep going through the node. An accessor the module's
 							// array holds stays an accessor that reads and writes through the node.
 							// So does an accessor of a module's own object the node fronts, as freezing the object keeps it one (#757).
+							// A function node's own `length`, `name` and `prototype` keep the attributes a function holds them with when it is
+							// closed: the first two stay read-only and configurable, `prototype` stays writable
+							// (a class node's documented shape) and is not configurable (#1634).
+							const functionOwnKey =
+								typeof target === "function" && (key === "length" || key === "name" || key === "prototype") && "value" in descriptor;
 							const isArrayAccessor = (Arrays.isArray(target) || frontsModuleObject) && !("value" in descriptor);
 							// Any other node's accessor, one a module exported or one defined on the node, stays the accessor it is, as
 							// closing an object keeps its getters and setters (#970): the halves the node describes, which run as the
@@ -5134,9 +5139,9 @@ export function TrapsLayer(Base) {
 									: {
 											__proto__: null,
 											value: shellValue(wrapper, key),
-											writable: Arrays.isArray(target) ? descriptor.writable !== false : true,
+											writable: Arrays.isArray(target) || (functionOwnKey && key !== "prototype") ? descriptor.writable !== false : true,
 											enumerable: descriptor.enumerable,
-											configurable: true
+											configurable: !(functionOwnKey && key === "prototype")
 										}
 							);
 						}
