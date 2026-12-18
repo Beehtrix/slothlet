@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T15:32:27-08:00 (1797636747)
+ *	@Last modified time: 2026-12-18T15:52:29-08:00 (1797637949)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -294,25 +294,33 @@ async function drive(api, { module, shape, op, place, wait }) {
 	// When a call has to be waiting while the host reads, the test arms the fixture's gate first and resolves it
 	// after the getter's own call has run, so the call is held for the whole read.
 	if (wait) globalThis.__slowHold = [];
-	const body = async () => {
-		let pending;
-		if (shape === "direct") {
-			if (wait) pending = api.f.act.slow();
-			await api[module].act.make(shape, op);
-		} else {
-			if (wait) pending = api.f.act.slow();
-			await api.f.act.pass(module, shape, op);
-		}
-		if (wait) {
-			const holds = globalThis.__slowHold;
-			delete globalThis.__slowHold;
-			for (const release of holds) release();
-			await pending;
-		}
-	};
-	await PLACES[place](api, body);
-	await flushReactions();
-	delete globalThis.__lrChains;
+	try {
+		const body = async () => {
+			let pending;
+			if (shape === "direct") {
+				if (wait) pending = api.f.act.slow();
+				await api[module].act.make(shape, op);
+			} else {
+				if (wait) pending = api.f.act.slow();
+				await api.f.act.pass(module, shape, op);
+			}
+			if (wait) {
+				const holds = globalThis.__slowHold;
+				delete globalThis.__slowHold;
+				for (const release of holds) release();
+				await pending;
+			}
+		};
+		await PLACES[place](api, body);
+		await flushReactions();
+	} finally {
+		// A cell that threw leaves the gate armed and the waiting call parked; clear and release it here, so the
+		// failure stays the cell's own and the later cells run.
+		const holds = globalThis.__slowHold;
+		delete globalThis.__slowHold;
+		for (const release of holds ?? []) release();
+		delete globalThis.__lrChains;
+	}
 	// The engine may run the getter more than once for one return (its own settle check and the chain's adoptions), so
 	// each distinct outcome counts once. The caller is named by its module only (`caller.path` is a list), and a refused
 	// write by the fact that it was refused (a write of the engine-run getter is held to the reader outside any call).
@@ -430,14 +438,16 @@ describe("Permissions > a then getter the engine runs while two instances hold w
 		try {
 			if (module === "r") {
 				// Fire the hook on a plain leaf first, so the view the handler keeps is armed before the getter of
-				// the pass call runs, whatever order the engine reaches them in.
+				// the pass call runs, whatever order the engine reaches them in. A sync after hook runs inside the
+				// call, before the leaf's await returns, so if the gate is still unset here the hook never fired —
+				// fail on that instead of waiting out a clock.
 				const armed = new Promise((resolve) => {
 					globalThis.__rvArmed = resolve;
 				});
 				await first.r.act.arm();
 				await first.f.act.load();
-				await armed;
-				delete globalThis.__rvArmed;
+				const isArmed = await Promise.race([armed.then(() => true), Promise.resolve().then(() => false)]);
+				if (!isArmed) throw new Error("the f.act.load:after hook never fired");
 			}
 			// Arm the fixture's gate and open the two runs in the row's order; the fixture signals each body parked,
 			// and the test waits until both are held before it reads.
