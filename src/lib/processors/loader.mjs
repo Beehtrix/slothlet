@@ -644,14 +644,18 @@ export class Loader extends ComponentBase {
 	 * Every load of a file this loader is running now, by the file's comparable path (see {@link Loader#loadingFile}),
 	 * however many there are.
 	 * @param {string} path - The file, in comparable form.
+	 * @param {string|null} [mount=null] - A mount: only the loads of the file for it.
 	 * @returns {Array<{path: string, moduleID: string|null, paths: ReadonlyArray<string>|null}>} The loads.
 	 * @public
 	 * @example
 	 * loader.loadsOfFile("/app/api/ext/render.mjs"); // [{ path, moduleID: "ext", paths: ["ext.render"] }]
 	 */
-	loadsOfFile(path) {
+	loadsOfFile(path, mount = null) {
 		const found = [];
-		for (const entry of setValues(this.#loadingFiles)) if (entry.path === path) listPush(found, entry);
+		for (const entry of setValues(this.#loadingFiles)) {
+			if (entry.path !== path || (mount !== null && entry.moduleID !== mount)) continue;
+			listPush(found, entry);
+		}
 		return found;
 	}
 

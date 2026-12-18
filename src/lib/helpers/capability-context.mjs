@@ -75,7 +75,7 @@ import {
 import { readStack, stackSites } from "#helpers/stack-read";
 import { isOwnTopLevelOf, ownBindingsRefusal, internals as instanceImportsInternals } from "#helpers/instance-imports";
 import { toComparablePath, internals as framePlacementInternals } from "#handlers/frame-placement";
-const { fileNodes, frameDefiner, runtime_codeWritersOnStack, runtime_loadingFileRunning, runtime_loadingHelper } =
+const { fileNodes, frameDefiner, runtime_codeWritersOnStack, runtime_frameModuleTag, runtime_loadingFileRunning, runtime_loadingHelper } =
 	framePlacementInternals("lib/helpers/capability-context");
 
 const { setCapabilityCheck, instanceClaimed, moduleCodeName } = instanceImportsInternals("lib/helpers/capability-context");
@@ -741,8 +741,20 @@ function runnerCompilesLoad(slothlet, filename) {
 		return typeof loader?.isLoading === "function" && loader.isLoading();
 	}
 	if (RegExpMethods.exec(/[?&]slothlet_instance=([^&#]+)/, filename)?.[1] !== String(slothlet.instanceID)) return false;
-	const load = runtime_loadingFileRunning(slothlet, filename);
-	if (load === null || WeakSetMethods.has(RUNNER_COMPILED_LOADS, load)) return false;
+	// One compile per load, not per file: two loads of one file at once (two reloads of the path racing, #1565) compile
+	// the file twice, and each compile is the load's own. The first load of the file, of the mount the compile names,
+	// whose compile has not been counted yet is this compile's; loads whose compile was counted are passed over.
+	const loader = slothlet?.processors?.loader;
+	const loads =
+		typeof loader?.loadsOfFile === "function" ? loader.loadsOfFile(toComparablePath(filename), runtime_frameModuleTag(filename)) : [];
+	let load = null;
+	for (let index = 0; index < loads.length; index++) {
+		if (!WeakSetMethods.has(RUNNER_COMPILED_LOADS, loads[index])) {
+			load = loads[index];
+			break;
+		}
+	}
+	if (load === null) return false;
 	WeakSetMethods.add(RUNNER_COMPILED_LOADS, load);
 	return true;
 }
