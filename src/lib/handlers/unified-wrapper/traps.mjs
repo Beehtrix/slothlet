@@ -4779,7 +4779,13 @@ export function TrapsLayer(Base) {
 						return true;
 					}
 					const deleteFrom = Arrays.isArray(backing) ? arrayKeyHolder(backing, prop) : backing;
-					if (
+					if (!Arrays.isArray(backing) && isCompositionLayer(backing) && layerForwards(backing, prop)) {
+						// A member a layer forwards from the value it composes over (a module's own Proxy) is the value's
+						// own: the removal reaches the value, as deleting the member from the value would (#746). Taken
+						// off the layer alone it would only be hidden there (see layerOver's deleteProperty), and a member
+						// the module's code adds back on the value would stay hidden from the node (#1554).
+						if (!Reflect.deleteProperty(layerUnderlying(backing), prop)) return false;
+					} else if (
 						deleteFrom &&
 						(typeof deleteFrom === "object" || typeof deleteFrom === "function") &&
 						prop in deleteFrom &&
