@@ -376,6 +376,11 @@ function watchLoadPending(promise) {
  * what eager builds. An unloaded lazy node is a thenable function proxy, and awaiting it loads it; a
  * loaded node is not thenable. A node that fails to load (a module refused at load, say) throws here,
  * as eager's load does, and is reported as the api's load error.
+ *
+ * Only lazy nodes are walked. A lazy node is always a function proxy, and what a file builds when it loads is
+ * reported as `mode: "eager"` and holds no lazy node, so the walk never enumerates or reads a file's members. Eager
+ * mode runs no walk, so a module whose own code sees its members read (a Proxy's traps, a getter that counts) must
+ * not be read here either, or lazy mode reports reads eager mode never made.
  * @param {any} api - The API object to load.
  * @returns {Promise<void>}
  * @internal
@@ -396,9 +401,18 @@ async function forceMaterializeLazyFolders(api) {
 			} catch {
 				continue;
 			}
-			if (child === null || (typeof child !== "object" && typeof child !== "function") || seen.has(child)) continue;
+			if (typeof child !== "function" || seen.has(child)) continue;
 			seen.add(child);
-			if (typeof child === "function" && typeof child.then === "function") child = await child;
+			// The report of an unloaded node is read without touching the module; a node it reports as not lazy holds
+			// nothing to load and is left unread.
+			let report;
+			try {
+				report = nodeOf ? nodeOf(child) : undefined;
+			} catch {
+				report = undefined;
+			}
+			if (report !== undefined && report.mode !== "lazy") continue;
+			if (typeof child.then === "function") child = await child;
 			if (child !== null && (typeof child === "object" || typeof child === "function")) await load(child, false, depth + 1);
 		}
 	};
