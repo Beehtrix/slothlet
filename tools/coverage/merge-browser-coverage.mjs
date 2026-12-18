@@ -1,7 +1,16 @@
 /**
+ *
  *	@Project: @cldmv/slothlet
- *	@Filename: /tools/coverage/merge-browser-coverage.mjs
+ *	@Filename: tools/coverage/merge-browser-coverage.mjs
+ *	@Date: 2026-06-02T00:00:00-07:00 (1780383600)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-14T17:34:28-08:00 (1797298468)
+ *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
  */
 
 /**
@@ -19,7 +28,7 @@
  * is scoped (see .configs/vitest.browser.config.mjs) to the arm-bearing files only.
  */
 
-import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 // Vitest's own coverage-map library, not the original istanbul-lib-coverage: @vitest/coverage-v8
@@ -31,20 +40,8 @@ import { createCoverageMap, createCoverageSummary } from "@vitest/istanbul-lib-c
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const NODE_FINAL = resolve(REPO, "coverage/coverage-final.json");
 const NODE_SUMMARY = resolve(REPO, "coverage/coverage-summary.json");
-/**
- * Every browser coverage report there is: `coverage-browser/` (a local run) and each `coverage-browser-<engine>/` a CI leg
- * downloaded. A report with no entries (an engine the v8 provider does not collect from) adds nothing.
- * @returns {string[]} The `coverage-final.json` paths found, in name order.
- */
-function browserReports() {
-	const found = [];
-	for (const name of readdirSync(REPO).sort()) {
-		if (name !== "coverage-browser" && !name.startsWith("coverage-browser-")) continue;
-		const report = resolve(REPO, name, "coverage-final.json");
-		if (existsSync(report)) found.push(report);
-	}
-	return found;
-}
+// CI's browser coverage leg lands in coverage-browser-<browser>/, so the file can be passed as the first argument.
+const BROWSER_FINAL = resolve(REPO, process.argv[2] ?? "coverage-browser/coverage-final.json");
 
 function load(p) {
 	if (!existsSync(p)) throw new Error(`coverage file missing: ${p}`);
@@ -64,12 +61,10 @@ const startKey = (loc) =>
 		: null;
 
 const node = load(NODE_FINAL);
-const reports = browserReports();
-if (reports.length === 0) throw new Error("coverage file missing: no coverage-browser*/coverage-final.json");
+const browser = load(BROWSER_FINAL);
 
 let filled = 0;
-for (const report of reports)
-for (const [file, b] of Object.entries(load(report))) {
+for (const [file, b] of Object.entries(browser)) {
 	const n = node[file];
 	if (!n) continue; // browser-only file — node is the base.
 
@@ -135,6 +130,11 @@ for (const [file, b] of Object.entries(load(report))) {
 		if (arms) n.b[id].forEach((_, i) => (n.b[id][i] += arms[i] || 0));
 	}
 	filled++;
+}
+
+if (filled === 0) {
+	console.error(`No browser coverage file matched the node coverage (${BROWSER_FINAL} shares no source file with ${NODE_FINAL}).`);
+	process.exit(1);
 }
 
 writeFileSync(NODE_FINAL, JSON.stringify(node));

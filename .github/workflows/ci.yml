@@ -107,7 +107,7 @@ on:
                 required: false
                 default: true
             coverage_command:
-                description: "Command to run tests and generate coverage data"
+                description: "Command to run tests and generate coverage data (one shard's node coverage; it has to end in the runner, since CI appends --shard and --blobs-dir)"
                 type: string
                 required: false
                 default: "npm run coverage:node"
@@ -254,6 +254,21 @@ jobs:
             # test_command: "NODE_ENV=test npm test"  # Override NODE_ENV only
             # test_command: "NODE_ENV=test NODE_OPTIONS='--conditions=slothlet-dev' npm test"  # Override both
             test_environment: ${{ github.event.inputs.test_environment || 'slothlet-dev' }} # Alternative to setting in test_command
+            # ── Sharding (CLDMV/.github v4.56.0, needs @cldmv/vitest-runner 2.2.0+) ──
+            # Each Node leg's tests split across 4 jobs; CI appends `--shard=k/n --blobs-dir=shard-blobs` to
+            # `npm test` (tests/test-conditional.mjs forwards them to `npm run vitest`). Two Node legs × 4 shards
+            # is 8 test jobs, so max_parallel is 8 and every shard runs at once; it caps the test shard jobs and the
+            # coverage shard jobs each on its own. The org's hosted runners are shared, and how many PR runs go at
+            # once is limited outside this file.
+            test_shards: 4
+            max_parallel: 8
+            # ── Browser tests (CLDMV/.github v4.57.0) ──
+            # The browser suite runs on every run, pull requests included: one parallel 🌐 Browser Tests job per
+            # engine, with TEST_BROWSER set to it. No coverage is collected here. On a run that collects coverage,
+            # Chromium gets no job of its own, because its 🌐 Browser Coverage leg runs the same suite.
+            browser_test_browsers: '["chromium","firefox","webkit"]'
+            browser_install_command: "npx playwright install --with-deps $TEST_BROWSER"
+            browser_test_command: "SLOTHLET_BROWSER_ENGINES=$TEST_BROWSER npm run test:browser:engines"
             # ── Lint & format (autofix gate) ──────────────────────────────────
             # The lint-format job applies safe fixes (prettier --write, eslint --fix)
             # and commits them back on internal branches; on fork PRs / integration
@@ -277,17 +292,21 @@ jobs:
             # Requires: the coverage_command produces coverage/coverage-summary.json
             enable_coverage_badge: ${{ github.event.inputs.enable_coverage_badge != 'false' }}
             default_branch: ${{ github.event.inputs.default_branch || 'master' }} # Badge only pushed when a push lands on this branch
-            # Node coverage runs in the coverage job; the real-browser (vitest browser-mode) coverage runs as one leg per
-            # engine, each on its own runner before it, and the job merges every leg's report into coverage/ so the !isNode
-            # arms are counted (coverage:merge reads coverage/ and every coverage-browser-<engine>/). Only Chromium collects v8
-            # coverage; Firefox and WebKit run the suite and leave an empty report. The coverage jobs, and so the legs, run
-            # only on pushes to the default branch, next and hotfixes and on release PRs. Those run the Chromium leg; pushes
-            # to next and release PRs (pull_request with base master) add Firefox and WebKit.
+            # Coverage is sharded (coverage_shards): every shard runs the node suite's coverage only
+            # (`coverage:node`, CI appends `--shard=k/n --blobs-dir=shard-blobs`), and the coverage job merges the
+            # shards' blobs with the runner's own merge. The real-browser (vitest browser-mode, chromium) coverage
+            # runs once in its own 🌐 Browser Coverage leg; the coverage job downloads it and
+            # `coverage_merge_command` folds it into coverage/ with slothlet's location-based merge so the !isNode
+            # arms are counted (a plain `merge --extra` is a union, which corrupts these maps). Coverage itself
+            # stays Chromium-only: the v8 provider collects nowhere else. Firefox and WebKit run in the browser
+            # test jobs above.
             coverage_command: ${{ github.event.inputs.coverage_command || 'npm run coverage:node' }}
-            browser_coverage_browsers: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/next') || (github.event_name == 'pull_request' && github.base_ref == 'master')) && '["chromium","firefox","webkit"]' || '["chromium"]' }}
+            coverage_shards: 4
+            shard_merge_command: "npx --no -- vitest-runner merge {blobs_dir} --heap=12288 --conditions=slothlet-dev"
+            browser_coverage_browsers: '["chromium"]'
             browser_coverage_install_command: "npx playwright install --with-deps $COVERAGE_BROWSER"
-            browser_coverage_command: "npm run coverage:browser:leg"
-            coverage_merge_command: "npm run coverage:merge"
+            browser_coverage_command: "npm run coverage:browser"
+            coverage_merge_command: "node tools/coverage/merge-browser-coverage.mjs coverage-browser-chromium/coverage-final.json"
             coverage_summary_path: ${{ github.event.inputs.coverage_summary_path || 'coverage/coverage-summary.json' }}
             badges_branch: ${{ github.event.inputs.badges_branch || 'badges' }}
             badge_filename: ${{ github.event.inputs.badge_filename || 'coverage.json' }}
