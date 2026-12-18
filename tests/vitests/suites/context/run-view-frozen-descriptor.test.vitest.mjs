@@ -22,7 +22,7 @@
  * members and a function leaf, full and partial isolation, and a run nested in a run. Eager and lazy; async and live.
  *
  * Fixture (written at run time): `api/user/user.mjs` exports the functions `heir` and `other`, `api/data/data.mjs`
- * exports the object `box`.
+ * exports the object `box`, `api/fnode/fnode.mjs` default-exports a function and exports `a` (a callable node).
  * @module tests/vitests/suites/context/run-view-frozen-descriptor
  */
 import path from "node:path";
@@ -38,6 +38,8 @@ beforeAll(() => {
 	rmSync(ROOT, { recursive: true, force: true });
 	mkdirSync(path.join(BASE, "user"), { recursive: true });
 	mkdirSync(path.join(BASE, "data"), { recursive: true });
+	mkdirSync(path.join(BASE, "fnode"), { recursive: true });
+	writeFileSync(path.join(BASE, "fnode", "fnode.mjs"), "export default function fnode() {}\nexport const a = 1;\n");
 	writeFileSync(path.join(BASE, "user", "user.mjs"), "export function heir() {}\nexport function other() {}\n");
 	writeFileSync(path.join(BASE, "data", "data.mjs"), "export const box = { count: 1, label: 'x', run() {} };\n");
 });
@@ -99,16 +101,40 @@ async function boot({ mode, runtime }) {
 	await api.user.heir;
 	await api.user.other;
 	await api.data.box;
+	await api.fnode;
 	return api;
+}
+
+/**
+ * A callable node the host only sealed or kept from growing reports its length and name as writable and its prototype as
+ * configurable, where a plain function does not; that is the host's own answer, not the view's, so those attributes are left out of the rows
+ * that compare a callable node closed that way.
+ * @param {string} name - The node.
+ * @param {string} closer - How the host closed it.
+ * @param {object} seen - The shapes by member.
+ * @returns {object} The shapes to compare.
+ */
+function comparable(name, closer, seen) {
+	if (name !== "fnode" || closer === "freeze") return seen;
+	const kept = { ...seen };
+	for (const key of ["length", "name"]) kept[key] = { ...kept[key], writable: undefined };
+	kept.prototype = { ...kept.prototype, configurable: undefined };
+	return kept;
 }
 
 const TWINS = {
 	user: () => ({ heir() {}, other() {} }),
-	box: () => ({ count: 1, label: "x", run() {} })
+	box: () => ({ count: 1, label: "x", run() {} }),
+	fnode: () => {
+		function fnode() {}
+		fnode.a = 1;
+		return fnode;
+	}
 };
 const NODES = {
 	user: { keys: ["heir", "other"], at: (root) => root.user },
-	box: { keys: ["count", "label", "run"], at: (root) => root.data.box }
+	box: { keys: ["count", "label", "run"], at: (root) => root.data.box },
+	fnode: { keys: ["length", "name", "prototype", "a"], at: (root) => root.fnode }
 };
 
 describe.each(CONFIGS)("a run's view of a closed node ($mode, $runtime)", (config) => {
@@ -118,7 +144,7 @@ describe.each(CONFIGS)("a run's view of a closed node ($mode, $runtime)", (confi
 			const expected = () => {
 				const twin = TWINS[name]();
 				CLOSERS[closer](twin);
-				return shapes(twin, keys);
+				return comparable(name, closer, shapes(twin, keys));
 			};
 
 			it.each(["full", "partial"])("describes each member as the plain object does, isolation %s", async (isolation) => {
@@ -128,10 +154,10 @@ describe.each(CONFIGS)("a run's view of a closed node ($mode, $runtime)", (confi
 					context: {},
 					isolation,
 					self: true,
-					fn: (view) => shapes(at(view), keys)
+					fn: (view) => comparable(name, closer, shapes(at(view), keys))
 				});
 				expect(seen).toEqual(expected());
-				expect(shapes(at(api), keys)).toEqual(expected());
+				expect(comparable(name, closer, shapes(at(api), keys))).toEqual(expected());
 			});
 
 			it("describes each member as the plain object does in a run nested in a run", async () => {
@@ -146,7 +172,10 @@ describe.each(CONFIGS)("a run's view of a closed node ($mode, $runtime)", (confi
 							context: {},
 							isolation: "full",
 							self: true,
-							fn: (inner) => ({ outer: shapes(at(view), keys), inner: shapes(at(inner), keys) })
+							fn: (inner) => ({
+								outer: comparable(name, closer, shapes(at(view), keys)),
+								inner: comparable(name, closer, shapes(at(inner), keys))
+							})
 						})
 				});
 				expect(seen).toEqual({ outer: expected(), inner: expected() });

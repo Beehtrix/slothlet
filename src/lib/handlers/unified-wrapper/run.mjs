@@ -4476,7 +4476,18 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			// A node that holds its members as children of its own (a folder's) keeps them on the node, which answers
 			// for the attributes its closing gave them.
 			const held = Reflect.getOwnPropertyDescriptor(layerUnderlying(impl), prop);
-			return handed(held === undefined ? Reflect.getOwnPropertyDescriptor(real, prop) : held);
+			const given = handed(held === undefined ? Reflect.getOwnPropertyDescriptor(real, prop) : held);
+			// A member the host closed on the node itself (a callable node's length, name, prototype, a member of its
+			// own) is fixed there, though the content under it was never closed: it takes the attributes the node holds
+			// it with and keeps the value the content gives.
+			if (held !== undefined && given !== undefined) {
+				const fixed = Reflect.getOwnPropertyDescriptor(real, prop);
+				if (fixed !== undefined && fixed.configurable === false) {
+					given.configurable = false;
+					if ("value" in given && "value" in fixed) given.writable = fixed.writable;
+				}
+			}
+			return given;
 		};
 		/**
 		 * Whether the run holds `prop` itself: a member it wrote, a namespace below it, its copy of an array's.
