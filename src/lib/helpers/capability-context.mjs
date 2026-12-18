@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-01T01:52:17-08:00 (1796118737)
+ *	@Last modified time: 2026-12-18T00:13:07-08:00 (1797581587)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -684,6 +684,15 @@ const UNATTRIBUTED_READER = Objects.freeze({ reader: "unattributed" });
 const RUNNER_COMPILED_LOADS = new WeakSet();
 
 /**
+ * The name each counted load was compiled under (see {@link runnerCompilesLoad}): a load the runner compiles twice
+ * under the same name — a re-transform the shared server makes while the load runs — is allowed its second compile,
+ * and no other name is (#1565).
+ * @type {WeakMap<object, string>}
+ * @private
+ */
+const RUNNER_COMPILED_LOAD_NAMES = new WeakMap();
+
+/**
  * The helper files of this instance's whose first compile shaped as vitest's runner makes one, with no worker setup to
  * verify it, was left to the code making it (see {@link runnerCompilesHelper}): by instance, each file as its
  * instance id and comparable path.
@@ -725,7 +734,9 @@ function namesHelperCopy(slothlet, filename) {
  * the loader's: the compile of a file this instance is loading now (the name it compiles under carries this instance's
  * tag and names a file the loader is loading, and that load's file has not been compiled yet; the load is then marked
  * compiled), or of this instance's own `self` module, which the vite plugin writes for a runtime import of one of the
- * instance's files (`slothlet-self:<instanceID>|…`), while the instance has a load running.
+ * instance's files (`slothlet-self:<instanceID>|…`), while the instance has a load running. A further compile of a name
+ * a counted, still-running load was compiled under is that load's compile again: the shared vite server re-transforms
+ * a module under load, and the runner's compile of what it sends then fires twice for one load (#1565).
  * @param {object} slothlet - The instance.
  * @param {*} filename - The name the code is compiled under (the module's id).
  * @returns {boolean} True for such a compile.
@@ -754,9 +765,19 @@ function runnerCompilesLoad(slothlet, filename) {
 			break;
 		}
 	}
-	if (load === null) return false;
-	WeakSetMethods.add(RUNNER_COMPILED_LOADS, load);
-	return true;
+	if (load !== null) {
+		WeakSetMethods.add(RUNNER_COMPILED_LOADS, load);
+		WeakMapMethods.set(RUNNER_COMPILED_LOAD_NAMES, load, filename);
+		return true;
+	}
+	// A load whose compile was counted can be compiled again while it still runs: the server re-transforming the
+	// module fires the runner's compile a second time for the same name. That second compile is the loader's own
+	// too — it is verified as exactly the code the server sent for the name — so it is allowed when a counted
+	// load of the file recorded this name as its compile. A name no counted load recorded stays refused.
+	for (let index = 0; index < loads.length; index++) {
+		if (WeakMapMethods.get(RUNNER_COMPILED_LOAD_NAMES, loads[index]) === filename) return true;
+	}
+	return false;
 }
 
 /**
