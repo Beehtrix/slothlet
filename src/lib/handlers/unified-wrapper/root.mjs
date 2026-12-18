@@ -619,10 +619,11 @@ function rootMemberRead(slothlet, prop, value) {
 		const invoker = rootInvoker(slothlet, prop, value);
 		if (invoker !== value) return invoker;
 	}
-	// Only data the root lists as a member is gated: a node read off the root is traversal, as at any node.
+	// Only data the root holds as a member is gated: a node read off the root is traversal, as at any node. Every
+	// member the root holds is checked, enumerable or not (#1484), as a member of any node is.
 	if (typeof prop === "string" && isTerminalData(value) && readsGated(slothlet)) {
 		const descriptor = Objects.getOwnPropertyDescriptor(slothlet.api, prop);
-		if (descriptor !== undefined && descriptor.enumerable) enforceRead(rootGate(slothlet), prop, value);
+		if (descriptor !== undefined) enforceRead(rootGate(slothlet), prop, value);
 	}
 	return value;
 }
