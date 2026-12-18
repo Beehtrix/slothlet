@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-17T22:11:54-08:00 (1797574314)
+ *	@Last modified time: 2026-12-18T12:51:45-08:00 (1797627105)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -260,8 +260,8 @@ describe.each(MATRIX)("code entering a resource of a run > $runtime / $mode / $n
 		expect(await api.job.use(res)).toBe("root");
 	});
 
-	it("entering code is told as its own module, not the maker's", async () => {
-		if (runtime !== "live") return; // The async runtime answers code outside every export with the file's module.
+	// The async runtime answers code outside every export with the file's module, so the row holds on live only.
+	it.skipIf(runtime !== "live")("entering code is told as its own module, not the maker's", async () => {
 		const res = await makeResource(true);
 		expect(await api.guest.selfPath(res)).toBe("guest.selfPath");
 	});
