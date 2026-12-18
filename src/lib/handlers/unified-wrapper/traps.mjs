@@ -112,6 +112,7 @@ let reservedKeysOwn,
 	trustedRootOwn,
 	registerLeafFile,
 	hasOwn,
+	reportWalkActive,
 	FRAMEWORK_WRITES,
 	SELF_VIEW_NODES,
 	isUnchangingDefinition,
@@ -1628,6 +1629,7 @@ export function TrapsLayer(Base) {
 					NO_NODE_PRIMITIVE = methods.nodes.NO_NODE_PRIMITIVE;
 					NODE_TARGETS = methods.nodes.NODE_TARGETS;
 					nodeRefOf = methods.node.refOf;
+					reportWalkActive = methods.node.reportWalkActive;
 					nodesShared = methods.nodes.nodesShared;
 					nodeInCycle = methods.node.inCycle;
 					followModuleObject = methods.nodes.followModuleObject;
@@ -2418,7 +2420,12 @@ export function TrapsLayer(Base) {
 						return undefined;
 					}
 
-					if (wrapperInternal.mode === "lazy" && !wrapperInternal.state.materialized && !wrapperInternal.state.inFlight) {
+					if (
+						wrapperInternal.mode === "lazy" &&
+						!wrapperInternal.state.materialized &&
+						!wrapperInternal.state.inFlight &&
+						!reportWalkActive(wrapper.____slothlet)
+					) {
 						ownThen(wrapper.___materialize(), undefined, () => {});
 					}
 
@@ -2490,13 +2497,15 @@ export function TrapsLayer(Base) {
 							enforceReadGate(wrapper, prop, cachedValue, kept, access);
 							return cachedValue;
 						}
-						// If cached is a wrapper (proxy) in lazy mode that needs materialization, trigger it
+						// If cached is a wrapper (proxy) in lazy mode that needs materialization, trigger it — never inside a
+						// `slothlet.node()` path resolution: its reads start no load (#1533).
 						if (_cachedWrapper) {
 							const cachedWrapper = _cachedWrapper;
 							if (
 								cachedWrapper.____slothletInternal.mode === "lazy" &&
 								!cachedWrapper.____slothletInternal.state.materialized &&
-								!cachedWrapper.____slothletInternal.state.inFlight
+								!cachedWrapper.____slothletInternal.state.inFlight &&
+								!reportWalkActive(cachedWrapper.____slothlet)
 							) {
 								// Fire-and-forget — rejection suppressed to avoid unhandled-rejection event.
 								/* v8 ignore next */
@@ -2576,14 +2585,16 @@ export function TrapsLayer(Base) {
 								receiverIsForeign(wrapper, ____receiver) && cachedDesc2 !== undefined && typeof cachedDesc2.get === "function"
 									? FunctionMethods.call(cachedDesc2.get, ____receiver)
 									: wrapper[prop];
-							// If cached is a wrapper (proxy) in lazy mode that needs materialization, trigger it
+							// If cached is a wrapper (proxy) in lazy mode that needs materialization, trigger it — never inside a
+							// `slothlet.node()` path resolution: its reads start no load (#1533).
 							const _cachedWrapper4 = resolveWrapper(cached);
 							if (_cachedWrapper4) {
 								const cachedWrapper = _cachedWrapper4;
 								if (
 									cachedWrapper.____slothletInternal.mode === "lazy" &&
 									!cachedWrapper.____slothletInternal.state.materialized &&
-									!cachedWrapper.____slothletInternal.state.inFlight
+									!cachedWrapper.____slothletInternal.state.inFlight &&
+									!reportWalkActive(cachedWrapper.____slothlet)
 								) {
 									ownThen(cachedWrapper.___materialize(), undefined, () => {});
 								}
@@ -2619,9 +2630,10 @@ export function TrapsLayer(Base) {
 						// Trigger materialization if not started yet
 						// This ensures lazy wrappers start loading when their properties are accessed.
 						// Tests always reach this block via inFlight=true; the !inFlight sub-condition is
-						// never simultaneously true here, so ___materialize() is never called from this path.
+						// only reachable inside a `slothlet.node()` path resolution, whose reads start no
+						// load (#1533), so ___materialize() is never called from this path.
 						/* v8 ignore if */
-						if (!wrapperInternal.state.materialized && !wrapperInternal.state.inFlight) {
+						if (!wrapperInternal.state.materialized && !wrapperInternal.state.inFlight && !reportWalkActive(wrapper.____slothlet)) {
 							ownThen(wrapper.___materialize(), undefined, () => {});
 						}
 
