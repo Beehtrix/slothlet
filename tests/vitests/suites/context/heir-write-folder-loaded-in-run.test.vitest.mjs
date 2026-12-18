@@ -109,6 +109,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 		});
 		expect(got[0]).toBe(true);
 		expect(got.slice(1)).toEqual([true, 42, 5]);
+		expect(await api.o.alpha).toBe(5);
 	});
 
 	it.each([
@@ -141,6 +142,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			];
 		})();
 		expect(got).toEqual(twin);
+		expect(await api.o.alpha).toBe(5);
 	});
 
 	it("Reflect.set on the heir takes the write", async () => {
@@ -153,6 +155,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			return [made, Object.hasOwn(heir, "alpha"), heir.alpha, view.o.alpha];
 		});
 		expect(got).toEqual([true, true, 42, 5]);
+		expect(await api.o.alpha).toBe(5);
 	});
 
 	it("a write through the run's view at the member still answers as the node does", async () => {
@@ -186,6 +189,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			return issueWrite(view.o);
 		});
 		expect(got).toEqual(await issueExpected());
+		expect(await api.o.alpha).toBe(5);
 	});
 
 	it("a run nested in the one that loaded the folder: the write lands on the heir", async () => {
@@ -196,6 +200,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			return api.slothlet.context.scope({ context: {}, isolation: "partial", self: true, fn: (inner) => issueWrite(inner.o) });
 		});
 		expect(got).toEqual(await issueExpected());
+		expect(await api.o.alpha).toBe(5);
 	});
 
 	it("a member the node holds read-only keeps refusing, and a member it takes a write for lands on the heir, in the same run", async () => {
@@ -229,6 +234,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			return [locked, Object.hasOwn(heir, "locked"), folder.locked, Object.hasOwn(heir, "alpha"), heir.alpha, folder.alpha];
 		})();
 		expect(got).toEqual(twin);
+		expect(await api.o.alpha).toBe(5);
 	});
 
 	it("a node whose member is read-only in what it holds refuses the heir's write, as the twin does", async () => {
