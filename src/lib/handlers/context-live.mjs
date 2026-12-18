@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T05:04:32-08:00 (1797426272)
+ *	@Last modified time: 2026-12-17T19:49:34-08:00 (1797565774)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2201,14 +2201,19 @@ export class LiveContextManager {
 			// built for, or a helper file's importing modules, as the code's frames tell it (#597's author answer). The
 			// async runtime's ambient for such a job names no module, and the code is held to its definer alone; the
 			// registration resolver keeps it unattributable (see #registrationIdentity, which reads the same stack
-			// without a waiting set).
-			const orphanRecord = setToArray(waiting)[0]?.record ?? null;
-			if (orphanRecord?.wrapper) {
+			// without a waiting set). The definer answers for the job's own code: the outermost frame placed, the
+			// function the job started in — the frames inside it are helpers it called, and their definers stay in the
+			// answer's ceiling (#597). The answer reads frames, and frame-read answers are a provenance concern (#597's
+			// author answers live under provenance): with provenance off, code no call accounts for is refused, as it
+			// is without this answer.
+			const orphanEntry = setToArray(waiting)[0] ?? null;
+			const orphanRecord = orphanEntry?.record ?? null;
+			if (orphanRecord?.wrapper && orphanEntry.store?.slothlet?.config?.permissions?.caller?.provenance !== false) {
 				let first = null;
 				let ceiling = null;
 				let told = true;
-				for (let ofIndex = 0, ofList = running; ofIndex < ofList.length; ofIndex++) {
-					const answer = runtime_orphanDefiner({ wrapper: orphanRecord.wrapper }, ofList[ofIndex].frame);
+				for (let ofIndex = running.length - 1; ofIndex >= 0; ofIndex--) {
+					const answer = runtime_orphanDefiner({ wrapper: orphanRecord.wrapper }, running[ofIndex].frame);
 					if (!answer) {
 						told = false;
 						break;
