@@ -45,6 +45,14 @@ const ARROW_SOURCE = `export default (a) => a;
 export const extra = 1;
 `;
 
+const CLASS_SOURCE = `export default class Klass {
+	constructor(a) {
+		this.a = a;
+	}
+}
+export const extra = 1;
+`;
+
 const closers = {
 	freeze: (o) => Object.freeze(o),
 	seal: (o) => Object.seal(o),
@@ -93,6 +101,12 @@ beforeAll(() => {
 	writeFileSync(path.join(BASE, "arrow.mjs"), ARROW_SOURCE);
 	writeFileSync(path.join(BASE, "ns", "fnode.mjs"), FUNCTION_SOURCE);
 	writeFileSync(path.join(BASE, "ns", "sibling.mjs"), "export const other = 2;\n");
+	writeFileSync(path.join(BASE, "klass.mjs"), CLASS_SOURCE);
+	for (const key of ["prototype", "name", "length"]) {
+		mkdirSync(path.join(BASE, "m" + key, key), { recursive: true });
+		writeFileSync(path.join(BASE, "m" + key, "m" + key + ".mjs"), `export default function m${key}() {\n\treturn 1;\n}\n`);
+		writeFileSync(path.join(BASE, "m" + key, key, "get.mjs"), "export function get() {\n\treturn 1;\n}\n");
+	}
 });
 
 afterAll(() => {
@@ -117,3 +131,144 @@ describe.each(configs)("a callable node closed describes its own keys as a plain
 		});
 	});
 });
+
+const closerList = Object.entries(closers);
+
+// What a write or a definition does to a closed node and to the same plain function, in sloppy and strict code.
+// The test runner names an anonymous default export; the plain twin has the empty name.
+const named = (value) => (value === "__vite_ssr_export_default__" ? "" : value);
+const attempts = (o) => {
+	const out = {};
+	out.setLength = Reflect.set(o, "length", 9);
+	out.readLength = o.length;
+	out.defineLength = Reflect.defineProperty(o, "length", { value: 7 });
+	out.readLengthAfter = o.length;
+	out.setName = Reflect.set(o, "name", "other");
+	out.readName = named(o.name);
+	out.defineName = Reflect.defineProperty(o, "name", { value: "third" });
+	out.readNameAfter = named(o.name);
+	out.strictSet = (() => {
+		"use strict";
+		try {
+			o.length = 1;
+			return "no throw";
+		} catch (error) {
+			return error.constructor.name;
+		}
+	})();
+	out.strictName = (() => {
+		"use strict";
+		try {
+			o.name = "x";
+			return "no throw";
+		} catch (error) {
+			return error.constructor.name;
+		}
+	})();
+	out.descriptor = ["length", "name"].map((key) => {
+		const held = Object.getOwnPropertyDescriptor(o, key);
+		return [key, named(held.value), held.writable, held.configurable];
+	});
+	return out;
+};
+
+describe.each(configs)(
+	"writes and definitions of a closed callable node's length and name are as a plain function's ($mode, $runtime)",
+	({ mode, runtime }) => {
+		describe.each(closerList)("%s", (_name, close) => {
+			it.each(targets)("$label", async ({ kind, pick }) => {
+				const api = await slothlet({ base: BASE, mode, runtime, silent: true });
+				try {
+					await pick(api).extra;
+					const node = pick(api);
+					const twin = twinOf(kind);
+					close(node);
+					close(twin);
+					expect(attempts(node)).toEqual(attempts(twin));
+				} finally {
+					await api.shutdown();
+				}
+			});
+		});
+	}
+);
+
+describe.each(configs)(
+	"a closed class node and a call of a closed node are as a plain class's and function's ($mode, $runtime)",
+	({ mode, runtime }) => {
+		describe.each(closerList)("%s", (_name, close) => {
+			it("class node: shape, writes, construct", async () => {
+				const api = await slothlet({ base: BASE, mode, runtime, silent: true });
+				try {
+					await api.klass.extra;
+					const twin = class Klass {
+						constructor(a) {
+							this.a = a;
+						}
+					};
+					twin.extra = 1;
+					close(api.klass);
+					close(twin);
+					// A class node's own `prototype` stays writable, its documented shape; a plain class holds it read-only.
+					const classShape = (o) => {
+						const held = shape(o);
+						held.descriptors.prototype.writable = undefined;
+						return held;
+					};
+					expect(classShape(api.klass)).toEqual(classShape(twin));
+					expect(attempts(api.klass)).toEqual(attempts(twin));
+					expect(new api.klass(5).a).toBe(new twin(5).a);
+				} finally {
+					await api.shutdown();
+				}
+			});
+			it("function node: still called", async () => {
+				const api = await slothlet({ base: BASE, mode, runtime, silent: true });
+				try {
+					await api.fnode.extra;
+					close(api.fnode);
+					expect(await api.fnode(1, 2)).toBe(3);
+				} finally {
+					await api.shutdown();
+				}
+			});
+		});
+	}
+);
+
+describe.each(configs)(
+	"a member named prototype, name or length of a callable node is not pinned by preventExtensions ($mode, $runtime)",
+	({ mode, runtime }) => {
+		describe.each(["prototype", "name", "length"])("%s", (key) => {
+			it.each(["preventExtensions", "preventExtensions with a fixed member"])("%s", async (closerName) => {
+				const api = await slothlet({ base: BASE, mode, runtime, silent: true });
+				try {
+					const node = api["m" + key];
+					await node[key];
+					// An arrow function has no own prototype, so a member of that name is as configurable on it as on the node.
+					const twin = key === "prototype" ? () => {} : function twin() {};
+					Object.defineProperty(twin, key, { value: { get: 1 }, writable: true, enumerable: true, configurable: true });
+					twin.extra = 1;
+					Object.defineProperty(node, "extra", { value: 1, writable: true, enumerable: true, configurable: true });
+					if (closerName === "preventExtensions") {
+						Object.preventExtensions(node);
+						Object.preventExtensions(twin);
+					} else {
+						Object.defineProperty(node, key, { enumerable: true });
+						Object.defineProperty(twin, key, { enumerable: true });
+						Object.preventExtensions(node);
+						Object.preventExtensions(twin);
+					}
+					const held = Object.getOwnPropertyDescriptor(node, key);
+					const plain = Object.getOwnPropertyDescriptor(twin, key);
+					expect(held.configurable).toBe(plain.configurable);
+					expect(held.writable).toBe(plain.writable);
+					expect(Reflect.defineProperty(node, key, { value: 5 })).toBe(Reflect.defineProperty(twin, key, { value: 5 }));
+					expect(node[key]).toBe(twin[key]);
+				} finally {
+					await api.shutdown();
+				}
+			});
+		});
+	}
+);

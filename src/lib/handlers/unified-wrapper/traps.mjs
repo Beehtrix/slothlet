@@ -2273,6 +2273,17 @@ export function TrapsLayer(Base) {
 						!wrapper.___symbolOnImpl(prop)
 					)
 						return undefined;
+					// A closed function node's own `length` and `name` are read from the shell that holds them, as a sealed or frozen
+					// one already is: a definition of either lands there and reads back (#1634).
+					if (
+						(prop === "length" || prop === "name") &&
+						!memberShadowsWrapperProp &&
+						typeof target === "function" &&
+						!Reflect.isExtensible(target)
+					) {
+						const closedKey = Reflect.getOwnPropertyDescriptor(target, prop);
+						if (closedKey !== undefined && "value" in closedKey) return closedKey.value;
+					}
 					if (prop === "length" && !memberShadowsWrapperProp) {
 						// Return actual function length from impl
 						const impl = wrapperInternal.impl;
@@ -4318,6 +4329,12 @@ export function TrapsLayer(Base) {
 					// A member fixed read-only on a frozen shell takes no write, as on a frozen object: refused before the node's
 					// own state changes, so a read of it still answers what the shell holds (#667).
 					if (!Arrays.isArray(target) && isFixedReadOnly(target, prop)) return false;
+					// A closed function node holds its own `length` and `name` read-only yet configurable, so a write is refused
+					// as the function refuses it, before the node's own state changes (#1634).
+					if (typeof target === "function" && !Reflect.isExtensible(target)) {
+						const held = Reflect.getOwnPropertyDescriptor(target, prop);
+						if (held !== undefined && "value" in held && held.writable === false) return false;
+					}
 					// A callable `then` would make the node awaitable (#571), so assigning one is refused; a `then`
 					// holding data is an ordinary member and reads back.
 					if (prop === "then" && isAwaitableThen({ value })) {
@@ -5100,7 +5117,10 @@ export function TrapsLayer(Base) {
 							// closed: the first two stay read-only and configurable, `prototype` stays writable
 							// (a class node's documented shape) and is not configurable (#1634).
 							const functionOwnKey =
-								typeof target === "function" && (key === "length" || key === "name" || key === "prototype") && "value" in descriptor;
+								typeof target === "function" &&
+								(key === "length" || key === "name" || key === "prototype") &&
+								"value" in descriptor &&
+								!hasOwnMember(wrapper, key);
 							const isArrayAccessor = (Arrays.isArray(target) || frontsModuleObject) && !("value" in descriptor);
 							// Any other node's accessor, one a module exported or one defined on the node, stays the accessor it is, as
 							// closing an object keeps its getters and setters (#970): the halves the node describes, which run as the
