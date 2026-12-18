@@ -106,20 +106,37 @@ async function boot({ mode, runtime }) {
 }
 
 /**
- * A callable node the host only sealed or kept from growing reports its length and name as writable and its prototype as
- * configurable, where a plain function does not; that is the host's own answer, not the view's, so those attributes are left out of the rows
- * that compare a callable node closed that way.
+ * A callable node the host only sealed or kept from growing reports its length and name as writable and, kept from
+ * growing, its prototype as configurable, where a plain function does not (#1634). That is the host's own answer, so
+ * only the host's row leaves those attributes out when it compares against the plain twin; a run's view is compared
+ * against the host (partial isolation) or the plain twin (full isolation) with every attribute. A sealed host's
+ * prototype is non-configurable, as on the twin, so that attribute stays compared there.
  * @param {string} name - The node.
  * @param {string} closer - How the host closed it.
  * @param {object} seen - The shapes by member.
  * @returns {object} The shapes to compare.
  */
-function comparable(name, closer, seen) {
+function hostComparable(name, closer, seen) {
 	if (name !== "fnode" || closer === "freeze") return seen;
 	const kept = { ...seen };
 	for (const key of ["length", "name"]) kept[key] = { ...kept[key], writable: undefined };
-	kept.prototype = { ...kept.prototype, configurable: undefined };
+	if (closer !== "seal") kept.prototype = { ...kept.prototype, configurable: undefined };
 	return kept;
+}
+
+/**
+ * What a full-isolation view should answer: the plain twin's shapes. A sealed callable node's length and name are the
+ * one place the view still mirrors the host (writable true) rather than a plain function (#1634), so those two take the
+ * host's answer, and the row fails when the view stops mirroring it.
+ * @param {string} name - The node.
+ * @param {string} closer - How the host closed it.
+ * @param {object} twin - The twin's shapes.
+ * @param {object} host - The host's shapes.
+ * @returns {object} The shapes the view must give.
+ */
+function fullExpected(name, closer, twin, host) {
+	if (name !== "fnode" || closer !== "seal") return twin;
+	return { ...twin, length: host.length, name: host.name };
 }
 
 const TWINS = {
@@ -144,25 +161,28 @@ describe.each(CONFIGS)("a run's view of a closed node ($mode, $runtime)", (confi
 			const expected = () => {
 				const twin = TWINS[name]();
 				CLOSERS[closer](twin);
-				return comparable(name, closer, shapes(twin, keys));
+				return shapes(twin, keys);
 			};
 
 			it.each(["full", "partial"])("describes each member as the plain object does, isolation %s", async (isolation) => {
 				const api = await boot(config);
 				CLOSERS[closer](at(api));
+				const host = shapes(at(api), keys);
 				const seen = await api.slothlet.context.scope({
 					context: {},
 					isolation,
 					self: true,
-					fn: (view) => comparable(name, closer, shapes(at(view), keys))
+					fn: (view) => shapes(at(view), keys)
 				});
-				expect(seen).toEqual(expected());
-				expect(comparable(name, closer, shapes(at(api), keys))).toEqual(expected());
+				// Partial isolation mirrors the host (#1634 covers where the host differs from a plain object); full gives the plain answer.
+				expect(seen).toEqual(isolation === "partial" ? host : fullExpected(name, closer, expected(), host));
+				expect(hostComparable(name, closer, host)).toEqual(hostComparable(name, closer, expected()));
 			});
 
 			it("describes each member as the plain object does in a run nested in a run", async () => {
 				const api = await boot(config);
 				CLOSERS[closer](at(api));
+				const host = shapes(at(api), keys);
 				const seen = await api.slothlet.context.scope({
 					context: {},
 					isolation: "full",
@@ -173,12 +193,13 @@ describe.each(CONFIGS)("a run's view of a closed node ($mode, $runtime)", (confi
 							isolation: "full",
 							self: true,
 							fn: (inner) => ({
-								outer: comparable(name, closer, shapes(at(view), keys)),
-								inner: comparable(name, closer, shapes(at(inner), keys))
+								outer: shapes(at(view), keys),
+								inner: shapes(at(inner), keys)
 							})
 						})
 				});
-				expect(seen).toEqual({ outer: expected(), inner: expected() });
+				const want = fullExpected(name, closer, expected(), host);
+				expect(seen).toEqual({ outer: want, inner: want });
 			});
 
 			it("answers Object.isFrozen, isSealed and isExtensible as the plain object does", async () => {
