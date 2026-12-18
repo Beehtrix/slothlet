@@ -91,3 +91,55 @@ describe.each(MODES)("Permissions > first call that loads the target > $name (#1
 		expect(await drive("l5", "outside")).toBe(DENIED);
 	});
 });
+
+const DIR_FILES = path.resolve(HERE, "../../../../api_tests/api_test_1628_first_call_caller_files");
+
+const openFiles = async ({ mode, runtime }, rule) => {
+	api = await slothlet({
+		base: DIR_FILES,
+		silent: true,
+		mode,
+		runtime,
+		permissions: { policy: "allow", rules: [...BASE, rule] }
+	});
+	return api;
+};
+
+const answer = async (leaf) => {
+	try {
+		return await api.r[leaf]();
+	} catch (e) {
+		return e?.code ?? String(e?.message ?? e);
+	}
+};
+
+describe.each(MODES)("Permissions > first call, leaves in separate files > $name (#1628)", (config) => {
+	it("a deny on the target refuses a call whose run closed before it went through", async () => {
+		await openFiles(config, { caller: "**", target: "t.**", effect: "deny" });
+		expect(await answer("lateRunL5")).toBe(DENIED);
+		expect(await answer("lateRunL5")).toBe(DENIED);
+	});
+	for (const leaf of ["nested", "partial", "full", "timer", "chainRun"]) {
+		it(`${leaf} is refused on the first call and the next under a deny on a.l5`, async () => {
+			await openFiles(config, { caller: "a.l5", target: "t.**", effect: "deny" });
+			expect(await answer(leaf)).toBe(DENIED);
+			expect(await answer(leaf)).toBe(DENIED);
+		});
+	}
+	for (const leaf of ["chainRun", "nested"]) {
+		it(`${leaf} is allowed on the first call and the next under a deny on r.**`, async () => {
+			await openFiles(config, { caller: "r.**", target: "t.**", effect: "deny" });
+			expect(await answer(leaf)).toBe(42);
+			expect(await answer(leaf)).toBe(42);
+		});
+	}
+	const both = async () => {
+		await openFiles(config, { caller: "a.l5", target: "t.**", effect: "deny" });
+		expect(await answer("both")).toEqual([DENIED, 42]);
+		expect(await answer("both")).toEqual([DENIED, 42]);
+	};
+	// #1633: on the live runtime the second call in the same run answers the first call's denial.
+	const together = "two calls started together in one run are answered one by one under a deny on a.l5";
+	if (config.runtime === "live") it.todo(`${together} (#1633)`);
+	else it(together, both);
+});
