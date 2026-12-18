@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T01:22:14-08:00 (1797585734)
+ *	@Last modified time: 2026-12-18T03:08:30-08:00 (1797592110)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -15,15 +15,17 @@
 
 /**
  * @fileoverview Replacing or removing an object is refused when a deny covers a member it would take over, whether
- * that member is data or an accessor (#1472).
+ * that member is data or an accessor (#1472). A member a proxy answers for stays as it was: no trap of a module's own
+ * proxy runs in the write check, so replacing or removing a proxy under a deny on the accessor it answers is accepted.
  *
  * @description
  * Fixture `api_test_1472_object_replace`: `data.obj` is the issue's own shape (a file's default-export object holding a
  * data member `x` and a string-keyed accessor `sx`), `data.named` is the same exported by name, and `data.inst` is a
- * class instance holding own data members (`dx`, `list`) with an accessor `da` on its class. `mod` replaces and removes
- * each of them, through `self` or through a node it kept; `friend` does the same unnamed by the rules. A deny on a data
- * member refuses the replacement and the removal already; the same on an accessor member, and on the instance's data
- * members, has to refuse them too, and the object stays as it was.
+ * class instance holding own data members (`dx`, `list`) with an accessor `da` on its class. `data.prox` is a
+ * transparent proxy over a plain object that answers an accessor `answered` from its own traps. `mod` replaces and
+ * removes each of them, through `self` or through a node it kept; `friend` does the same unnamed by the rules. A deny
+ * on a data member refuses the replacement and the removal already; the same on an accessor member, and on the
+ * instance's data members, has to refuse them too, and the object stays as it was.
  * @module tests/vitests/suites/permissions/object-replace-member-deny
  */
 
@@ -148,6 +150,31 @@ describe.each(CONFIGS)("replacing an object under a member deny ($mode, $runtime
 			const api = await boot(config, deny(`data.${object.name}.${object.accessor}`));
 			const got = await answer(() => api.mod.drop(object.name, node.held));
 			expect([got, await unchanged(api, object.name, object.data)]).toEqual([DENIED, true]);
+		});
+	});
+
+	describe("a proxy answering an accessor", () => {
+		it("with no rule, the module replaces it", async () => {
+			const api = await boot(config, []);
+			await api.data.prox;
+			expect(await answer(() => api.mod.swap("prox"))).toBe("accepted");
+			expect(await api.data.prox.replaced).toBe(true);
+		});
+
+		it.each(NODES)("under a deny on the accessor it answers, replacing is accepted", async (node) => {
+			const api = await boot(config, deny("data.prox.answered"));
+			await api.data.prox;
+			const got = await answer(() => api.mod.swap("prox", node.held));
+			expect(got).toBe("accepted");
+			expect(await api.data.prox.replaced).toBe(true);
+		});
+
+		it.each(NODES)("under a deny on the accessor it answers, removing is accepted", async (node) => {
+			const api = await boot(config, deny("data.prox.answered"));
+			await api.data.prox;
+			const got = await answer(() => api.mod.drop("prox", node.held));
+			expect(got).toBe("accepted");
+			expect(await api.data.prox).toBeUndefined();
 		});
 	});
 });

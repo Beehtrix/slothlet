@@ -1111,8 +1111,10 @@ export class ApiManager extends ComponentBase {
 			}
 			if (nodeWrapper === null && !Arrays.isArray(node) && !this.#isPlainObject(node)) {
 				// A data value held as a plain value (an instance inside an object a node holds) is read whole as a value
-				// too, and its members are read through the node that wraps it, so they are held the same way (#1472). A
-				// proxy is introspected by none of it: asking what it holds runs its traps, which are module code.
+				// too, and the change takes the value itself over, so it is held to the read of it (#1472). Its members are
+				// not walked: only the replaced target's own data value is walked this way, and a data value nested one
+				// level down stays as it was (a known limit). A proxy is introspected by none of it: asking what it holds
+				// runs its traps, which are module code.
 				if (!util.types.isProxy(node)) this.#assertDataValueMembers(targetPath, node, filePath, check);
 				return;
 			}
@@ -1227,10 +1229,11 @@ export class ApiManager extends ComponentBase {
 		// The value's own members, and one the class behind an instance holds: its reads are decided at the member's path
 		// through the node, wherever it is held. The chain stops at a language prototype (a built-in's, or
 		// `Object.prototype` of any realm): its members are the language's, read as they are, and none of them is a
-		// member the change takes over.
+		// member the change takes over. A proxy answers every introspection from its traps, which are module code: what
+		// it holds is as unknown here as an accessor's value is, so the chain stops at one too.
 		for (
 			let holder = impl, depth = 0;
-			holder !== null && typeof holder === "object" && !isLanguagePrototype(holder) && depth < 64;
+			holder !== null && typeof holder === "object" && !isLanguagePrototype(holder) && !this.#isModuleProxy(holder) && depth < 64;
 			holder = Reflect.getPrototypeOf(holder), depth++
 		) {
 			listPush(holders, holder);
@@ -1270,8 +1273,10 @@ export class ApiManager extends ComponentBase {
 
 	/**
 	 * Whether a member the walk found held as an accessor is held by a descriptor it can see, of the node's own holders
-	 * or, on a plain object, one it inherits (#1472): a member a proxy answers for is held by none, and stays unchecked
-	 * as unknown. Every descriptor the walk reaches here holds an accessor, since #rawMember found no value.
+	 * or, on a plain object, one it inherits (#1472). A member a proxy answers for is held by no descriptor the walk
+	 * can see, as unknown here as an accessor's value is (`#rawMember` decides the same), and stays unchecked as it
+	 * was: no trap of a module's own proxy runs in a permission check, so a proxy holder or node answers false. Every
+	 * descriptor the walk reaches here holds an accessor, since #rawMember found no value.
 	 *
 	 * @param {Array<*>} holders - The node's own holders, as the walk collected them.
 	 * @param {string} key - The member.
@@ -1280,16 +1285,39 @@ export class ApiManager extends ComponentBase {
 	 * @private
 	 */
 	#accessorHeld(holders, key, node) {
+		if (this.#isModuleProxy(node)) return false;
 		for (let index = 0; index < holders.length; index++) {
 			const holder = holders[index];
 			if (holder === null || (typeof holder !== "object" && typeof holder !== "function")) continue;
+			if (this.#isModuleProxy(holder)) return false;
 			if (Reflect.getOwnPropertyDescriptor(holder, key) !== undefined) return true;
 		}
 		if (resolveWrapper(node) !== null || versionDispatcherRecord(node) !== null) return false;
 		for (let proto = Reflect.getPrototypeOf(node); proto !== null && proto !== Objects.prototype; proto = Reflect.getPrototypeOf(proto)) {
+			if (this.#isModuleProxy(proto)) break;
 			if (Reflect.getOwnPropertyDescriptor(proto, key) !== undefined) return true;
 		}
 		return false;
+	}
+
+	/**
+	 * Whether a value is a module's own proxy, whose traps are module code: `#rawMember` leaves what such a proxy holds
+	 * as unknown as an accessor's value is, and a permission check consults none of it. Slothlet's own nodes and
+	 * dispatchers are proxies too, and are resolved before this is asked.
+	 *
+	 * @param {*} value - The value.
+	 * @returns {boolean} Whether it is a module's own proxy.
+	 * @private
+	 */
+	#isModuleProxy(value) {
+		if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
+		return (
+			resolveWrapper(value) === null &&
+			value !== this.slothlet.api &&
+			versionDispatcherRecord(value) === null &&
+			!isFrameworkInternal(value) &&
+			util.types.isProxy(value)
+		);
 	}
 
 	/**
