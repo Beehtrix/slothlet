@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T13:29:20-08:00 (1797629360)
+ *	@Last modified time: 2026-12-18T13:45:58-08:00 (1797630358)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -27,7 +27,8 @@
  *
  * The deny stays at the object's path: a `:write` deny on the file node itself (`owner.data`) or on a file's default
  * export (`owner.settings`) does not cover what is beneath it — a write to a member of the export, or of a member of
- * the default export, goes through. Under the deny on the object, a write through a reference a module holds and one
+ * the default export, goes through, while a deny on a member of the default export itself still covers the writes
+ * into it and none beside it. Under the deny on the object, a write through a reference a module holds and one
  * through a run's view (full and partial isolation) stay refused, and a more specific allow on `config.a` decides its
  * own path: the member write goes through, a deeper write stays refused.
  * @module tests/vitests/suites/permissions/write-deny-members-1471
@@ -194,6 +195,14 @@ describe.each(matrix)(
 			await boot("owner.settings:write");
 			expect(await api.other.assignSettingsDeep()).toBe("ok");
 			expect(api.owner.settings.deep.b).toBe(2);
+		});
+
+		it("a deny on a member of the default export covers the writes into it, and none beside it", async () => {
+			await boot("owner.settings.deep:write");
+			expect(await api.other.assignSettings()).toBe("ok");
+			expect(api.owner.settings.a).toBe(2);
+			expect(await api.other.assignSettingsDeep()).toBe(DENIED);
+			expect(api.owner.settings.deep.b).toBe(1);
 		});
 	}
 );
