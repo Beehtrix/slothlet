@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-17T22:08:31-08:00 (1797574111)
+ *	@Last modified time: 2026-12-18T13:28:32-08:00 (1797629312)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -71,3 +71,30 @@ export const replace = () =>
 	attempt(() => {
 		self.owner.data.config = {};
 	});
+
+/** Replaces `config` wholesale with `{ a: 5 }`. */
+export const replaceConfigFive = () =>
+	attempt(() => {
+		self.owner.data.config = { a: 5 };
+	});
+
+/** Assigns a member of `settings` (its file's default export). */
+export const assignSettings = () =>
+	attempt(() => {
+		self.owner.settings.a = 2;
+	});
+
+/** Assigns a member of a member of `settings`. */
+export const assignSettingsDeep = () =>
+	attempt(() => {
+		self.owner.settings.deep.b = 2;
+	});
+
+/** Holds `config` across a turn, then assigns a member of it. */
+export const holdAssign = async () => {
+	const held = self.owner.data.config;
+	await Promise.resolve();
+	return attempt(() => {
+		held.a = 2;
+	});
+};

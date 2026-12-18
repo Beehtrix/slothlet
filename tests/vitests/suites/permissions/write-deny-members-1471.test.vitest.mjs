@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-17T22:08:31-08:00 (1797574111)
+ *	@Last modified time: 2026-12-18T13:29:20-08:00 (1797629360)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -24,6 +24,12 @@
  * `.**:write` refuses every one of them. The rows hold the `:write` deny to that coverage, the replace it already
  * refused, the same refusals under `.**:write`, and the host's own write outside the denied caller. Eager and lazy;
  * async and live (#1471).
+ *
+ * The deny stays at the object's path: a `:write` deny on the file node itself (`owner.data`) or on a file's default
+ * export (`owner.settings`) does not cover what is beneath it — a write to a member of the export, or of a member of
+ * the default export, goes through. Under the deny on the object, a write through a reference a module holds and one
+ * through a run's view (full and partial isolation) stay refused, and a more specific allow on `config.a` decides its
+ * own path: the member write goes through, a deeper write stays refused.
  * @module tests/vitests/suites/permissions/write-deny-members-1471
  */
 
@@ -135,3 +141,156 @@ describe.each(matrix)("a :write deny on an object covers its members > $mode / $
 		expect(readBack().a).toBe(2);
 	});
 });
+
+describe.each(matrix)(
+	"a :write deny on a file node or its default export covers only its own path > $mode / $runtime",
+	({ mode, runtime }) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.shutdown?.();
+			api = null;
+		});
+
+		/**
+		 * Boot the fixture with one deny rule for the writer module, and load the nodes the rows write through.
+		 * @param {string} target - The denied target path.
+		 * @returns {Promise<object>} The api.
+		 */
+		const boot = async (target) => {
+			api = await slothlet({
+				base: FIXTURE,
+				mode,
+				runtime,
+				silent: true,
+				permissions: { mode: "on", policy: "allow", rules: [{ caller: "other.**", target, effect: "deny" }] }
+			});
+			await api.owner.data.config;
+			await api.owner.settings;
+			await api.other;
+			return api;
+		};
+
+		it("a deny on the file node leaves a write to a member of its export open", async () => {
+			await boot("owner.data:write");
+			expect(await api.other.assign()).toBe("ok");
+			expect(api.owner.data.config.a).toBe(2);
+			expect(api.owner.data.config.deep.b).toBe(1);
+		});
+
+		it("a deny on the file node leaves replacing its export open", async () => {
+			await boot("owner.data:write");
+			expect(await api.other.replaceConfigFive()).toBe("ok");
+			expect(api.owner.data.config.a).toBe(5);
+		});
+
+		it("a deny on a file's default export leaves a write to its member open", async () => {
+			await boot("owner.settings:write");
+			expect(await api.other.assignSettings()).toBe("ok");
+			expect(api.owner.settings.a).toBe(2);
+		});
+
+		it("a deny on a file's default export leaves a write beneath its member open", async () => {
+			await boot("owner.settings:write");
+			expect(await api.other.assignSettingsDeep()).toBe("ok");
+			expect(api.owner.settings.deep.b).toBe(2);
+		});
+	}
+);
+
+describe.each(matrix)(
+	"under a deny on the data object a held reference and a run view stay refused > $mode / $runtime",
+	({ mode, runtime }) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.shutdown?.();
+			api = null;
+		});
+
+		/**
+		 * Boot the fixture with the deny rule on the data object, and load the nodes the rows write through.
+		 * @returns {Promise<object>} The api.
+		 */
+		const boot = async () => {
+			api = await slothlet({
+				base: FIXTURE,
+				mode,
+				runtime,
+				silent: true,
+				permissions: { mode: "on", policy: "allow", rules: [{ caller: "other.**", target: "owner.data.config:write", effect: "deny" }] }
+			});
+			await api.owner.data.config;
+			await api.other;
+			return api;
+		};
+
+		it("a write through a held reference is refused", async () => {
+			await boot();
+			expect(await api.other.holdAssign()).toBe(DENIED);
+			expect(api.owner.data.config.a).toBe(1);
+			expect(api.owner.data.config.deep.b).toBe(1);
+		});
+
+		it("a write through a run's view under full isolation is refused", async () => {
+			await boot();
+			const report = await api.slothlet.context.scope({ context: {}, isolation: "full", fn: () => api.other.assign() });
+			expect(report).toBe(DENIED);
+			expect(api.owner.data.config.a).toBe(1);
+			expect(api.owner.data.config.deep.b).toBe(1);
+		});
+
+		it("a write through a run's view under partial isolation is refused", async () => {
+			await boot();
+			const report = await api.slothlet.context.scope({ context: {}, isolation: "partial", fn: () => api.other.assign() });
+			expect(report).toBe(DENIED);
+			expect(api.owner.data.config.a).toBe(1);
+			expect(api.owner.data.config.deep.b).toBe(1);
+		});
+	}
+);
+
+describe.each(matrix)(
+	"a more specific allow beneath a deny on the data object decides its own path > $mode / $runtime",
+	({ mode, runtime }) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.shutdown?.();
+			api = null;
+		});
+
+		/**
+		 * Boot the fixture with the deny on the data object and the allow on its member `a`, and load the nodes the rows
+		 * write through.
+		 * @returns {Promise<object>} The api.
+		 */
+		const boot = async () => {
+			api = await slothlet({
+				base: FIXTURE,
+				mode,
+				runtime,
+				silent: true,
+				permissions: {
+					mode: "on",
+					policy: "allow",
+					rules: [
+						{ caller: "other.**", target: "owner.data.config:write", effect: "deny" },
+						{ caller: "other.**", target: "owner.data.config.a:write", effect: "allow" }
+					]
+				}
+			});
+			await api.owner.data.config;
+			await api.other;
+			return api;
+		};
+
+		it("the allowed member write goes through and a deeper write stays refused", async () => {
+			await boot();
+			expect(await api.other.assign()).toBe("ok");
+			expect(api.owner.data.config.a).toBe(2);
+			expect(await api.other.nested()).toBe(DENIED);
+			expect(api.owner.data.config.deep.b).toBe(1);
+		});
+	}
+);
