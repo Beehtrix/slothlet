@@ -76,3 +76,34 @@ export function readHooked() {
 export function readAssigned() {
 	return attempt(() => (self.assigned ? self.assigned.v : "MISSING"));
 }
+
+/**
+ * Arm a `:before` hook on `leaf.defineAcc` whose handler defines a member at the top of the api it was handed and
+ * deletes it through the same view. Registered with `pin: false`, so the handler runs as the ambient (host) context
+ * when the host fires the hook (#1483).
+ * @returns {string} `"done"`, or the error code it was refused with.
+ * @example
+ * armDel(); // "done"
+ */
+export function armDel() {
+	return attempt(() => {
+		self.slothlet.hook.on(
+			"leaf.defineAcc:before",
+			({ api }) => {
+				Object.defineProperty(api, "viewDel", { value: { v: 76 }, writable: true, enumerable: true, configurable: true });
+				delete api.viewDel;
+			},
+			{ pin: false }
+		);
+	});
+}
+
+/**
+ * Read the member the hook view's handler defined and deleted, which the host may have re-created.
+ * @returns {number|string} What it holds, or the error code the read was refused with.
+ * @example
+ * readViewDel(); // 76
+ */
+export function readViewDel() {
+	return attempt(() => (self.viewDel ? self.viewDel.v : "MISSING"));
+}

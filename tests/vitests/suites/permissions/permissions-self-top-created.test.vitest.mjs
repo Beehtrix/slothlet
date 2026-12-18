@@ -24,8 +24,9 @@
  *
  * The rows here are the issue's: an accessor defined at the top of `self` is read, written (its setter runs) and
  * deleted by its creator; an object assigned and one defined with a value descriptor are read; the same members on
- * one of the module's own nodes are reached, as they always were; an explicit deny still wins; and a deleted
- * created member can be created again as its creator's.
+ * one of the module's own nodes are reached, as they always were; an explicit deny still wins; a deleted created
+ * member can be created again as its creator's; and once the host deletes a created member, the module no longer
+ * reads what the host puts in its place — the same through an unpinned hook whose handler deletes through its view.
  *
  * Fixture: `api_tests/api_test_self_top_owner` — the base module is `api_test_self_top_owner/api`.
  */
@@ -110,6 +111,35 @@ describe.each(CONFIGS)("members a module creates at the top of self — $mode / 
 		expect(withSuppressedSlothletErrorOutputSync(() => api.leaf.read("acc"))).toBe(1);
 	});
 
+	it("answers PERMISSION_DENIED when the host deletes a member the module defined and re-defines it", async () => {
+		await load();
+		expect(api.leaf.defineAcc2()).toBe("done");
+		// The host takes the member the module created away and puts its own value where it was: nothing is left of
+		// the module's creation to own, so its read of what the host put there is refused.
+		delete api.acc2;
+		Object.defineProperty(api, "acc2", { value: { v: 99 }, writable: true, enumerable: true, configurable: true });
+		expect(withSuppressedSlothletErrorOutputSync(() => api.leaf.read("acc2"))).toBe("PERMISSION_DENIED");
+	});
+
+	it("answers PERMISSION_DENIED when the host deletes a member the module assigned and re-assigns it", async () => {
+		await load();
+		expect(api.leaf.assignMade2()).toBe("done");
+		delete api.made2;
+		api.made2 = { v: 98 };
+		expect(withSuppressedSlothletErrorOutputSync(() => api.leaf.read("made2"))).toBe("PERMISSION_DENIED");
+	});
+
+	it("drops the record of a member the module created on a node when the host deletes it", async () => {
+		await load({ ...DENY_OWNER }, { diagnostics: true });
+		expect(withSuppressedSlothletErrorOutputSync(() => api.own.write())).toBe("done");
+		expect(api.slothlet.diag.owner.get("own.node.box.acc")?.has("base_slothlet") ?? false).toBe(true);
+		// The host takes the member away: nothing is left of the module's creation to own, so the record of it is
+		// dropped, as a delete at the top of `self` drops it. What the module reads of the node itself follows from
+		// its ownership of the node, which the delete does not touch.
+		delete api.own.node.box.acc;
+		expect(api.slothlet.diag.owner.get("own.node.box.acc")?.has("base_slothlet") ?? false).toBe(false);
+	});
+
 	it("owns the member its unpinned hook handler defined at the top of the api the hook hands it", async () => {
 		// The handler registers against a path the built-in baseline would refuse it: the rule lets it arm the hook.
 		await load(
@@ -135,5 +165,20 @@ describe.each(CONFIGS)("members a module creates at the top of self — $mode / 
 		expect(api.hook.arm()).toBe("done");
 		expect(api.leaf.defineAcc()).toBe("done");
 		expect(withSuppressedSlothletErrorOutputSync(() => api.hook.readAssigned())).toBe(4);
+	});
+
+	it("answers PERMISSION_DENIED when the host re-creates a member the hook view's handler deleted", async () => {
+		await load(
+			{ ...DENY_OWNER, rules: [{ caller: "hook.**", target: "leaf.defineAcc:before", effect: "allow" }] },
+			{
+				hook: { enabled: true, pin: false }
+			}
+		);
+		expect(api.hook.armDel()).toBe("done");
+		// The handler defined `viewDel` at the top of the api it was handed and deleted it through the same view; the
+		// host then puts its own value where it was, which the hook's reader may not read.
+		expect(api.leaf.defineAcc()).toBe("done");
+		api.viewDel = { v: 77 };
+		expect(withSuppressedSlothletErrorOutputSync(() => api.hook.readViewDel())).toBe("PERMISSION_DENIED");
 	});
 });

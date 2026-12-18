@@ -72,8 +72,34 @@ export function defineGiven() {
 }
 
 /**
+ * Define an object member with a value descriptor at the top of `self`, as `defineGiven` does, under a name the
+ * host may take away and re-create (#1483).
+ * @returns {string} `"done"`, or the error code it was refused with.
+ * @example
+ * defineAcc2(); // "done"
+ */
+export function defineAcc2() {
+	return attempt(() => {
+		Object.defineProperty(self, "acc2", { value: { v: 1 }, writable: true, enumerable: true, configurable: true });
+	});
+}
+
+/**
+ * Assign an object member at the top of `self`, as `assignMade` does, under a name the host may take away and
+ * re-create (#1483).
+ * @returns {string} `"done"`, or the error code it was refused with.
+ * @example
+ * assignMade2(); // "done"
+ */
+export function assignMade2() {
+	return attempt(() => {
+		self.made2 = { v: 1 };
+	});
+}
+
+/**
  * Read a member created at the top of `self`.
- * @param {string} name - `"acc"`, `"made"` or `"given"`.
+ * @param {string} name - `"acc"`, `"made"`, `"given"`, `"acc2"` or `"made2"`.
  * @returns {string|number} What it holds, or the error code the read was refused with.
  * @example
  * read("acc"); // 1
@@ -82,6 +108,8 @@ export function read(name) {
 	return attempt(() => {
 		if (name === "acc") return self.acc;
 		if (name === "made") return self.made.v;
+		if (name === "acc2") return self.acc2.v;
+		if (name === "made2") return self.made2.v;
 		return self.given.v;
 	});
 }
