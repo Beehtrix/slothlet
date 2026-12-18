@@ -110,6 +110,7 @@ const {
 	selfModuleReader,
 	unwrapSelfView,
 	dataReadOptions,
+	isTerminalData,
 	releaseModuleMakers,
 	releaseReplacedSubtree,
 	dropLeafFileRefsSubtree,
@@ -1104,17 +1105,18 @@ export class ApiManager extends ComponentBase {
 			const nodeWrapper = resolveWrapper(node);
 			if (nodeWrapper !== null && this.#holdsDataValue(nodeWrapper)) {
 				// A node holding a data value (a Buffer, a typed array, a Date, a Map, an instance) is read whole as a value,
-				// but its members are read through the node's gate and a deny names them for reads (#1472): the change takes
-				// them over, so each is held to the read of it, as a write to the member itself is.
+				// but a member a class instance behind it holds is read through the node's gate and a deny names it for reads
+				// (#1472): the change takes it over, so each is held to the read of it, as a write to the member itself is. A
+				// terminal data value holds no gated member beneath it (see #assertDataValueMembers).
 				this.#assertDataValueMembers(targetPath, nodeWrapper, filePath, check);
 				return;
 			}
 			if (nodeWrapper === null && !Arrays.isArray(node) && !this.#isPlainObject(node)) {
 				// A data value held as a plain value (an instance inside an object a node holds) is read whole as a value
-				// too, and the change takes the value itself over, so it is held to the read of it (#1472). Its members are
-				// not walked: only the replaced target's own data value is walked this way, and a data value nested one
-				// level down stays as it was (a known limit). A proxy is introspected by none of it: asking what it holds
-				// runs its traps, which are module code.
+				// too, and the change takes the value itself over, so it is held to the read of it (#1472). Only a member a
+				// class instance behind it holds is walked; a terminal data value's members are the language's and its own
+				// internals, and a data value nested one level down stays as it was (a known limit). A proxy is
+				// introspected by none of it: asking what it holds runs its traps, which are module code.
 				if (!util.types.isProxy(node)) this.#assertDataValueMembers(targetPath, node, filePath, check);
 				return;
 			}
@@ -1200,7 +1202,9 @@ export class ApiManager extends ComponentBase {
 	 * to the read of it. A data value is read whole as a value, but its members are read through the node's gate: an
 	 * accessor's read and a terminal data member's are decided at the member's own path, and a plain object or array
 	 * member's beneath it, so each is checked as reading it would be. A public function member is read whole with the
-	 * value, as the gate reads it, and is not checked.
+	 * value, as the gate reads it, and is not checked. A terminal data value the change takes over (a Buffer, a typed
+	 * array, a Date, a Map, a Promise, an Error) is read whole at its own path — the gate decides no separate read of a
+	 * member of it — so nothing beneath it is checked; only a class instance's members are.
 	 *
 	 * @param {string} targetPath - The value's api path.
 	 * @param {*} node - The value, as a node's wrapper holds it or as the value itself.
@@ -1215,6 +1219,12 @@ export class ApiManager extends ComponentBase {
 		const raw = resolveWrapper(node);
 		const impl = raw ? raw.____slothletInternal.impl : node;
 		if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return;
+		// A terminal data value (a Buffer, a typed array, a Date, a Map, a Promise, an Error, …) is read whole at its own
+		// path: the read gate decides no separate read of a member of it — a member read off the view it hands is
+		// decided at the value's own path (see selfDataView) — so the change takes over no gated member beneath it, and
+		// its members are the language's and the value's own internals. A class instance is not terminal data: its
+		// members are gated at the member's own path through the member view, and the change takes them over.
+		if (isTerminalData(impl)) return;
 		const childFile = raw?.____slothletInternal.filePath ?? filePath;
 		const keys = new Set();
 		const holders = [];
