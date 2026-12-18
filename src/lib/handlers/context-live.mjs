@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-17T19:49:34-08:00 (1797565774)
+ *	@Last modified time: 2026-12-17T20:11:29-08:00 (1797567089)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2204,11 +2204,15 @@ export class LiveContextManager {
 			// without a waiting set). The definer answers for the job's own code: the outermost frame placed, the
 			// function the job started in — the frames inside it are helpers it called, and their definers stay in the
 			// answer's ceiling (#597). The answer reads frames, and frame-read answers are a provenance concern (#597's
-			// author answers live under provenance): with provenance off, code no call accounts for is refused, as it
-			// is without this answer.
+			// author answers live under provenance): with the permission system off, or provenance off, code no call
+			// accounts for is refused, as it is without this answer.
 			const orphanEntry = setToArray(waiting)[0] ?? null;
 			const orphanRecord = orphanEntry?.record ?? null;
-			if (orphanRecord?.wrapper && orphanEntry.store?.slothlet?.config?.permissions?.caller?.provenance !== false) {
+			if (
+				orphanRecord?.wrapper &&
+				orphanEntry.store?.slothlet?.handlers?.permissionManager?.isEnabled?.() &&
+				orphanEntry.store?.slothlet?.config?.permissions?.caller?.provenance !== false
+			) {
 				let first = null;
 				let ceiling = null;
 				let told = true;
