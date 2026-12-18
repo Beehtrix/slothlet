@@ -76,7 +76,7 @@ async function issueWrite(folder) {
 	await folder;
 	await folder.alpha;
 	const heir = Object.create(folder);
-	heir.alpha = 5;
+	heir.alpha = 42;
 	return [Object.hasOwn(heir, "alpha"), heir.alpha, folder.alpha, folder.beta()];
 }
 
@@ -88,7 +88,7 @@ const issueExpected = () => issueWrite(makeFolder());
 
 describe.each(CONFIGS)("a write through an object inheriting from a folder a run loaded ($mode, $runtime)", (config) => {
 	it("plain JS takes the write on the heir and leaves the folder as it was", async () => {
-		expect(await issueExpected()).toEqual([true, 5, 5, "beta"]);
+		expect(await issueExpected()).toEqual([true, 42, 5, "beta"]);
 	});
 
 	it("the folder awaited first: the write lands on the heir", async () => {
@@ -104,11 +104,11 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			await view.o.alpha;
 			const heir = Object.create(view.o);
 			const described = Reflect.getOwnPropertyDescriptor(view.o, "alpha");
-			heir.alpha = 5;
+			heir.alpha = 42;
 			return [described?.writable, Object.hasOwn(heir, "alpha"), heir.alpha, view.o.alpha];
 		});
 		expect(got[0]).toBe(true);
-		expect(got.slice(1)).toEqual([true, 5, 5]);
+		expect(got.slice(1)).toEqual([true, 42, 5]);
 	});
 
 	it.each([
@@ -121,7 +121,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			await view.o;
 			await view.o[prop];
 			const heir = Object.create(view.o);
-			heir[prop] = prop === "deep" ? { gamma: 1 } : 5;
+			heir[prop] = prop === "deep" ? { gamma: 1 } : prop === "alpha" ? 42 : 5;
 			return [
 				Object.hasOwn(heir, prop),
 				heir[prop],
@@ -132,7 +132,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 		const twin = (() => {
 			const folder = makeFolder();
 			const heir = Object.create(folder);
-			heir[prop] = prop === "deep" ? { gamma: 1 } : 5;
+			heir[prop] = prop === "deep" ? { gamma: 1 } : prop === "alpha" ? 42 : 5;
 			return [
 				Object.hasOwn(heir, prop),
 				heir[prop],
@@ -149,10 +149,10 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			await view.o;
 			await view.o.alpha;
 			const heir = Object.create(view.o);
-			const made = Reflect.set(heir, "alpha", 5);
+			const made = Reflect.set(heir, "alpha", 42);
 			return [made, Object.hasOwn(heir, "alpha"), heir.alpha, view.o.alpha];
 		});
-		expect(got).toEqual([true, true, 5, 5]);
+		expect(got).toEqual([true, true, 42, 5]);
 	});
 
 	it("a write through the run's view at the member still answers as the node does", async () => {
@@ -212,7 +212,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			} catch (error) {
 				locked = error.constructor.name;
 			}
-			heir.alpha = 5;
+			heir.alpha = 42;
 			return [locked, Object.hasOwn(heir, "locked"), view.o.locked, Object.hasOwn(heir, "alpha"), heir.alpha, view.o.alpha];
 		});
 		const twin = (() => {
@@ -225,7 +225,7 @@ describe.each(CONFIGS)("a write through an object inheriting from a folder a run
 			} catch (error) {
 				locked = error.constructor.name;
 			}
-			heir.alpha = 5;
+			heir.alpha = 42;
 			return [locked, Object.hasOwn(heir, "locked"), folder.locked, Object.hasOwn(heir, "alpha"), heir.alpha, folder.alpha];
 		})();
 		expect(got).toEqual(twin);
