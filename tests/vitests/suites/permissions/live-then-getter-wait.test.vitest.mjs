@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T05:06:55-08:00 (1797426415)
+ *	@Last modified time: 2026-12-18T15:32:27-08:00 (1797636747)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -62,7 +62,8 @@ function write(file, lines) {
 
 // The returning module's file. `attempt` is the code under test: what a module's code does with `self` while the engine
 // runs its `then` getter. Every outcome is pushed on `globalThis.__lr` as one line, so a refusal and a result read the
-// same way.
+// same way. Each reaction's promise is pushed on `globalThis.__lrChains`, so the test can wait for the reactions
+// themselves instead of waiting out a clock.
 const ACT = [
 	'import { self } from "@cldmv/slothlet/runtime";',
 	"const log = (line) => globalThis.__lr.push(line);",
@@ -72,17 +73,17 @@ const ACT = [
 	"\ttry {",
 	'\t\tif (op === "call") {',
 	// A call made right there.
-	'\t\t\tPromise.resolve(self.v.vault.secret("chosen")).then(done(op), fail(op));',
+	'\t\t\tglobalThis.__lrChains?.push(Promise.resolve(self.v.vault.secret("chosen")).then(done(op), fail(op)));',
 	'\t\t} else if (op === "ref") {',
 	// The function passed on by itself: the promise job calls it.
 	"\t\t\tconst ref = self.v.vault.secret;",
-	'\t\t\tPromise.resolve("chosen").then(ref).then(done(op), fail(op));',
+	'\t\t\tglobalThis.__lrChains?.push(Promise.resolve("chosen").then(ref).then(done(op), fail(op)));',
 	'\t\t} else if (op === "arrow") {',
 	// The function called in an arrow of the module's own.
 	"\t\t\tconst ref = self.v.vault.secret;",
-	'\t\t\tPromise.resolve().then(() => ref("chosen")).then(done(op), fail(op));',
+	'\t\t\tglobalThis.__lrChains?.push(Promise.resolve().then(() => ref("chosen")).then(done(op), fail(op)));',
 	'\t\t} else if (op === "read") {',
-	"\t\t\tPromise.resolve(self.v.vault.token).then(done(op), fail(op));",
+	"\t\t\tglobalThis.__lrChains?.push(Promise.resolve(self.v.vault.token).then(done(op), fail(op)));",
 	'\t\t} else if (op === "write") {',
 	'\t\t\tself.v.vault.token = "written";',
 	'\t\t\tlog("write ok");',
@@ -126,23 +127,33 @@ beforeAll(() => {
 		"export async function pass(module, shape, op) {",
 		"\treturn self[module].act.make(shape, op);",
 		"}",
-		"// Another call that is still waiting while the host reads.",
+		// Another call that is still waiting while the host reads. The test arms the gate before it opens the call
+		// and resolves it when the state it needs is reached; with the gate unarmed the leaf returns at once, which
+		// is what the warm-up calls rely on.
 		"export async function slow() {",
-		"\tawait new Promise((resolve) => setTimeout(resolve, 30));",
+		"\tif (globalThis.__slowHold) {",
+		"\t\tglobalThis.__slowEnter?.();",
+		"\t\tawait new Promise((resolve) => globalThis.__slowHold.push(resolve));",
+		"\t}",
 		"\treturn 1;",
-		"}"
+		"}",
+		// A plain leaf the pair rows call to fire the root-view hook before the getter of a later call runs.
+		"export function load() {}"
 	]);
 	write("e/act.mjs", ACT);
 	write("c/act.mjs", ACT);
-	// The module the two-instance rows use: it registers an after hook on the returning leaf and keeps the root
-	// view the payload hands it, so a getter job of its own can write a root member through that view.
+	// The module the two-instance rows use: it registers an after hook on a plain leaf the test calls before the
+	// getter's own call, and keeps the root view the payload hands it, so a getter job of its own can write a root
+	// member through that view. The handler resolves the test's gate, so the test waits for the view to be armed
+	// instead of waiting out a clock.
 	write("r/act.mjs", [
 		'import { self } from "@cldmv/slothlet/runtime";',
 		"const log = (line) => globalThis.__lr.push(line);",
 		"export function arm() {",
-		'\tself.slothlet.hook.on("f.act.pass:after", ({ api }) => {',
+		'\tself.slothlet.hook.on("f.act.load:after", ({ api }) => {',
 		"\t\tglobalThis.__rv = api;",
 		'\t\tlog("hook armed " + (api ? "view" : "nothing"));',
+		"\t\tglobalThis.__rvArmed?.();",
 		"\t});",
 		"}",
 		"function attempt(op) {",
@@ -173,7 +184,11 @@ beforeAll(() => {
 afterAll(() => {
 	rmSync(ROOT, { recursive: true, force: true });
 	delete globalThis.__lr;
+	delete globalThis.__lrChains;
 	delete globalThis.__rv;
+	delete globalThis.__rvArmed;
+	delete globalThis.__slowHold;
+	delete globalThis.__slowEnter;
 });
 
 // Policy deny: only `c` may reach `v`. Policy allow: only `e` is denied `v`. In both, `e` and `c` are reached by everyone.
@@ -202,15 +217,15 @@ const HOOKS = {
 // registers.
 const ALLOW_HOOKS = ["none", "sync"];
 
-// The two-instance rows' policy: the deny policy's rules, with the after hook on the returning leaf allowed,
-// so the root-view row's handler can arm and fire.
+// The two-instance rows' policy: the deny policy's rules, with the after hook on the plain leaf the root-view
+// row's handler arms on allowed to fire.
 const PAIR_POLICY = {
 	mode: "on",
 	policy: "deny",
 	rules: [
 		{ caller: "c.**", target: "v.**", effect: "allow" },
 		{ caller: "**", target: "{e,c,r}.act.*", effect: "allow" },
-		{ caller: "**", target: "f.act.pass:hook", effect: "allow" }
+		{ caller: "**", target: "f.act.load:hook", effect: "allow" }
 	]
 };
 
@@ -222,7 +237,6 @@ const PLACES = {
 };
 
 const OPS = ["call", "ref", "arrow", "read", "write"];
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * A running instance with the two returning modules mounted, the hook registered and the files the cells need loaded.
@@ -253,13 +267,12 @@ async function build({ runtime, mode, hook, policy }) {
 }
 
 /**
- * Wait for the first outcome line, then a moment for any later one.
+ * Wait for every reaction the getter's code registered: each attempt hands its reaction's promise to the test, so
+ * the outcomes are all in by the time this returns, with no clock to wait out.
  * @returns {Promise<void>}
  */
-async function settle() {
-	const end = Date.now() + 500;
-	while (globalThis.__lr.length === 0 && Date.now() < end) await sleep(5);
-	await sleep(5);
+async function flushReactions() {
+	await Promise.allSettled(globalThis.__lrChains ?? []);
 }
 
 /**
@@ -277,6 +290,10 @@ async function settle() {
  */
 async function drive(api, { module, shape, op, place, wait }) {
 	globalThis.__lr = [];
+	globalThis.__lrChains = [];
+	// When a call has to be waiting while the host reads, the test arms the fixture's gate first and resolves it
+	// after the getter's own call has run, so the call is held for the whole read.
+	if (wait) globalThis.__slowHold = [];
 	const body = async () => {
 		let pending;
 		if (shape === "direct") {
@@ -286,10 +303,16 @@ async function drive(api, { module, shape, op, place, wait }) {
 			if (wait) pending = api.f.act.slow();
 			await api.f.act.pass(module, shape, op);
 		}
-		await pending;
+		if (wait) {
+			const holds = globalThis.__slowHold;
+			delete globalThis.__slowHold;
+			for (const release of holds) release();
+			await pending;
+		}
 	};
 	await PLACES[place](api, body);
-	await settle();
+	await flushReactions();
+	delete globalThis.__lrChains;
 	// The engine may run the getter more than once for one return (its own settle check and the chain's adoptions), so
 	// each distinct outcome counts once. The caller is named by its module only (`caller.path` is a list), and a refused
 	// write by the fact that it was refused (a write of the engine-run getter is held to the reader outside any call).
@@ -366,17 +389,24 @@ describe("Permissions > a then getter the engine runs while a call waits answers
 
 describe("Permissions > a then getter the engine runs while two instances hold waiting calls (live)", () => {
 	/**
-	 * Two instances of the cell fixture, each with an open `run()` whose body holds a suspended call. This
-	 * instance's `run()` is opened first, so the waiting set the live walk reads starts with its call — the
-	 * definer the walk answers the getter job with is told from its frames against that call's instance. The
-	 * several families defeat the active-field early return, so the walk answers from the stack.
+	 * Two instances of the cell fixture, each with an open `run()` whose body holds a suspended call. The runs open
+	 * in the row's order, so the waiting set the live walk reads starts with the call of the instance that opened
+	 * first — the definer the walk answers the getter job with is told from its frames against that call's
+	 * instance. The several families defeat the active-field early return, so the walk answers from the stack.
+	 *
+	 * Every wait is a gate the test controls: the run bodies park the fixture's `slow` on a gate the test resolves
+	 * once both are held (so the getter of the pass call runs while both calls wait), and the root-view row waits
+	 * for the hook handler to resolve its gate before it opens the getter's call, so the view is armed before the
+	 * getter runs. The reactions the getter's code registers are awaited through their own promises.
 	 * @param {string} runtime - `"live"` or `"async"`.
 	 * @param {string} module - The module whose getter the engine runs (`"e"` or `"r"`).
 	 * @param {string} op - What the getter's code does.
+	 * @param {string} order - `"first"` opens the first instance's `run()` first, `"second"` the second's.
 	 * @returns {Promise<string[]>} The distinct outcome lines.
 	 */
-	async function drivePair(runtime, module, op) {
+	async function drivePair(runtime, module, op, order) {
 		globalThis.__lr = [];
+		globalThis.__lrChains = [];
 		const buildInstance = async () => {
 			const api = await slothlet({
 				base: path.join(ROOT, "api"),
@@ -398,38 +428,69 @@ describe("Permissions > a then getter the engine runs while two instances hold w
 		const first = await buildInstance();
 		const second = await buildInstance();
 		try {
-			if (module === "r") await first.r.act.arm();
-			const runFirst = first.slothlet.context.run({}, async () => {
-				await first.f.act.slow();
+			if (module === "r") {
+				// Fire the hook on a plain leaf first, so the view the handler keeps is armed before the getter of
+				// the pass call runs, whatever order the engine reaches them in.
+				const armed = new Promise((resolve) => {
+					globalThis.__rvArmed = resolve;
+				});
+				await first.r.act.arm();
+				await first.f.act.load();
+				await armed;
+				delete globalThis.__rvArmed;
+			}
+			// Arm the fixture's gate and open the two runs in the row's order; the fixture signals each body parked,
+			// and the test waits until both are held before it reads.
+			globalThis.__slowHold = [];
+			let resolveHeld;
+			const held = new Promise((resolve) => {
+				resolveHeld = resolve;
 			});
-			const runSecond = second.slothlet.context.run({}, async () => {
-				await second.f.act.slow();
-			});
-			await sleep(10);
+			let heldCount = 0;
+			globalThis.__slowEnter = () => {
+				heldCount += 1;
+				if (heldCount === 2) resolveHeld();
+			};
+			const openRun = (api) =>
+				api.slothlet.context.run({}, async () => {
+					await api.f.act.slow();
+				});
+			const heldRuns = order === "first" ? [openRun(first), openRun(second)] : [openRun(second), openRun(first)];
+			await held;
+			delete globalThis.__slowEnter;
 			await first.f.act.pass(module, "then", op);
-			await sleep(150);
-			await Promise.allSettled([runFirst, runSecond]);
+			await flushReactions();
+			const holds = globalThis.__slowHold ?? [];
+			delete globalThis.__slowHold;
+			for (const release of holds) release();
+			await Promise.allSettled(heldRuns);
 		} finally {
+			delete globalThis.__slowHold;
+			delete globalThis.__slowEnter;
+			delete globalThis.__rvArmed;
+			delete globalThis.__lrChains;
 			await Promise.allSettled([first.slothlet.shutdown(), second.slothlet.shutdown()]);
 		}
 		return [...new Set(globalThis.__lr)];
 	}
 
-	it("the getter of one instance reads as its definer, refused as the deny policy refuses it, live as async", async () => {
-		const reference = await drivePair("async", "e", "read");
-		expect(reference.length).toBeGreaterThan(0);
-		expect(reference.every((line) => line === "read refused PERMISSION_DENIED")).toBe(true);
-		expect(await drivePair("live", "e", "read")).toEqual(reference);
-	}, 120_000);
+	for (const order of ["first", "second"]) {
+		it(`the getter of one instance reads as its definer, refused as the deny policy refuses it, live as async (the ${order} instance's run opened first)`, async () => {
+			const reference = await drivePair("async", "e", "read", order);
+			expect(reference.length).toBeGreaterThan(0);
+			expect(reference.every((line) => line === "read refused PERMISSION_DENIED")).toBe(true);
+			expect(await drivePair("live", "e", "read", order)).toEqual(reference);
+		}, 120_000);
 
-	it("a write the getter makes through a root view a hook handed its module is held to the reader, live as async", async () => {
-		const normalize = (lines) => [...new Set(lines.map((line) => line.replace(/^write refused.*/, "write refused")))];
-		const reference = normalize(await drivePair("async", "r", "writetop"));
-		// The hook did hand the module its root view, so the attempts it refuses are real ones.
-		expect(reference).toContain("hook armed view");
-		// The write is never made, and no raw failure surfaces where the async runtime refuses.
-		expect(reference.some((line) => line.startsWith("write ok"))).toBe(false);
-		expect(reference.some((line) => line.includes("instanceID"))).toBe(false);
-		expect(normalize(await drivePair("live", "r", "writetop"))).toEqual(reference);
-	}, 120_000);
+		it(`a write the getter makes through a root view a hook handed its module is held to the reader, live as async (the ${order} instance's run opened first)`, async () => {
+			const normalize = (lines) => [...new Set(lines.map((line) => line.replace(/^write refused.*/, "write refused")))];
+			const reference = normalize(await drivePair("async", "r", "writetop", order));
+			// The hook did hand the module its root view, so the attempts it refuses are real ones.
+			expect(reference).toContain("hook armed view");
+			// The write is never made, and no raw failure surfaces where the async runtime refuses.
+			expect(reference.some((line) => line.startsWith("write ok"))).toBe(false);
+			expect(reference.some((line) => line.includes("instanceID"))).toBe(false);
+			expect(normalize(await drivePair("live", "r", "writetop", order))).toEqual(reference);
+		}, 120_000);
+	}
 });
