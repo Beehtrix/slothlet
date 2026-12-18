@@ -2,7 +2,13 @@
  *
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/runtime/cyclic-export-json.test.vitest.mjs
- *	@Author: Nate Corcoran <CLDMV>
+ *	@Date: 2026-12-18T03:45:15+00:00 (1797565515)
+ *	@Author: Beehtrix <CLDMV>
+ *	@Email: <walkin_danger@hotmail.com>
+ *	-----
+ *	@Last modified by: Beehtrix <CLDMV> (walkin_danger@hotmail.com)
+ *	@Last modified time: 2026-12-18T10:25:49+00:00 (1797589549)
+ *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
