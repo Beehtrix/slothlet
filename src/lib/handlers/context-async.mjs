@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-06T22:21:08-08:00 (1796624468)
+ *	@Last modified time: 2026-12-18T05:59:01-08:00 (1797602341)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -91,6 +91,7 @@ import {
 	listPush
 } from "#helpers/intrinsics";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
+import { holdsValue } from "#helpers/boundary-patch-layers";
 
 const { runtime_unwrapClassInstance, runtime_wrapClassInstance } = classInstanceWrapperInternals("lib/handlers/context-async");
 const { setApiContextChecker, setListenerFlow } = eventemitterContextInternals("lib/handlers/context-async");
@@ -291,6 +292,61 @@ const IS_PROMISE = util.types.isPromise;
  * @private
  */
 const SCOPE = Symbol("slothlet.scope");
+
+/**
+ * The store the code that entered an `AsyncResource` acted in when it called `runInAsyncScope()`: the call's own store
+ * inside the run that was ambient around the entry. Kept per resource, for {@link AsyncContextManager#activeStore} to
+ * carry into the entered scope for code that is not the resource maker's (#1524) — the same answer the live runtime
+ * gives by reading its own stack. A later entry of the same resource replaces the record; the last entry's ambient is
+ * the one a scope that resumes after an `await` reads.
+ * @type {WeakMap<object, object>}
+ * @private
+ */
+const SCOPE_ENTRY_AMBIENT = new WeakMap();
+
+/**
+ * Whether {@link AsyncContextManager#openStore} has put the ambient-capture wrapper over
+ * `AsyncResource.prototype.runInAsyncScope()`.
+ * @type {boolean}
+ * @private
+ */
+let scopeEntryWrapped = false;
+
+/**
+ * Put the ambient-capture wrapper over `AsyncResource.prototype.runInAsyncScope()`, once, when the first instance on
+ * the async runtime starts: an entry records the store the entering code acted in (see {@link SCOPE_ENTRY_AMBIENT}).
+ * Everything else passes through unchanged — the entered callback sees the resource's own async context exactly as
+ * Node runs it, so the maker's own code keeps its pin (#1524). The wrapper's frame is a framework file's, which the
+ * frame walk skips, so telling by frames reads the same stack as before.
+ * @param {AsyncContextManager} manager - The manager whose store reads the ambient.
+ * @returns {void}
+ * @private
+ */
+function wrapScopeEntry(manager) {
+	if (scopeEntryWrapped || AsyncResource === null) return;
+	const below = AsyncResource.prototype.runInAsyncScope;
+	if (typeof below !== "function") return;
+	const wrapped = function runInAsyncScope(fn, thisArg, ...args) {
+		if (manager.store !== null) {
+			try {
+				const ambient = manager.store.getStore();
+				if (ambient !== undefined && ambient !== null && typeof ambient === "object")
+					WeakMapMethods.set(SCOPE_ENTRY_AMBIENT, this, ambient);
+			} catch {
+				// Not recorded: the scope is told by its frames alone, as before.
+			}
+		}
+		return Reflect.apply(below, this, concatLists([fn, thisArg], args));
+	};
+	try {
+		AsyncResource.prototype.runInAsyncScope = wrapped;
+	} catch {
+		// A prototype that refuses the write keeps its own method: the scope is told by frames alone.
+		return;
+	}
+	if (!holdsValue(AsyncResource.prototype, "runInAsyncScope", wrapped)) return;
+	scopeEntryWrapped = true;
+}
 
 /**
  * The `enable()` and `disable()` of Node's async hooks, taken from the first hook slothlet makes (see
@@ -1193,6 +1249,21 @@ export class AsyncContextManager {
 		// A function bound to a resource of the flow, which the flow's own code handed Node: the flow, as the bind meant.
 		if (answer.outside && answer.begun && scoped && this.#jobHook !== null && this.#flowJobBelow(resource, store)) return store;
 		if (answer.outside) {
+			// Code that entered a resource's scope runs in the run that was ambient around the entry (#1524): its own
+			// run when its module opened one, the caller's when the call was made inside one — the live runtime's
+			// answer, read here off the entry's own store. Only a resource of a `run()` / `scope()` flow carries it: a
+			// resource a plain call made (no run around the making) keeps the stand-in, as the live runtime answers it,
+			// and the maker's own code never reaches this branch (its frames say the flow's own).
+			if (scoped && store.parentInstanceID !== undefined) {
+				const ambient = this.#ambientScopeFlow(resource, instanceID);
+				if (ambient !== undefined) {
+					// The run the entry was made from keeps the scope's own scheduled work in it (a timer, a promise),
+					// as the live runtime's pin does for the code that entered: the store goes in place around what the
+					// scope's code hands Node, and the frames tell whose it is as anywhere else (#1524).
+					this.#adopt(ambient);
+					return ambient;
+				}
+			}
 			const view = this.outsideView(store, instanceID, answer.reader);
 			if (view !== undefined) this.#adopt(view);
 			return view;
@@ -1798,6 +1869,35 @@ export class AsyncContextManager {
 	}
 
 	/**
+	 * The run that was ambient around a resource entry, for code that entered the resource's scope and is not the
+	 * maker's own (see {@link AsyncContextManager#activeStore}): the store the entering code acted in when it called
+	 * `runInAsyncScope()` (see {@link SCOPE_ENTRY_AMBIENT}), still a `run()` / `scope()` flow of the instance the
+	 * consulted flow belongs to. Undefined when the entry recorded no such store — no run around the entry, another
+	 * instance's, or one that has settled since.
+	 * @param {object|undefined} resource - The `AsyncResource` whose scope code entered.
+	 * @param {string} instanceID - The family the consulted flow belongs to.
+	 * @returns {object|undefined} The ambient flow's store, or undefined.
+	 * @private
+	 */
+	#ambientScopeFlow(resource, instanceID) {
+		if (resource === null || typeof resource !== "object") return undefined;
+		const ambient = WeakMapMethods.get(SCOPE_ENTRY_AMBIENT, resource);
+		if (ambient === undefined || ambient === null || typeof ambient !== "object") return undefined;
+		// Only a `run()` / `scope()` flow carries in: the instance's own store does not, whatever code entered it from.
+		if (ambient.parentInstanceID === undefined) return undefined;
+		if (storeInstanceID(ambient) !== instanceID) return undefined;
+		// Only a run a module opened carries in: a host-opened run never does, whichever code entered the resource from
+		// inside it (#1524, the flow-self contract). The entry's store is the run's own when it is the one registered
+		// under its id — a call's store is a copy — and the opener is then the run's caller identity; for a call's
+		// store it is the call's caller, the run the call was made inside.
+		const opener = MapMethods.get(this.instances, ambient.instanceID) === ambient ? ambient.currentWrapper : ambient.callerWrapper;
+		if (opener === null || opener === undefined) return undefined;
+		// The run has settled since the entry (its store left the instances): the code runs as its own call outside it.
+		if (!MapMethods.has(this.instances, ambient.instanceID)) return undefined;
+		return ambient;
+	}
+
+	/**
 	 * The store code acts in where code that entered a flow by itself put a stand-in store (see
 	 * {@link AsyncContextManager#activeStore}): told by the frames against the flow it stands outside of. Code of anyone else's
 	 * stays outside, as the leaf it is; the flow's own code (the host's code the module's code calls, a resource of the
@@ -1895,6 +1995,8 @@ export class AsyncContextManager {
 			sampleStoreScripts();
 			this.store = new SealedStorage();
 			this.#witness = new SealedStorage();
+			// The first async instance starts the ambient capture for resource entries (#1524).
+			wrapScopeEntry(this);
 		}
 		return this.store;
 	}
