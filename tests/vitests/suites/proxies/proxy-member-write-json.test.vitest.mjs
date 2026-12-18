@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T07:54:42-08:00 (1797609282)
+ *	@Last modified time: 2026-12-18T08:20:17-08:00 (1797610817)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -91,5 +91,34 @@ describe.each(matrix)("writes onto a member of a module's Proxy node ($mode, $ru
 		await api.pd.ctl.readd("o", { k: 9 });
 
 		expect(await api.pd.deep.l2.o).toEqual(plain.twin.deep.l2.o);
+	});
+
+	it("a delete of a framework-reserved member the value holds hides it on the node, not on the value", async () => {
+		await load();
+		await api.pd.deep.l2f;
+
+		delete api.pd.deep.l2f.____filePath;
+
+		expect(await api.pd.ctl.held()).toBe(true);
+		expect(await api.pd.deep.l2f).toBeDefined();
+	});
+
+	it("a delete of a member the value does not hold does not run the value's delete trap", async () => {
+		await load();
+		await api.pd.deep.l2d;
+
+		delete api.pd.deep.l2d.ghost;
+
+		expect(await api.pd.ctl.traps()).toBe(0);
+	});
+
+	it("a delete of a member the value holds reaches it, and the value's delete trap runs once", async () => {
+		await load();
+		await api.pd.deep.l2d;
+
+		delete api.pd.deep.l2d.x;
+
+		expect(await api.pd.ctl.traps()).toBe(1);
+		expect(await api.pd.deep.l2d.x).toBeUndefined();
 	});
 });
