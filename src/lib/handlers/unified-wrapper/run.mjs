@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T14:04:51-08:00 (1797199491)
+ *	@Last modified time: 2026-12-18T13:46:16-08:00 (1797630376)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4473,7 +4473,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return undefined;
 			// A module's own Proxy answers for itself: its members are read live, as captureNode leaves them.
 			if (util.types.isProxy(impl) && !isCompositionLayer(impl)) return handed(Reflect.getOwnPropertyDescriptor(real, prop));
-			return handed(Reflect.getOwnPropertyDescriptor(layerUnderlying(impl), prop));
+			// A node that holds its members as children of its own (a folder's) keeps them on the node, which answers
+			// for the attributes its closing gave them.
+			const held = Reflect.getOwnPropertyDescriptor(layerUnderlying(impl), prop);
+			return handed(held === undefined ? Reflect.getOwnPropertyDescriptor(real, prop) : held);
 		};
 		/**
 		 * Whether the run holds `prop` itself: a member it wrote, a namespace below it, its copy of an array's.
@@ -4538,23 +4541,17 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		 * Whether the content the view reads stood closed as of the run's start (#1166): a node of the instance's whose
 		 * saved version holds it closed, or one the instance has not changed since, which stands closed now as it did then
 		 * — a node the instance closed after the run started does not close it, for the run reads it as it was then. A node
-		 * the run wrote, the root, an outer run's view and a stand-in for a node not loaded yet answer open. Asked once:
+		 * the run wrote, the root and a stand-in for a node not loaded yet answer open; an outer run's view answers as it does. Asked once:
 		 * the answer at a run's start does not change (a closing cannot be taken back, and a version the instance saves
 		 * later holds the state the live read saw).
 		 * @returns {boolean} True when the content stood closed.
 		 */
 		const contentClosed = () => {
 			if (contentShut !== null) return contentShut;
-			if (
-				local ||
-				real === undefined ||
-				real === null ||
-				atInstanceRoot ||
-				viewForked() ||
-				WeakMapMethods.has(RUN_OF_VIEW, real) ||
-				isLazyStandIn(unwrapSelfView(real))
-			)
+			if (local || real === undefined || real === null || atInstanceRoot || viewForked() || isLazyStandIn(unwrapSelfView(real)))
 				return false;
+			// An outer run's view answers closed once it does, as the node stood when this run opened on it.
+			if (WeakMapMethods.has(RUN_OF_VIEW, real)) return (contentShut = !Reflect.isExtensible(real));
 			const version = snapshotOf();
 			if (version !== null) return (contentShut = version.extensible === false);
 			// Unchanged since the run started: the content now is what it held then. A node of the instance's takes the
