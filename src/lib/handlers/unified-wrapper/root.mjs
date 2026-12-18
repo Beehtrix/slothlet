@@ -959,7 +959,7 @@ function rootChangeWriter(slothlet) {
 	const identity = slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID);
 	const executing = identity && !identity.unresolved ? (identity.currentWrapper ?? null) : null;
 	if (executing !== null) return executing;
-	return rootViewWriter() ?? null;
+	return rootViewWriter(slothlet) ?? null;
 }
 
 /**
@@ -1288,16 +1288,12 @@ function rootProxy(slothlet, records, instanceApi, closeSelf) {
 					const held = Objects.hasOwn(slothlet.api, prop);
 					if (!Reflect.deleteProperty(slothlet.api, prop)) return false;
 					noteRootWrite(slothlet, slothlet.api, prop, false);
-					// A member module code deleted drops the record of it when it was one a module created (see
-					// ApiManager#forgetCreated; #1483), as a delete through a node's own trap does: nothing is left to
-					// own, and a module that creates the member anew creates it as its own. Host code and the
-					// framework's own writes record nothing.
-					if (
-						typeof prop === "string" &&
-						slothlet.____buildDepth === 0 &&
-						!MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi) &&
-						rootChangeWriter(slothlet) !== null
-					)
+					// A member deleted drops the record of it when it was one module code created (see
+					// ApiManager#forgetCreated; #1483), whoever deleted it — a module, a root view's reader, the host —
+					// as a delete through a node's own trap does: nothing is left to own, so a module no longer reads
+					// what someone else puts where its creation was, and whoever creates the member anew creates it as
+					// their own. The build's and the framework's own deletes record nothing.
+					if (typeof prop === "string" && slothlet.____buildDepth === 0 && !MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi))
 						slothlet.handlers.apiManager.forgetCreated([prop]);
 					if (!held && Reflect.isExtensible(target)) return true;
 					return Reflect.deleteProperty(target, prop);

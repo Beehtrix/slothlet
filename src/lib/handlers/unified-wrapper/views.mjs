@@ -2445,15 +2445,20 @@ const SELF_ROOT_VIEWS = new WeakMap();
 let ROOT_VIEW_DEFINE_READER = null;
 
 /**
- * The reader a root view is defining a member for right now (see {@link ROOT_VIEW_DEFINE_READER}).
+ * The reader a root view of the instance given is defining a member for right now (see
+ * {@link ROOT_VIEW_DEFINE_READER}). The slot is one for every instance, so a reader recorded for another
+ * instance's define answers null here: a definition this instance's root define lands in is never recorded as
+ * another instance's reader's.
+ * @param {object} slothlet - Instance the definition landed in.
  * @returns {object|null} The reader, or null.
  * @private
  *
  * @example
- * const reader = rootViewDefineReader(); // the defining reader, or null
+ * const reader = rootViewDefineReader(slothlet); // the defining reader, or null
  */
-function rootViewDefineReader() {
-	return ROOT_VIEW_DEFINE_READER;
+function rootViewDefineReader(slothlet) {
+	const reader = ROOT_VIEW_DEFINE_READER;
+	return reader !== null && reader.____slothlet === slothlet ? reader : null;
 }
 
 /**
