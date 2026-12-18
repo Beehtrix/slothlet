@@ -1761,7 +1761,7 @@ export class Loader extends ComponentBase {
 	 * loader.copiedLocationsFor("/app/api/ns/a.mjs", "base");
 	 */
 	copiedLocationsFor(filePath, moduleID) {
-		return this.importedLocationsFor(filePath, moduleID) ?? this.#copySource?.copiedLocationsFor?.(filePath, moduleID);
+		return this.importedLocationsFor(filePath, moduleID, true) ?? this.#copySource?.copiedLocationsFor?.(filePath, moduleID);
 	}
 
 	/**
@@ -1834,16 +1834,19 @@ export class Loader extends ComponentBase {
 	 * @param {string} filePath - The manifest path the file was loaded as.
 	 * @param {string|null} [moduleID] - A mount: only its copy's URL, when it imported one (two mounts of a folder
 	 *   import their own copies, and a `blob:` / `data:` URL carries no mount to tell them apart by).
+	 * @param {boolean} [exact] - Answer undefined when the mount imported none, instead of every mount's URLs.
 	 * @returns {Set<string>|undefined} The imported URLs, or undefined when the file was not imported.
 	 * @public
 	 *
 	 * @example
 	 * loader.importedLocationsFor("rogue.mjs"); // Set { "blob:https://app.test/0c1f…" }
 	 */
-	importedLocationsFor(filePath, moduleID) {
+	importedLocationsFor(filePath, moduleID, exact = false) {
 		const byMount = MapMethods.get(this.#importedLocations, filePath);
 		if (!byMount) return undefined;
 		if (moduleID != null && MapMethods.has(byMount, moduleID)) return setFrom([MapMethods.get(byMount, moduleID)]);
+		// Exactly the mount asked for: a file another mount imported is not this mount's module (#1502).
+		if (exact && moduleID != null) return undefined;
 		return setFrom(mapValuesToArray(byMount));
 	}
 
