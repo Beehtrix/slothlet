@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T06:00:13-08:00 (1797602413)
+ *	@Last modified time: 2026-12-18T06:40:13-08:00 (1797604813)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -24,12 +24,16 @@
  * outside it, as the flow-self contract pins. On the async runtime the same entries read nothing instead
  * (`context.user` undefined): the code was pushed outside every run. The expected values are the pinned answers: the
  * carries from live-resource-entry-after-run's live rows, the refusals from the flow-self suites, and a resource made
- * outside every run keeps the instance's own context for whoever enters it.
+ * outside every run keeps the instance's own context for whoever enters it. A run-less entry of a resource whose
+ * earlier entry's run is still open reads nothing too: the ambient a run carries in is the entering entry's own, not
+ * the resource's last one, and the entry that opened the run keeps it across its own `await` — while the maker's own
+ * code keeps the resource's pinned run instead.
  *
  * Fixture (written to tmp/): `guest.enter(res)` opens `run({ user: "visitor" })` around the entry;
  * `guest.nested(res)` opens a visitor run and an inner run around it; `guest.makeInRun()` makes a resource inside its
- * own run and returns it after the run has returned; `other.enter(res)` and `third.enter(res)` enter without a run,
- * `third.enterInRun(res)` inside its own run; `job.make()` makes a resource outside every run.
+ * own run and returns it after the run has returned; `third.hold(res, gate)` opens a `held` run around the entry and
+ * holds it across an `await` until the host resolves the gate; `other.enter(res)` and `third.enter(res)` enter without
+ * a run, `third.enterInRun(res)` inside its own run; `job.make()` makes a resource outside every run.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -164,6 +168,21 @@ beforeAll(() => {
 		" */",
 		"export function enter(res) {",
 		"\treturn res.runInAsyncScope(() => context.user ?? null);",
+		"}",
+		"/**",
+		" * Enter a resource inside the module's own run and hold the run open across an `await`, until the host resolves",
+		" * `gate`, then answer what the scope read after it. The host can enter the same resource without a run meanwhile.",
+		" * @param {*} res - The resource.",
+		" * @param {Promise<void>} gate - The promise the host resolves to let the scope resume.",
+		" * @returns {Promise<*>} What the scope read after the await.",
+		" */",
+		"export function hold(res, gate) {",
+		'\treturn self.slothlet.context.run({ user: "held" }, () =>',
+		"\t\tres.runInAsyncScope(async () => {",
+		"\t\t\tawait gate;",
+		"\t\t\treturn context.user ?? null;",
+		"\t\t})",
+		"\t);",
 		"}"
 	]);
 	write("api/job/job.mjs", [
@@ -308,5 +327,27 @@ describe.each(MATRIX)("code entering a resource of a run on the async runtime > 
 	it("a host that enters and then calls a leaf reads the resource's own context", async () => {
 		const { res } = await api.guest.makeInRun();
 		expect(await res.runInAsyncScope(() => api.other.readNow())).toBe("visitor");
+	});
+
+	it("a run held open across an await is still the resuming entry's run", async () => {
+		const { res } = await api.guest.makeInRun();
+		let release;
+		const gate = new Promise((resolve) => (release = resolve));
+		const held = api.third.hold(res, gate);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		release();
+		expect(await held).toBe("held");
+	});
+
+	it("a run-less entry of the same resource while a run is held open reads nothing", async () => {
+		const { res } = await api.guest.makeInRun();
+		let release;
+		const gate = new Promise((resolve) => (release = resolve));
+		const held = api.third.hold(res, gate);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		const runLess = await api.other.enter(res);
+		expect(runLess).toBe(null);
+		release();
+		expect(await held).toBe("held");
 	});
 });
