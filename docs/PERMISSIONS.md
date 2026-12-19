@@ -390,12 +390,16 @@ A function a module writes into the api — alone, or inside an object it assign
 
 ```javascript
 // rules: { caller: "m.**", target: "t.**", effect: "deny" }
-// in a file of the base load (the base module owns the whole tree, so its code may write at the root):
-self.xa = { cb: () => self.t.get() }; // allowed: nothing stops m writing at xa
-self.g.callCb(self.xa); // g calls xa.cb(); it runs as xa.cb, so t.get() is allowed
+// in a file of the base load (the base module owns the whole tree, so its code may write at the root).
+// `self` does not resolve at a file's top level (see [`self` requires an executing module](#self-requires-an-executing-module)),
+// so the write sits in an exported function the host calls — a lifecycle routine (see [Routines](./LIFECYCLE.md#routines)) does the same:
+export function plant() {
+	self.xa = { cb: () => self.t.get() }; // allowed: nothing stops m writing at xa
+	self.g.callCb(self.xa); // g calls xa.cb(); it runs as xa.cb, so t.get() is allowed
+}
 ```
 
-The call through `g` is not m's call, and the code that answers is not m's code any more: `xa.cb` is called as the leaf at `xa.cb`, so the deny naming m does not reach it and `t.get()` answers. The same holds however the call arrives — `self.xa.cb()` from m's own code, a call from the host, or the function handed to another module's call and run there: every one runs as `xa.cb`, under the rules that name `xa.cb`. Writing the function checks the write and nothing else; from then on the path it landed at, not the file it was written in, says what the function may do.
+The call through `g` is not m's call, and the code that answers is not m's code any more: `xa.cb` is called as the leaf at `xa.cb`, so the deny naming m does not reach it and `t.get()` answers. The same holds however the call arrives — `self.xa.cb()` from m's own code, a call from the host, or the function handed to another module's call and run there: every one runs as `xa.cb`, under the rules that name `xa.cb`. Handed to another module's leaf and run in that leaf's call, it is held to that leaf's rule on top, as code a module hands on is (see [Code a module hands out runs as its definer](#code-a-module-hands-out-runs-as-its-definer)). Writing the function checks the write and nothing else; from then on the path it landed at, not the file it was written in, says what the function may do.
 
 An operator who does not want a module planting code at the paths its mount lets it reach refuses the write. Write rules refuse every way of writing:
 
@@ -408,7 +412,7 @@ rules: [
 
 With these, `self.xa = …` from m is refused with `PERMISSION_DENIED` ('xa:write'), and so are `Object.defineProperty(self, "xd", …)`, an accessor define (`Object.defineProperty(self, "xe", { get() { … } })`), and an `api.slothlet.api.add()` at a path outside `m.**` — each reported as the write at the path it would have created (`xd:write`, `xe:write`, `other:write`). The same holds inside a `run()` or a `scope()` the code opens or enters: the write is refused as the write at the path it targets. Module code cannot lift the rule by registering one of its own: a `**:write` allow names no path inside the subtree the module owns, so `rules.add` refuses it with `PERMISSION_RULE_INVALID`. To keep one path plantable and refuse the rest, target the one path: `{ caller: "m.**", target: "xa.**:write", effect: "deny" }` refuses `self.xa = …` with `PERMISSION_DENIED` ('xa:write') and leaves every other write alone.
 
-A module mounted with `api.slothlet.api.add()` needs none of this: with the permission system on it is already refused every write outside its own subtree with `LOOSE_SET_NOT_OWNED` — an assignment at the root, an `Object.defineProperty`, and an `api.add` at a path it does not own alike, write rules or no write rules.
+A module mounted with `api.slothlet.api.add()` needs none of this by default: with the permission system on it is already refused every write outside its own subtree — an assignment at the root, an `Object.defineProperty`, and an `api.add` at a path it does not own alike. The write rules answer first, though: a rule that denies the write refuses it with `PERMISSION_DENIED` ('`path:write`'), and an allowing rule grants it whatever the module owns (a rule module code added never lifts a built-in deny, so where one matches only the host's or a manifest's allow counts). `LOOSE_SET_NOT_OWNED` is what it gets when no write rule decides the path.
 
 ### Code a module hands out runs as its definer
 
