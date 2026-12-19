@@ -51,6 +51,7 @@ import { ownBindingsRefusal } from "#helpers/instance-imports";
 import { codeLabel, isLanguageNameDescriptor } from "#helpers/builtin-forms";
 import { anyRunOpen, beforeChange, domainOf, shallowCopy } from "#helpers/run-snapshot";
 import { absorbsFrameworkName } from "#handlers/framework-internals";
+import { HOST_IN_RELOAD } from "#helpers/flow-stores";
 
 // This file's share of #helpers/builtins-join's internal bindings (taken once, as it loads).
 const { engineOf } = builtinsJoinInternals("lib/handlers/unified-wrapper/root");
@@ -409,7 +410,8 @@ const ROOT_DELETES = new WeakMap();
  * @private
  */
 function noteRootWrite(slothlet, api, prop, written) {
-	const own = slothlet.____buildDepth > 0 || MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi);
+	// A change the host makes while a full reload builds the new copy is the host's, not the build's, though the build is running.
+	const own = (slothlet.____buildDepth > 0 && slothlet[HOST_IN_RELOAD]?.() !== true) || MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi);
 	if (!written) {
 		const keys = WeakMapMethods.get(ROOT_WRITES, api);
 		if (keys !== undefined) SetMethods.delete(keys, prop);
@@ -488,17 +490,17 @@ function rootWrites(api) {
  * its root (see {@link rootWrites}), and what was changed in each node at the root's keys and the nodes below it (see
  * `___runtimeWrites` in `unified-wrapper/materialize`), by the root's keys. A member written onto the root that holds
  * a node is kept as that member, not walked.
- * @param {object|Function|null} root - The tree's root.
+@param {boolean} [rootOnly] - Read only the members written onto and deleted from the root itself, not the nodes below.
  * @returns {{nodes: Map<string, object>, held: Map<string, PropertyDescriptor|undefined>, root: Array<Array<*>>}} The changes in
  *   the root's nodes, by key, what the root held at each of those keys, and the members written onto or deleted from the
  *   root itself.
  * @internal
  */
-function treeWrites(root) {
+function treeWrites(root, rootOnly = false) {
 	const nodes = new Map();
 	const held = new Map();
 	const writes = { nodes, held, root: rootWrites(root) };
-	if (root === null || root === undefined) return writes;
+	if (root === null || root === undefined || rootOnly) return writes;
 	for (let index = 0, keys = Objects.keys(root); index < keys.length; index++) {
 		const key = keys[index];
 		if (key === "slothlet" || key === "shutdown" || key === "destroy") continue;

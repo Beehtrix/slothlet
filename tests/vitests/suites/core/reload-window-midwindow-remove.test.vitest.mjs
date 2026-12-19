@@ -282,4 +282,80 @@ describe.each([
 			await api.slothlet.shutdown();
 		}
 	});
+
+	it("a member deleted before the reload and written mid-reload holds the written value after it", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			await api.gone;
+			delete api.gone;
+			expect(api.gone).toBeUndefined();
+			hold = await holdReload(api);
+			api.gone = 5;
+			expect(api.gone).toBe(5);
+			hold.release();
+			await hold.reloading;
+			expect(api.gone).toBe(5);
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a member written before the reload and written again mid-reload holds the later value after it", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			api.val = 1;
+			hold = await holdReload(api);
+			api.val = 2;
+			expect(api.val).toBe(2);
+			hold.release();
+			await hold.reloading;
+			expect(api.val).toBe(2);
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a member written before the reload and deleted mid-reload by a module key stays deleted", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			await api.gone;
+			api.gone = "overwritten";
+			hold = await holdReload(api);
+			delete api.gone;
+			expect(api.gone).toBeUndefined();
+			hold.release();
+			await hold.reloading;
+			expect(api.gone).toBeUndefined();
+			expect(Object.keys(api)).not.toContain("gone");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a member written before the reload and added over mid-reload is the added module after it", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			api.pair = "overwritten";
+			hold = await holdReload(api);
+			await api.slothlet.api.remove("pair");
+			await api.slothlet.api.add("pair", EXTRA);
+			hold.release();
+			await hold.reloading;
+			expect(api.pair.first()).toBe("added first");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
 });
