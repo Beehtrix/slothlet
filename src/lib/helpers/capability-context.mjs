@@ -53,6 +53,7 @@ import {
 	Objects,
 	Processes,
 	Reflect,
+	regExpReplace,
 	RegExpMethods,
 	StringMethods,
 	Symbol,
@@ -693,6 +694,38 @@ const RUNNER_COMPILED_LOADS = new WeakSet();
 const RUNNER_COMPILED_LOAD_NAMES = new WeakMap();
 
 /**
+ * Every name a load of this instance's was compiled under by vitest's runner (see {@link runnerCompilesLoad}), by
+ * instance. The runner compiles one name once and serves its later imports from its own cache, so a load that imports
+ * under a name already compiled — a second reload under the first's stamp, running at once or after it — is never
+ * compiled again, and a compile with no worker setup to verify it is then no load's.
+ * @type {WeakMap<object, Set<string>>}
+ * @private
+ */
+const RUNNER_COMPILED_NAMES = new WeakMap();
+
+/**
+ * The query a name or URL carries, in the spelling a URL gives it (`?a=1&b=2`, empty for none).
+ * @param {string} text - The name or URL.
+ * @returns {string} The query.
+ * @private
+ */
+function queryOf(text) {
+	return URLMethods.search(new URL(`file:///${regExpReplace(/^[^?]*/, String(text), "")}`));
+}
+
+/**
+ * Whether a name code is compiled under is the URL a load imports its file from: the same file and the same query,
+ * every parameter as the load gave it.
+ * @param {string} filename - The name.
+ * @param {string|null} url - The URL the load imports (null before it builds one).
+ * @returns {boolean} True for the load's own name.
+ * @private
+ */
+function namesLoadURL(filename, url) {
+	return toComparablePath(filename) === toComparablePath(url) && queryOf(filename) === queryOf(url);
+}
+
+/**
  * The helper files of this instance's whose first compile shaped as vitest's runner makes one, with no worker setup to
  * verify it, was left to the code making it (see {@link runnerCompilesHelper}): by instance, each file as its
  * instance id and comparable path.
@@ -738,7 +771,8 @@ function namesHelperCopy(slothlet, filename) {
  * another load of the file by the reload stamp it imports under: a compile is a load's only when the name carries that
  * load's stamp (a name with none, a load with none). A further verified compile of a name a counted, still-running load
  * was compiled under is that load's compile again: the shared vite server re-transforms a module under load, and the
- * runner's compile of what it sends then fires twice for one load (#1565).
+ * runner's compile of what it sends then fires twice for one load (#1565). A first compile is a load's only under the
+ * exact URL the load imports, and an unverified one never under a name the runner compiled a load under before.
  * @param {object} slothlet - The instance.
  * @param {*} filename - The name the code is compiled under (the module's id).
  * @param {boolean|null} runnerCompile - See {@link assertCapability}: only a verified compile (true) can be a repeat.
@@ -775,13 +809,20 @@ function runnerCompilesLoad(slothlet, filename, runnerCompile) {
 			if (WeakMapMethods.get(RUNNER_COMPILED_LOAD_NAMES, loads[index]) === filename) return true;
 		}
 	}
+	// An unverified compile under a name the runner already compiled a load under is no load's: the runner compiled
+	// that name once, and every later import of it, by this load or another, comes from its cache.
+	let compiledNames = WeakMapMethods.get(RUNNER_COMPILED_NAMES, slothlet);
+	if (runnerCompile !== true && compiledNames !== undefined && SetMethods.has(compiledNames, filename)) return false;
 	// Otherwise the first load of the file, of the mount and under the stamp the compile names, whose compile has not
-	// been counted yet is this compile's; loads whose compile was counted are passed over. A name no load can take stays
-	// refused.
+	// been counted yet and whose URL the name is exactly, is this compile's; loads whose compile was counted are passed
+	// over. A name no load can take stays refused.
 	for (let index = 0; index < loads.length; index++) {
-		if (loads[index].stamp !== stamp || WeakSetMethods.has(RUNNER_COMPILED_LOADS, loads[index])) continue;
-		WeakSetMethods.add(RUNNER_COMPILED_LOADS, loads[index]);
-		WeakMapMethods.set(RUNNER_COMPILED_LOAD_NAMES, loads[index], filename);
+		const load = loads[index];
+		if (load.stamp !== stamp || WeakSetMethods.has(RUNNER_COMPILED_LOADS, load) || !namesLoadURL(filename, load.url)) continue;
+		WeakSetMethods.add(RUNNER_COMPILED_LOADS, load);
+		WeakMapMethods.set(RUNNER_COMPILED_LOAD_NAMES, load, filename);
+		if (compiledNames === undefined) WeakMapMethods.set(RUNNER_COMPILED_NAMES, slothlet, (compiledNames = new Set()));
+		SetMethods.add(compiledNames, filename);
 		return true;
 	}
 	return false;

@@ -596,7 +596,8 @@ export class Loader extends ComponentBase {
 			path: toComparablePath(filePath),
 			moduleID: moduleID ?? null,
 			paths: paths ? Objects.freeze(copyList(paths)) : null,
-			stamp: cacheBust ? String(cacheBust) : null
+			stamp: cacheBust ? String(cacheBust) : null,
+			url: null
 		};
 		SetMethods.add(this.#loadingFiles, entry);
 		try {
@@ -608,8 +609,8 @@ export class Loader extends ComponentBase {
 
 	/**
 	 * The files this loader is loading now (see {@link Loader#loadModule}), each with the reload stamp its URL carries
-	 * (`stamp`, null for a URL with none).
-	 * @type {Set<{path: string, moduleID: string|null, paths: ReadonlyArray<string>|null, stamp: string|null}>}
+	 * (`stamp`, null for a URL with none) and the URL it imports (`url`, null until the load builds it).
+	 * @type {Set<{path: string, moduleID: string|null, paths: ReadonlyArray<string>|null, stamp: string|null, url: string|null}>}
 	 * @private
 	 */
 	#loadingFiles = new Set();
@@ -651,7 +652,8 @@ export class Loader extends ComponentBase {
 	 * however many there are.
 	 * @param {string} path - The file, in comparable form.
 	 * @param {string|null} [mount=null] - A mount: only the loads of the file for it.
-	 * @returns {Array<{path: string, moduleID: string|null, paths: ReadonlyArray<string>|null, stamp: string|null}>} The loads.
+	 * @returns {Array<{path: string, moduleID: string|null, paths: ReadonlyArray<string>|null, stamp: string|null, url: string|null}>}
+	 *   The loads.
 	 * @public
 	 * @example
 	 * loader.loadsOfFile("/app/api/ext/render.mjs"); // [{ path, moduleID: "ext", paths: ["ext.render"] }]
@@ -924,9 +926,12 @@ export class Loader extends ComponentBase {
 				}
 			}
 
-			// The load is told apart from another load of the file by the reload stamp it imports under (see
-			// `runnerCompilesLoad` in `helpers/capability-context`).
-			if (load !== null) load.stamp = RegExpMethods.exec(/[?&]_reload=([^&#]+)/, String(moduleUrl))?.[1] ?? null;
+			// The load is told apart from another load of the file by the reload stamp and the exact URL it imports under
+			// (see `runnerCompilesLoad` in `helpers/capability-context`).
+			if (load !== null) {
+				load.stamp = RegExpMethods.exec(/[?&]_reload=([^&#]+)/, String(moduleUrl))?.[1] ?? null;
+				load.url = String(moduleUrl);
+			}
 			// Injectable importer (#235): a consumer's test runner can only attribute leaf execution
 			// it loads itself, so a configured importer receives the exact cache-busted URL and its
 			// module namespace is used unchanged — per-instance isolation, mount identity, and reload
