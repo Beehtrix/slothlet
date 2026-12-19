@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T06:58:59-08:00 (1797605939)
+ *	@Last modified time: 2026-12-18T22:42:06-08:00 (1797662526)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3858,7 +3858,15 @@ export function TrapsLayer(Base) {
 					) {
 						const implHeld = Reflect.getOwnPropertyDescriptor(liveHeld, prop);
 						const shellHeld = implHeld === undefined || implHeld.configurable ? undefined : Reflect.getOwnPropertyDescriptor(target, prop);
-						if (implHeld !== undefined && !implHeld.configurable && (shellHeld === undefined || shellHeld.configurable)) {
+						// While the permission system is on, an object or a function the node holds fixed stays virtualized: the shell would
+						// hold it for every reader, whatever the rules say of the member (see rules.mjs shellValue).
+						const objectHeld =
+							implHeld !== undefined &&
+							"value" in implHeld &&
+							implHeld.value !== null &&
+							(typeof implHeld.value === "object" || typeof implHeld.value === "function") &&
+							wrapper.____slothlet?.handlers?.permissionManager?.isEnabled?.() === true;
+						if (!objectHeld && implHeld !== undefined && !implHeld.configurable && (shellHeld === undefined || shellHeld.configurable)) {
 							Reflect.defineProperty(
 								target,
 								prop,
@@ -3870,7 +3878,24 @@ export function TrapsLayer(Base) {
 											enumerable: implHeld.enumerable,
 											configurable: false
 										}
-									: { __proto__: null, get: implHeld.get, set: implHeld.set, enumerable: implHeld.enumerable, configurable: false }
+									: {
+											__proto__: null,
+											// The node's own accessor, which reads the member as the object does; the object's getter is never handed out.
+											get:
+												typeof implHeld.get === "function"
+													? function () {
+															return Reflect.apply(implHeld.get, this, []);
+														}
+													: undefined,
+											set:
+												typeof implHeld.set === "function"
+													? function (value) {
+															Reflect.apply(implHeld.set, this, [value]);
+														}
+													: undefined,
+											enumerable: implHeld.enumerable,
+											configurable: false
+										}
 							);
 						}
 					}

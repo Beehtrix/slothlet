@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T13:46:16-08:00 (1797630376)
+ *	@Last modified time: 2026-12-18T22:42:06-08:00 (1797662526)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -81,7 +81,8 @@ import {
 	listUnshift,
 	String,
 	StringMethods,
-	splitText
+	splitText,
+	TypeError
 } from "#helpers/intrinsics";
 import {
 	beforeChange,
@@ -5495,6 +5496,27 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					() => Reflect.defineProperty(real, prop, { __proto__: null, ...payload, configurable: true })
 				);
 			}
+			// A member the node holds writable and non-configurable, fixed read-only by the run: the run keeps the definition, and the
+			// node's shell (the host's) stays as it is, so the node's answer cannot satisfy the proxy's invariants for it.
+			if (op === "define" && !atInstanceRoot && payload !== null && typeof payload === "object" && payload.writable === false) {
+				let kept = false;
+				return runWrite(
+					node,
+					prop,
+					(made) => {
+						kept = sink(made) === true;
+						return kept;
+					},
+					() => {
+						try {
+							return apply(real);
+						} catch (error) {
+							if (kept && error instanceof TypeError) return true;
+							throw error;
+						}
+					}
+				);
+			}
 			return runWrite(node, prop, sink, () => apply(real));
 		};
 
@@ -6265,7 +6287,18 @@ function makeRunSelf(slothlet, parentSelf, record) {
 							}
 							// A member the node holds non-configurable is described so by the view too: the view's shell holds it fixed, the
 							// target the proxy's invariants are checked against.
-							if (!desc.configurable && !forked() && Reflect.isExtensible(shell)) {
+							if (
+								!desc.configurable &&
+								!forked() &&
+								Reflect.isExtensible(shell) &&
+								// An object or function the node holds fixed stays virtualized while the permission system is on.
+								!(
+									"value" in desc &&
+									desc.value !== null &&
+									(typeof desc.value === "object" || typeof desc.value === "function") &&
+									slothlet.handlers?.permissionManager?.isEnabled?.() === true
+								)
+							) {
 								const present = Reflect.getOwnPropertyDescriptor(shell, prop);
 								if (present === undefined || present.configurable) {
 									Reflect.defineProperty(
