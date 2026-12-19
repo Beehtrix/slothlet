@@ -251,6 +251,7 @@ let reservedKeysOwn,
 	viewsShared,
 	HOST_READER,
 	UNATTRIBUTED_READER,
+	runKeptMemberWrite,
 	NODE_TARGETS,
 	snapshotPrototype,
 	checkpointHandout,
@@ -1867,6 +1868,7 @@ export function TrapsLayer(Base) {
 					snapshotBarrier = methods.run.snapshotBarrier;
 					snapshotPrototype = methods.run.snapshotPrototype;
 					takeRunWrite = methods.run.takeRunWrite;
+					runKeptMemberWrite = methods.run.runKeptMemberWrite;
 					unwrapError = methods.run.unwrapError;
 					hasOwn = methods.has.own;
 					INTRINSIC_HAS_INSTANCE = methods.views.INTRINSIC_HAS_INSTANCE;
@@ -5264,9 +5266,13 @@ export function TrapsLayer(Base) {
 						// The removal the ordinary path makes reads a member the wrapper holds as an accessor first: its getter
 						// runs, and the getter's own gate — the rules on the path that holds it — refuses the delete (#1391).
 						// A run's removal answers that gate before it is recorded, or a deny on the holder escapes into the
-						// run's record, which nothing else on this path checks (#1624).
-						const held = Objects.getOwnPropertyDescriptor(wrapper, prop);
-						if (held !== undefined && !("value" in held)) wrapper[prop];
+						// run's record, which nothing else on this path checks (#1624). A member the run itself wrote the run
+						// holds as data of its own: the read would run the old accessor's gate against a member the run no
+						// longer holds as the node does, so it is skipped (see `runKeptMemberWrite`).
+						if (!runKeptMemberWrite(wrapper.____slothlet, wrapper.____slothletInternal.apiPath, prop)) {
+							const held = Objects.getOwnPropertyDescriptor(wrapper, prop);
+							if (held !== undefined && !("value" in held)) wrapper[prop];
+						}
 						return runSink({ op: "delete" });
 					}
 					// A member of a node that has not loaded yet: the removal is queued for the load, as a write through a
