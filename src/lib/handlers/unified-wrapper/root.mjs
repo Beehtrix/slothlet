@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T03:04:54-08:00 (1797419094)
+ *	@Last modified time: 2026-12-19T06:18:59-08:00 (1797689939)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -51,6 +51,7 @@ import { ownBindingsRefusal } from "#helpers/instance-imports";
 import { codeLabel, isLanguageNameDescriptor } from "#helpers/builtin-forms";
 import { anyRunOpen, beforeChange, domainOf, shallowCopy } from "#helpers/run-snapshot";
 import { absorbsFrameworkName } from "#handlers/framework-internals";
+import { HOST_IN_RELOAD } from "#helpers/flow-stores";
 
 // This file's share of #helpers/builtins-join's internal bindings (taken once, as it loads).
 const { engineOf } = builtinsJoinInternals("lib/handlers/unified-wrapper/root");
@@ -409,7 +410,8 @@ const ROOT_DELETES = new WeakMap();
  * @private
  */
 function noteRootWrite(slothlet, api, prop, written) {
-	const own = slothlet.____buildDepth > 0 || MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi);
+	// A change the host makes while a full reload builds the new copy is the host's, not the build's, though the build is running.
+	const own = (slothlet.____buildDepth > 0 && slothlet[HOST_IN_RELOAD]?.() !== true) || MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi);
 	if (!written) {
 		const keys = WeakMapMethods.get(ROOT_WRITES, api);
 		if (keys !== undefined) SetMethods.delete(keys, prop);
@@ -489,14 +491,17 @@ function rootWrites(api) {
  * `___runtimeWrites` in `unified-wrapper/materialize`), by the root's keys. A member written onto the root that holds
  * a node is kept as that member, not walked.
  * @param {object|Function|null} root - The tree's root.
- * @returns {{nodes: Map<string, object>, root: Array<Array<*>>}} The changes in the root's nodes, by key, and the
- *   members written onto or deleted from the root itself.
+ * @param {boolean} [rootOnly] - Read only the members written onto and deleted from the root itself, not the nodes below.
+ * @returns {{nodes: Map<string, object>, held: Map<string, PropertyDescriptor|undefined>, root: Array<Array<*>>}} The changes in
+ *   the root's nodes, by key, what the root held at each of those keys, and the members written onto or deleted from the
+ *   root itself.
  * @internal
  */
-function treeWrites(root) {
+function treeWrites(root, rootOnly = false) {
 	const nodes = new Map();
-	const writes = { nodes, root: rootWrites(root) };
-	if (root === null || root === undefined) return writes;
+	const held = new Map();
+	const writes = { nodes, held, root: rootWrites(root) };
+	if (root === null || root === undefined || rootOnly) return writes;
 	for (let index = 0, keys = Objects.keys(root); index < keys.length; index++) {
 		const key = keys[index];
 		if (key === "slothlet" || key === "shutdown" || key === "destroy") continue;
@@ -509,7 +514,10 @@ function treeWrites(root) {
 		const wrapper = value !== null && (typeof value === "object" || typeof value === "function") ? resolveWrapper(value) : null;
 		if (wrapper === null || wrapper.____slothletInternal?.userAssigned === true) continue;
 		const below = wrapper.___runtimeWrites?.() ?? null;
-		if (below !== null) MapMethods.set(nodes, key, below);
+		if (below === null) continue;
+		MapMethods.set(nodes, key, below);
+		// What the root held at the key when the changes were read, for a reload to tell a node it replaced from the one they were made on.
+		MapMethods.set(held, key, Reflect.getOwnPropertyDescriptor(root, key));
 	}
 	return writes;
 }
@@ -665,6 +673,25 @@ function rootWithheld(slothlet, prop) {
 }
 
 /**
+ * The description the api root gives its function's own `prototype` to a reader it withholds the member from (see
+ * {@link rootMemberDescriptor}): the function's attributes with the value withheld, when the function holds it writable
+ * and not configurable, as a plain function does. The root's target does not hold the member, so it is reported
+ * configurable, as the root reports every member its target does not hold. A class's read-only `prototype` and a member
+ * the root lists by that name are described as before.
+ * @param {object} slothlet - The instance.
+ * @returns {PropertyDescriptor|undefined} The description, or `undefined` when there is none to give.
+ * @internal
+ */
+function rootWithheldPrototype(slothlet) {
+	if (!isRootFunctionAnswer(slothlet, "prototype")) return undefined;
+	// A layer reports every member it forwards configurable; the function under it holds the member as it is.
+	const api = slothlet.api;
+	const held = Objects.getOwnPropertyDescriptor(isCompositionLayer(api) ? layerUnderlying(api) : api, "prototype");
+	if (held === undefined || !("value" in held) || !held.writable || held.configurable) return undefined;
+	return { __proto__: null, value: undefined, writable: true, enumerable: false, configurable: true };
+}
+
+/**
  * Record an instance's api root proxy, so a write the framework makes to it is its own (see {@link frameworkWrite}).
  * @param {object} root - The root proxy.
  * @returns {object} `root`.
@@ -731,6 +758,8 @@ function rootMemberNode(slothlet, prop, value) {
 		moduleID: null,
 		isCallable: typeof value === "function"
 	});
+	// What the host assigns to the root is data, as an object assigned on any node is (#826).
+	node.____slothletInternal.assignedData = true;
 	node.___setImpl(value, null);
 	return node.___createProxy();
 }
@@ -1362,6 +1391,12 @@ function rootProxy(slothlet, records, instanceApi, closeSelf) {
 						const desc = Objects.getOwnPropertyDescriptor(slothlet.api, prop);
 						const described = desc ? rootMemberDescriptor(slothlet, prop, desc) : undefined;
 						if (described) return { __proto__: null, ...described, configurable: true };
+						// The root function's own `prototype` is described to a reader that may not call the root with its value
+						// withheld, as a function node describes its own (reading or deleting it stays refused).
+						if (prop === "prototype" && Reflect.isExtensible(target)) {
+							const withheld = rootWithheldPrototype(slothlet);
+							if (withheld !== undefined) return withheld;
+						}
 					}
 					// A closed root reports every member it holds (proxy invariant): one the reader may not read is described
 					// with its value withheld (#825).
