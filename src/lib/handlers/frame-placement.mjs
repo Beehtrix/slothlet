@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T23:33:41-08:00 (1797665621)
+ *	@Last modified time: 2026-12-19T00:03:50-08:00 (1797667430)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4990,7 +4990,8 @@ function loadOnStack(loads) {
 				if (atPath.length === 1) return atPath[0];
 				// Several loads of one file pending across a reload: the one whose import carries the frame's stamp.
 				const stamp = runtime_frameReloadStamp(frame.line);
-				const own = stamp === null ? [] : filterList(atPath, (loading) => loading.reload === stamp);
+				// A frame with no stamp is a first load's: it names a load no reload made when one is among them.
+				const own = filterList(atPath, (loading) => (stamp === null ? loading.reload == null : loading.reload === stamp));
 				return own.length ? own[0] : atPath[0];
 			}
 		}

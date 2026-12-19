@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T00:00:00-08:00 (1797580800)
+ *	@Last modified time: 2026-12-19T00:05:38-08:00 (1797667538)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -105,6 +105,12 @@ describe("a pending load told by the location its file was imported from", () =>
 		expect(await from("?_reload=1", [after, before])).toBe(before);
 		// A stamp no load carries leaves the first.
 		expect(await from("?_reload=3", [before, after])).toBe(before);
+	});
+
+	it("a frame with no stamp names a load no reload made when one is among them", async () => {
+		const reloaded = load("i1", PROBE, null, [], "2");
+		const first = load("i1", PROBE, null, [], null);
+		expect(await from("?nostamp", [reloaded, first])).toBe(first);
 	});
 
 	it("a load records the stamp it was made under", () => {
