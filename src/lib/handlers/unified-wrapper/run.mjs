@@ -5508,9 +5508,12 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (accessor !== null) {
 				const gate = nodeWrapperOf(real);
 				if (gate) enforceRead(gate, prop, undefined);
-				return typeof accessor.get === "function"
-					? handOut(prop, getterCopy(prop, runViewAccessor(accessor, accessor.get, receiver, [])), local)
-					: undefined;
+				if (typeof accessor.get !== "function") return undefined;
+				// A getter that answers its own receiver hands back the receiver, as plain JS does (see inheritedRead):
+				// handOut would make this run's view of it, and the reader holds that view already.
+				const got = runViewAccessor(accessor, accessor.get, receiver, []);
+				if (got === receiver) return receiver;
+				return handOut(prop, getterCopy(prop, got), local);
 			}
 			// What the instance changed since the run started reads as it was then. The read is made through the node all the
 			// same, so the node's own read gate decides it for the reader, against the rules the run holds.
@@ -5833,20 +5836,6 @@ function makeRunSelf(slothlet, parentSelf, record) {
 						}
 					}
 					if (!outerData) {
-						if (recorded === undefined) {
-							const accessor = viewAccessor(effective, prop);
-							if (accessor !== null) {
-								const holder = nodeWrapperOf(effective);
-								if (holder !== null) assertOwnedWrite(holder, prop);
-								if (typeof accessor.set !== "function") return false;
-								mayWriteSetter(prop, payload);
-								runViewAccessor(accessor, accessor.set, view, [payload]);
-								return true;
-							}
-						}
-						// A member the instance holds itself, that the run neither defined nor deleted, is the run's data to
-						// write, below. One the run deleted is shadowed by the delete: the chain answers, as the read of it
-						// does (#1445).
 						if (!(recorded === undefined && effective !== undefined && effective !== null && holdsOwnMember(effective, prop))) {
 							const gave = given();
 							// A prototype the outer run gave the node decides the same for a run opened in it, where this run gave none: the
@@ -5879,6 +5868,20 @@ function makeRunSelf(slothlet, parentSelf, record) {
 								if (typeof inherited.set !== "function") return false;
 								mayWriteSetter(prop, payload);
 								runViewAccessor(inherited, inherited.set, view, [payload]);
+								return true;
+							}
+						}
+						// The class's own accessor runs when no prototype the run gave decided first: a member the instance
+						// holds itself is the run's data to write, below, and one the class's chain holds runs with the view
+						// as `this` (#1445).
+						if (recorded === undefined) {
+							const accessor = viewAccessor(effective, prop);
+							if (accessor !== null) {
+								const holder = nodeWrapperOf(effective);
+								if (holder !== null) assertOwnedWrite(holder, prop);
+								if (typeof accessor.set !== "function") return false;
+								mayWriteSetter(prop, payload);
+								runViewAccessor(accessor, accessor.set, view, [payload]);
 								return true;
 							}
 						}
