@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T22:36:04-08:00 (1797662164)
+ *	@Last modified time: 2026-12-18T23:29:01-08:00 (1797665341)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4491,15 +4491,28 @@ class Slothlet {
 		// ran (#1576): a remove() through the api manager is the framework's own write, so the root's trap notes nothing
 		// and the capture — read before the files loaded again — still holds the write. The removal is replayed above with
 		// the history, so re-applying the write would resurrect the member: the removal wins, and the write is dropped.
-		// A member the capture holds as deleted stays as the capture holds it (#1132): what holds it again while the reload
-		// ran is the later change the capture cannot see, which a reload by path keeps the same way.
+		// A member the capture holds as deleted stays deleted (#1132), unless an add() mounted something at its key while the
+		// reload ran: the reload reads as the api read before it, and the added module stands.
 		// A member removed and added again at the same key while the reload ran holds something else by the swap than what the
 		// capture wrote: the added module stands, so a captured write is kept only while the replaced root still holds it.
+		// A captured accessor with undefined get and set and a captured data descriptor with value undefined compare equal: both read
+		// as undefined, and no member is told apart by which of the two it was.
 		runtimeWrites.root = filterList(runtimeWrites.root, (write) => {
-			if (write[1] === null) return true;
 			const held = Reflect.getOwnPropertyDescriptor(replacedApi, write[0]);
+			// A member the capture holds as deleted is taken off again, unless an add() mounted something there while the reload ran:
+			// what the replaced root holds then is the added module, which stands.
+			if (write[1] === null) return held === undefined;
 			return held !== undefined && Objects.is(held.value, write[1].value) && held.get === write[1].get && held.set === write[1].set;
 		});
+		// The changes made in a node are kept the same way: a member removed and added again while the reload ran is another node
+		// by the swap, so the changes made in the one that stood at the capture are not made in it.
+		for (let index = 0, list = mapEntriesToArray(runtimeWrites.nodes); index < list.length; index++) {
+			const key = list[index][0];
+			const seen = MapMethods.get(runtimeWrites.held, key);
+			const now = Reflect.getOwnPropertyDescriptor(replacedApi, key);
+			if (now === undefined || seen === undefined || !Objects.is(now.value, seen.value) || now.get !== seen.get || now.set !== seen.set)
+				MapMethods.delete(runtimeWrites.nodes, key);
+		}
 		this.#keepRuntimeWrites(this.api, runtimeWrites);
 		this.handlers.apiManager?.keepCreatedOwners?.(oldHandlers.ownership, this.#runtimeWritePaths(runtimeWrites));
 

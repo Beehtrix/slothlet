@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T22:38:17-08:00 (1797662297)
+ *	@Last modified time: 2026-12-18T23:31:09-08:00 (1797665469)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -19,7 +19,7 @@
  * the root's write trap notes nothing: the captured write is re-applied at the swap over the removal and resurrects
  * the member. A removal with no captured write on it stays removed, as the control row holds.
  *
- * Fixture (written at run time): `api/gone.mjs`, a module at the api root the tests remove mid-reload; `api/kept.mjs`,
+ * Fixture (written at run time): `api/pair.mjs`, a module with two exports, and `extra/pair.mjs`, a module with the same exports and other answers; `api/gone.mjs`, a module at the api root the tests remove mid-reload; `api/kept.mjs`,
  * a module the tests read after the reload; `extra/added.mjs`, a module the tests add at the key of a removed one; and `api/slow/slow.mjs`, which waits on `globalThis[HOLD]` while it loads,
  * when that is set, so a test holds a reload in the middle of building its new copy.
  */
@@ -39,6 +39,14 @@ beforeAll(() => {
 	mkdirSync(EXTRA, { recursive: true });
 	writeFileSync(path.join(EXTRA, "added.mjs"), 'export function added() {\n\treturn "added";\n}\n');
 	writeFileSync(path.join(BASE, "gone.mjs"), 'export function gone() {\n\treturn "gone";\n}\n');
+	writeFileSync(
+		path.join(BASE, "pair.mjs"),
+		'export function first() {\n\treturn "first";\n}\nexport function second() {\n\treturn "second";\n}\n'
+	);
+	writeFileSync(
+		path.join(EXTRA, "pair.mjs"),
+		'export function first() {\n\treturn "added first";\n}\nexport function second() {\n\treturn "added second";\n}\n'
+	);
 	writeFileSync(path.join(BASE, "kept.mjs"), 'export function kept() {\n\treturn "kept";\n}\n');
 	writeFileSync(
 		path.join(BASE, "slow", "slow.mjs"),
@@ -206,6 +214,68 @@ describe.each([
 			await hold.reloading;
 			expect(api.extraMember).toBeUndefined();
 			expect(Object.keys(api)).not.toContain("extraMember");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a write onto the members of a module removed and added again mid-reload does not reach the added module", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			api.pair.note = "written";
+			api.pair.first = () => "replaced first";
+			hold = await holdReload(api);
+			expect(await api.slothlet.api.remove("pair")).toBe(true);
+			await api.slothlet.api.add("pair", EXTRA);
+			hold.release();
+			await hold.reloading;
+			expect(api.pair.first()).toBe("added first");
+			expect(api.pair.second()).toBe("added second");
+			expect(api.pair.note).toBeUndefined();
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a delete of a member of a module removed and added again mid-reload does not reach the added module", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			delete api.pair.first;
+			expect(api.pair.first).toBeUndefined();
+			hold = await holdReload(api);
+			expect(await api.slothlet.api.remove("pair")).toBe(true);
+			await api.slothlet.api.add("pair", EXTRA);
+			hold.release();
+			await hold.reloading;
+			expect(api.pair.first()).toBe("added first");
+			expect(api.pair.second()).toBe("added second");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a member deleted before the reload and added mid-reload is the added module after it", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			await api.gone;
+			delete api.gone;
+			expect(api.gone).toBeUndefined();
+			hold = await holdReload(api);
+			await api.slothlet.api.add("gone", EXTRA);
+			expect(api.gone.added()).toBe("added");
+			hold.release();
+			await hold.reloading;
+			expect(api.gone.added()).toBe("added");
+			expect(await api.kept()).toBe("kept");
 		} finally {
 			hold?.release();
 			await hold?.reloading.catch(() => {});
