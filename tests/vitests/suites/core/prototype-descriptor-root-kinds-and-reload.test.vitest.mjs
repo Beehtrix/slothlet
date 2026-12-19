@@ -153,6 +153,22 @@ beforeAll(() => {
 			``
 		].join("\n")
 	);
+	mkdirSync(path.join(ROOT, "selfclass"), { recursive: true });
+	writeFileSync(path.join(ROOT, "selfclass", "root.mjs"), SOURCES.class);
+	writeFileSync(
+		path.join(ROOT, "selfclass", "probe.mjs"),
+		[
+			`import { self } from "@cldmov/slothlet/runtime";`.replace("cldmov", "cldmv"),
+			`export const define = () => {`,
+			`\ttry {`,
+			`\t\treturn Reflect.defineProperty(self, "prototype", { configurable: false });`,
+			`\t} catch (error) {`,
+			`\t\treturn error.constructor.name;`,
+			`\t}`,
+			`};`,
+			``
+		].join("\n")
+	);
 	mkdirSync(path.join(ROOT, "nodes"), { recursive: true });
 	writeFileSync(path.join(ROOT, "nodes", "klass.mjs"), `export default class Klass {}\nexport const extra = 1;\n`);
 	writeFileSync(path.join(ROOT, "nodes", "plainarrow.mjs"), `export default () => "arrow";\n`);
@@ -203,6 +219,21 @@ describe.each(configs)("a module's self answers for a function root's prototype 
 				await api.shutdown();
 			}
 		});
+	});
+});
+
+describe.each(configs)("a class root's prototype redefined as non-configurable is refused ($mode, $runtime)", ({ mode, runtime }) => {
+	// The root describes the class's `prototype` as configurable, so a definition fixing it as non-configurable is refused, not thrown.
+	it.each(permissionAxes)("through the api and through self, %s", async (_axis, extra) => {
+		const api = await slothlet({ base: path.join(ROOT, "selfclass"), mode, runtime, silent: true, ...extra });
+		try {
+			await api.helper;
+			expect(Reflect.defineProperty(api, "prototype", { configurable: false })).toBe(false);
+			expect(await api.probe.define()).toBe(false);
+			expect(shape(api).configurable).toBe(true);
+		} finally {
+			await api.shutdown();
+		}
 	});
 });
 
@@ -290,7 +321,8 @@ describe.each(configs)(
 			"read-only and configurable": { writable: false, configurable: true },
 			"writable": { writable: true },
 			"another value": { value: {} },
-			"an accessor": { get: () => ({}) }
+			"an accessor": { get: () => ({}) },
+			"non-configurable": { configurable: false }
 		};
 		it.each(Object.entries(classDefinitions))(
 			"class node: a definition of prototype made %s answers as a class does",

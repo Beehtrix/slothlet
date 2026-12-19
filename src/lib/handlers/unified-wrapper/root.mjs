@@ -989,7 +989,10 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	const fixedHeld = prop === "prototype" ? fixedPrototypeOf(slothlet, target) : undefined;
 	if (refusesFixedPrototype(fixedHeld, descriptor, Reflect.get(api, prop))) return false;
 	// A read-only one (a class's) takes no definition the check above let through: what is left changes nothing.
-	if (fixedHeld !== undefined && !fixedHeld.writable) return true;
+	// A root that holds no fixed `prototype` on its target (a class's, described configurable) cannot be made non-configurable.
+	if (fixedHeld !== undefined && !fixedHeld.writable) {
+		return !(descriptor.configurable === false && Reflect.getOwnPropertyDescriptor(target, prop)?.configurable !== false);
+	}
 	const fixedPrototype = fixedHeld !== undefined && Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false;
 	// A name with the framework's prefix is absorbed as a node's definition absorbs it (see absorbsFrameworkName).
 	const absorbed = absorbsFrameworkName(target, prop, descriptor);
