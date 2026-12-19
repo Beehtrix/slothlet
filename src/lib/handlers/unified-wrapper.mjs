@@ -796,6 +796,15 @@ function dataReadOptions(slothlet) {
 }
 
 /**
+ * Forwards to the Values layer's `is.terminalData`: this file hands it out (see {@link internals}) before the chain may exist.
+ * @returns {*} What it returns.
+ * @internal
+ */
+function isTerminalData(value) {
+	return M.is.terminalData(value);
+}
+
+/**
  * Forwards to the Rules layer's `eventPayloadFor`: this file hands it out (see {@link internals}) before the chain may exist.
  * @returns {*} What it returns.
  * @internal
@@ -1066,8 +1075,8 @@ function unwrapSelfView(value) {
  * @returns {*} What it returns.
  * @internal
  */
-function treeWrites(root) {
-	return M.root.treeWrites(root);
+function treeWrites(root, rootOnly) {
+	return M.root.treeWrites(root, rootOnly);
 }
 
 /**
@@ -2215,6 +2224,7 @@ export function internals(consumer) {
 				pruneDeadLeafRefs: pruneDeadLeafReferences,
 				pruneDeadFunctionNodes: pruneDeadFunctionNodesOf,
 				dataReadOptions,
+				isTerminalData,
 				frameworkWrite,
 				nodeBehind,
 				selfModuleCeilings,
