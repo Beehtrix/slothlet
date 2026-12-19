@@ -33,8 +33,8 @@ import { resolveWrapper } from "#handlers/unified-wrapper";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../api_tests/api_test_live_load_real_reload");
 
-describe("two loads of one file pending across a real reload", () => {
-	it("each copy's top level is attributed to the load its import was made under", async () => {
+describe("two copies of a file across a full reload", () => {
+	it("two copies of a file across a full reload are told apart by instance", async () => {
 		const api = await slothlet({ base: path.join(FIXTURE, "base"), mode: "eager", runtime: "live", silent: true });
 		const manager = resolveWrapper(api.root.ping).____slothlet.contextManager;
 		const pending = new Set();
@@ -74,9 +74,10 @@ describe("two loads of one file pending across a real reload", () => {
 			await both;
 			release();
 			await Promise.allSettled([added, reloaded]);
-			// The file's loads, in the order they started: the first load's and the reload's, pending together while the helper waits.
+			// The file's loads, in the order they started. The base mount also loads a.mjs, which is why there are three loads:
+			// the base mount's, the added module's, and the reload's.
 			const loadsOfFile = started.filter((loading) => loading.filePath.endsWith("a.mjs"));
-			expect(loadsOfFile.length).toBeGreaterThanOrEqual(2);
+			expect(loadsOfFile).toHaveLength(3);
 			// Each copy's top level is told to the load its own import was made by, and the two are told apart.
 			expect(asked.filter((loading) => loadsOfFile.includes(loading))).toEqual(loadsOfFile);
 		} finally {
