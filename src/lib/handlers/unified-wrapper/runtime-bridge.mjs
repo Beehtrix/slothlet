@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T05:00:44-08:00 (1797080444)
+ *	@Last modified time: 2026-12-18T18:11:36-08:00 (1797646296)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -404,13 +404,19 @@ function runtimeTraps(contextManager, runtime) {
 		setPrototypeOf(_, proto) {
 			const { ctx, read } = asDefiner("", (self) => Reflect.setPrototypeOf(self, proto), false);
 			if (read) return read.value;
-			if (ctx) selfChangeTarget(ctx, null);
+			// A kept `self` used where no call runs refuses as a definition there does: no instance is known there, so the
+			// instance's option cannot apply.
+			if (!ctx) throw new SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
+			selfChangeTarget(ctx, null);
 			return false;
 		},
 		preventExtensions() {
 			const { ctx, read } = asDefiner("", (self) => Reflect.preventExtensions(self), false);
 			if (read) return read.value;
-			if (ctx) selfChangeTarget(ctx, null);
+			// A kept `self` used where no call runs closes nothing and answers as a definition there does. No instance is known
+			// there, so the instance's option cannot apply.
+			if (!ctx) throw new SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
+			selfChangeTarget(ctx, null);
 			return false;
 		},
 		set(_, prop, value) {
