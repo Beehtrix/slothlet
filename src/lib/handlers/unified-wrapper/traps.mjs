@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T18:03:27-08:00 (1797127407)
+ *	@Last modified time: 2026-12-18T06:58:59-08:00 (1797605939)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4771,6 +4771,12 @@ export function TrapsLayer(Base) {
 					) {
 						return false;
 					}
+					// The member the wrapper holds as an accessor answers its getter when read, and the read is made
+					// with the caller's access (see `runAccessor`): a delete the write rules allow can still be refused
+					// by the accessor's own gate. It is resolved before anything is removed, so a refused delete leaves
+					// the member in place (#1391).
+					const isOwnMember = !isInternal && hasOwn(wrapper, prop);
+					const childWrapper = isOwnMember ? wrapper[prop] : undefined;
 					// A node built from a copy of a module's own object deletes the member from that object too, as deleting it
 					// from the object does (#746); a member the object holds non-configurably stays, and so does the node's.
 					// The framework's own removals (a mount taken off the node) change only the node.
@@ -4804,9 +4810,7 @@ export function TrapsLayer(Base) {
 						? undefined
 						: SetMethods.delete(wrapper.____slothletInternal.userAssignedKeys, prop);
 					if (wrapper.____slothletInternal.readOnlyKeys) SetMethods.delete(wrapper.____slothletInternal.readOnlyKeys, prop);
-					const isOwnMember = !isInternal && hasOwn(wrapper, prop);
 					if (isOwnMember) {
-						const childWrapper = wrapper[prop];
 						const childWrapperRaw = resolveWrapper(childWrapper);
 						// An array's element wrapper is only a cache of the element (#602): an array method deleting
 						// an index (`pop`, `shift`, `splice`) may have moved that element to another index, so the
