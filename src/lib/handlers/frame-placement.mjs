@@ -2803,6 +2803,10 @@ function resolveSupplier(record, capture = null) {
 			// Placed by its plain path alone (a module's folder, a CommonJS file): it is that file's code only when it runs
 			// the file's own source (#597).
 			if (placement.unverified && !runtime_runsFileSource(frame) && !runtime_runsRunnerTransform(frame)) return fallback;
+			// A helper both this call's file and another's import, running below the leaf's own code (its code called the
+			// helper, as `attempt(() => ...)` does), is called by the leaf: it is no other call's code, and the frames further
+			// out say who made the leaf's call.
+			if (leafSeen && viaHelper && ArrayMethods.some(matches, (match) => match.currentWrapper === leaf)) continue;
 			if (matches.length === 1 && matches[0].currentWrapper === leaf) {
 				// Code of the leaf's file written inside another export (a closure a sibling leaf made), with no frame of the
 				// leaf's own code between: it may be what the caller handed in, so it runs as its definer under the leaf and
