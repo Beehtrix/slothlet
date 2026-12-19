@@ -2645,8 +2645,10 @@ function supplierChainCeiling(record) {
  * The first frame below slothlet's own decides, and it fails closed. The code is the leaf's own only when that
  * frame is placed on the leaf and on no other call of the chain. A frame placed on calls further up names the
  * nearest of them. Anything else — evaluated code (it names whatever source it likes), a frame no call can be
- * placed on, a frame the leaf shares with another call (a helper both import), instance code none of them
- * accounts for, or no frame at all — is taken to be the code of the call that made the leaf's. Whatever is
+ * placed on, instance code none of them accounts for, or no frame at all — is taken to be the code of the call that made the leaf's.
+ * A frame of a helper the leaf shares with another call (one both import) is the exception when it sits below the
+ * leaf's own code: the leaf called the helper, so the frame is skipped and the walk goes on to the frames further out,
+ * where any frame of another module still names that module. Whatever is
  * named runs with the leaf as its ceiling, so the answer can only narrow what the leaf may do, never widen it.
  *
  * A flagged call with a module above it is resolved as above. Any other call is read for another module's code
@@ -2806,6 +2808,7 @@ function resolveSupplier(record, capture = null) {
 			// A helper both this call's file and another's import, running below the leaf's own code (its code called the
 			// helper, as `attempt(() => ...)` does), is called by the leaf: it is no other call's code, and the frames further
 			// out say who made the leaf's call.
+			// Skipped, not placed: the leaf called this helper, so the frames further out decide.
 			if (leafSeen && viaHelper && ArrayMethods.some(matches, (match) => match.currentWrapper === leaf)) continue;
 			if (matches.length === 1 && matches[0].currentWrapper === leaf) {
 				// Code of the leaf's file written inside another export (a closure a sibling leaf made), with no frame of the
