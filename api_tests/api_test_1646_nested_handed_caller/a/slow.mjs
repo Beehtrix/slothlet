@@ -13,8 +13,10 @@
  *
  */
 
-/** Fixture for #1646: a leaf that is still pending when code resumed after one tick runs. */
+import { self } from "@cldmv/slothlet/runtime";
+
+/** Fixture for #1646: a leaf that stays pending until code opens the gate, so it is still pending when handed code resumes. */
 export const slow = async () => {
-	for (let i = 0; i < 5; i++) await null;
+	await self.g.wait();
 	return 42;
 };

@@ -21,3 +21,15 @@ export const hand = (place = "run") =>
 		await null;
 		return self.b.other();
 	}, place);
+/** The same, the runner re-exported from a file outside the api tree. */
+export const handE = (place = "run") =>
+	self.e.argCall(async () => {
+		await null;
+		return self.b.other();
+	}, place);
+/** The same, the runner the module's default export. */
+export const handD = (place = "run") =>
+	self.d(async () => {
+		await null;
+		return self.b.other();
+	}, place);

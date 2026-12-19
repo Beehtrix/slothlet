@@ -19,5 +19,20 @@ import { self } from "@cldmv/slothlet/runtime";
 export const nest = (place = "run") =>
 	self.r.argSlow(async () => {
 		await null;
+		self.g.open();
 		return self.y.hand(place);
+	}, place);
+/** The same, the runner re-exported from a file outside the api tree. */
+export const nestE = (place = "run") =>
+	self.e.argSlow(async () => {
+		await null;
+		self.g.open();
+		return self.y.handE(place);
+	}, place);
+/** The same, the runner the module's default export. */
+export const nestD = (place = "run") =>
+	self.d.argSlow(async () => {
+		await null;
+		self.g.open();
+		return self.y.handD(place);
 	}, place);
