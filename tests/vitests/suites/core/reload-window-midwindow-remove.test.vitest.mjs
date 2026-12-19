@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T03:32:44-08:00 (1797420764)
+ *	@Last modified time: 2026-12-18T22:38:17-08:00 (1797662297)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -20,7 +20,7 @@
  * the member. A removal with no captured write on it stays removed, as the control row holds.
  *
  * Fixture (written at run time): `api/gone.mjs`, a module at the api root the tests remove mid-reload; `api/kept.mjs`,
- * a module the tests read after the reload; and `api/slow/slow.mjs`, which waits on `globalThis[HOLD]` while it loads,
+ * a module the tests read after the reload; `extra/added.mjs`, a module the tests add at the key of a removed one; and `api/slow/slow.mjs`, which waits on `globalThis[HOLD]` while it loads,
  * when that is set, so a test holds a reload in the middle of building its new copy.
  */
 import path from "node:path";
@@ -30,11 +30,14 @@ import slothlet from "@cldmv/slothlet";
 
 const ROOT = path.join(process.cwd(), "tmp", "reload-window-midwindow-remove");
 const BASE = path.join(ROOT, "api");
+const EXTRA = path.join(ROOT, "extra");
 const HOLD = Symbol.for("slothlet.test.reload-window-midwindow-remove.hold");
 
 beforeAll(() => {
 	rmSync(ROOT, { recursive: true, force: true });
 	mkdirSync(path.join(BASE, "slow"), { recursive: true });
+	mkdirSync(EXTRA, { recursive: true });
+	writeFileSync(path.join(EXTRA, "added.mjs"), 'export function added() {\n\treturn "added";\n}\n');
 	writeFileSync(path.join(BASE, "gone.mjs"), 'export function gone() {\n\treturn "gone";\n}\n');
 	writeFileSync(path.join(BASE, "kept.mjs"), 'export function kept() {\n\treturn "kept";\n}\n');
 	writeFileSync(
@@ -161,6 +164,48 @@ describe.each([
 			expect(api.gone).toBeUndefined();
 			expect(Object.keys(api)).not.toContain("gone");
 			expect(await api.kept()).toBe("kept");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a member removed and added again mid-reload comes back as the added module", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			await api.gone;
+			api.gone = "overwritten";
+			hold = await holdReload(api);
+			expect(await api.slothlet.api.remove("gone")).toBe(true);
+			await api.slothlet.api.add("gone", EXTRA);
+			expect(api.gone.added()).toBe("added");
+			hold.release();
+			await hold.reloading;
+			expect(typeof api.gone).toBe("object");
+			expect(api.gone.added()).toBe("added");
+			expect(await api.kept()).toBe("kept");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a member written before the reload and deleted mid-reload stays deleted", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			api.extraMember = 5;
+			expect(api.extraMember).toBe(5);
+			hold = await holdReload(api);
+			delete api.extraMember;
+			expect(api.extraMember).toBeUndefined();
+			hold.release();
+			await hold.reloading;
+			expect(api.extraMember).toBeUndefined();
+			expect(Object.keys(api)).not.toContain("extraMember");
 		} finally {
 			hold?.release();
 			await hold?.reloading.catch(() => {});
