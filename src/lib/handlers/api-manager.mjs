@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T19:56:12-08:00 (1797134172)
+ *	@Last modified time: 2026-12-18T13:34:54-08:00 (1797629694)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1056,6 +1056,33 @@ export class ApiManager extends ComponentBase {
 				throw new this.SlothletError("PERMISSION_DENIED", { caller: callerPath, target: segmentsOf(path) });
 			}
 		};
+		// A deny with the write suffix on an object a module holds covers the writes into it, as a `.**:write` deny
+		// does (#1471): with no write rule deciding the member's own path, the write is refused when the write rules
+		// refuse an object member of a module's data above it that holds the value the member is written into — a
+		// named export the tree stores raw (whose node is built on read), or the node the read gate calls an object
+		// member of a module's data (`dataMember`, the same test a read beneath the path is held to, #1598). A folder,
+		// a file's own node and a file's default export are not, so their own rules decide a write to a member of
+		// them, as a deny on the exact path of a file does not cover what is beneath it.
+		if (parts.length >= 2 && permissionManager.decideWrite(callerPath, targetPath, runtimeContext) === null) {
+			for (let end = parts.length - 1; end >= 1; end--) {
+				const ancestorParts = copyList(parts, 0, end);
+				const ancestorAt = this.#memberAt(ancestorParts);
+				const ancestorNode = resolveWrapper(ancestorAt.value);
+				const ancestor = ArrayMethods.join(ancestorParts, ".");
+				const ancestorHoldsData =
+					ancestorNode !== null
+						? dataReadOptions(this.slothlet).dataMember(ancestor)
+						: ancestorAt.exists &&
+							!ancestorAt.accessor &&
+							ancestorAt.value !== null &&
+							typeof ancestorAt.value === "object" &&
+							(Arrays.isArray(ancestorAt.value) || this.#isPlainObject(ancestorAt.value));
+				if (!ancestorHoldsData) continue;
+				if (permissionManager.decideWrite(callerPath, ancestor, runtimeContext) === "deny") {
+					throw new this.SlothletError("PERMISSION_DENIED", { caller: callerPath, target: segmentsOf(`${ancestor}:write`) });
+				}
+			}
+		}
 		// A member held as an accessor takes a write under the rules of its own path, as a data member does: a deny that takes
 		// the member's access away (no suffix, `:read`, `:access`, `:full`) refuses it, and a `:call` deny does not.
 		if (accessor) return check(targetPath, filePath, false, true);
@@ -6123,18 +6150,24 @@ export class ApiManager extends ComponentBase {
 			if (recordHistory && pathsToDelete.length > 0) {
 				// A removal by moduleID that kept another module mounted below it replays by that moduleID, so a reload
 				// keeps that module too (#625); otherwise it replays as the removal of its mount root, as before.
+				// `keys` names where the module was mounted (a root member, or a dotted path for a deeper mount), which a reload reads to tell what the removal took off.
 				listPush(this.state.operationHistory, {
 					type: "remove",
 					apiPath:
 						!isRootMount && (moduleMounts.length > 1 || this.#hasLiveForeignContent(mountRoot, moduleIDKey))
 							? moduleIDKey
-							: mountRoot || splitText(pathsToDelete[0], ".")[0]
+							: mountRoot || splitText(pathsToDelete[0], ".")[0],
+					keys: mountRoot ? [mountRoot] : filterList(pathsToDelete, (path) => splitText(path, ".").length === 1)
 				});
 			} else if (recordHistory && (ownerlessLoaded || pathsToRollback.length > 0)) {
 				// Nothing of it is on the api to name by path (every path it held went back to the module it covered, as
 				// after a forced add over another module's path), so a reload replays the removal by its moduleID.
 				// Without this the reload re-adds it over that module again.
-				listPush(this.state.operationHistory, { type: "remove", apiPath: moduleIDKey });
+				listPush(this.state.operationHistory, {
+					type: "remove",
+					apiPath: moduleIDKey,
+					keys: mountRoot ? [mountRoot] : filterList(pathsToDelete, (path) => splitText(path, ".").length === 1)
+				});
 			}
 			// The removal named a path that matched this module by its id's prefix — remove("guest.mine")
 			// for a module mounted as "guest.mine_<hash>": what the path holds is removed too, as

@@ -123,6 +123,7 @@ let trustedRootOwn,
 	resolveWrapper,
 	nodeBehind,
 	registerProxy,
+	reportWalkActive,
 	isWrapper,
 	isClassInstance,
 	inherits,
@@ -741,6 +742,7 @@ export function WaitingLayer(Base) {
 					liveThis = methods.nodes.liveThis;
 					makerOf = methods.nodes.makerOf;
 					nodeBehind = methods.node.behind;
+					reportWalkActive = methods.node.reportWalkActive;
 					STAND_IN_UNLOADED = methods.nodes.STAND_IN_UNLOADED;
 					WAITING_CHAINS = methods.nodes.WAITING_CHAINS;
 					withKeptAccessorRead = methods.rules.withKeptAccessorRead;
@@ -1009,7 +1011,18 @@ export function WaitingLayer(Base) {
 						if (!entry) return null;
 						folders = entry.folders;
 					}
-					if (propChain.length === 0) return { names: internal.memberNames, sole: internal.soleEntry, self: internal.selfFile, folders };
+					// A removed node's own scan answers nothing (#1539): it stands in for a load that can never
+					// happen, and no invalidated wrapper holds a member, as eager's removed node — its impl gone
+					// — lists and holds none. The entries under it keep standing: the children of a removed node
+					// are not invalidated, and eager's retained-impl children keep listing their members.
+					if (propChain.length === 0) {
+						return {
+							names: internal.invalid ? null : internal.memberNames,
+							sole: internal.soleEntry,
+							self: internal.selfFile,
+							folders
+						};
+					}
 					return MapMethods.get(folders, propChain[propChain.length - 1]) ?? null;
 				};
 				// A definition completed the way defineProperty completes one (#1249 review): the fields it
@@ -1598,11 +1611,14 @@ export function WaitingLayer(Base) {
 						}
 
 						// Trigger materialization if needed (fire-and-forget)
-						// This ensures lazy wrappers start loading when accessed
+						// This ensures lazy wrappers start loading when accessed — never inside a `slothlet.node()` path
+						// resolution: its reads start no load (#1533), and a path of three or more segments reaches this
+						// trigger through the waiting proxy an unmaterialized parent's get trap handed the walk back.
 						if (
 							wrapper.____slothletInternal.mode === "lazy" &&
 							!wrapper.____slothletInternal.state.materialized &&
-							!wrapper.____slothletInternal.state.inFlight
+							!wrapper.____slothletInternal.state.inFlight &&
+							!reportWalkActive(wrapper.____slothlet)
 						) {
 							// Silently catch errors — callers that explicitly await ___materialize() will
 							// observe the rejection; this fire-and-forget path must never produce an
@@ -1789,12 +1805,16 @@ export function WaitingLayer(Base) {
 
 						// CRITICAL FIX #2: For collision-merged lazy folders, trigger materialization immediately
 						// This ensures folder children are available on wrapper before returning
-						// Without this, folder properties remain as waiting proxies instead of being accessible
+						// Without this, folder properties remain as waiting proxies instead of being accessible —
+						// but never inside a `slothlet.node()` path resolution: its reads start no load (#1533), and
+						// the merge-replace build sets `needsImmediateChildAdoption` without triggering the load
+						// itself, so this trigger is the one a report walk of such a folder would meet.
 						if (
 							wrapper.____slothletInternal.needsImmediateChildAdoption &&
 							wrapper.____slothletInternal.materializeFunc &&
 							!wrapper.____slothletInternal.state.materialized &&
-							!wrapper.____slothletInternal.state.inFlight
+							!wrapper.____slothletInternal.state.inFlight &&
+							!reportWalkActive(wrapper.____slothlet)
 						) {
 							wrapper.____slothlet.debug("wrapper", {
 								key: "DEBUG_MODE_WAITING_GET_IMMEDIATE_MAT",
@@ -1807,7 +1827,7 @@ export function WaitingLayer(Base) {
 							ownThen(wrapper.___materialize(), undefined, (err) => {
 								wrapper.____slothlet.debug("wrapper", {
 									key: "DEBUG_MODE_WAITING_GET_IMMEDIATE_MAT_ERROR",
-									apiPath: wrapper.apiPath,
+									apiPath: wrapper.____slothletInternal.apiPath,
 									error: err.message
 								});
 							});
@@ -2094,9 +2114,12 @@ export function WaitingLayer(Base) {
 								) {
 									return wrapper.____slothlet.contextManager.runRegisteredAsHost(___invocationStoreID, thunk, null, []);
 								}
+								// Published on the store of the flow the call was made in — a `run()` / `scope()` store when it came from
+								// inside one, which is the store the target's gate reads — when that flow is still open (#1628).
 								const ___identityStore = ___capturedCallerWrapper
 									? wrapper.____slothlet.contextManager?.instances instanceof Map
-										? MapMethods.get(wrapper.____slothlet.contextManager.instances, wrapper.____instanceID)
+										? (MapMethods.get(wrapper.____slothlet.contextManager.instances, ___invocationStoreID) ??
+											MapMethods.get(wrapper.____slothlet.contextManager.instances, wrapper.____instanceID))
 										: undefined
 									: null;
 								if (!___identityStore) return thunk();
