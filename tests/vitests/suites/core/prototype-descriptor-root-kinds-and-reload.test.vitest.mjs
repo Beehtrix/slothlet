@@ -7,11 +7,13 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T17:22:16-08:00 (1797643336)
+ *	@Last modified time: 2026-12-18T21:50:26-08:00 (1797659426)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
+ */
 
+/**
 /**
  * @fileoverview The api root's own `prototype` for every kind of root, through `self`, and across a reload that changes the root's kind (#1652, #1653).
  * @description
@@ -219,6 +221,9 @@ describe.each(configs)(
 						expect(() => util.inspect(api)).not.toThrow();
 						expect(() => Reflect.getOwnPropertyDescriptor(api, "prototype")).not.toThrow();
 						expect(() => Reflect.has(api, "prototype")).not.toThrow();
+						// The root lists and describes the prototype it held as its target does: non-configurable and not enumerable.
+						expect(Reflect.ownKeys(api)).toContain("prototype");
+						expect(shape(api)).toMatchObject({ enumerable: false, configurable: false, hasValue: true });
 					}
 				} finally {
 					await api.shutdown();
