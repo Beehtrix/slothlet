@@ -1004,6 +1004,9 @@ export function WaitingLayer(Base) {
 				const standInEntry = () => {
 					const internal = wrapper.____slothletInternal;
 					if (internal.state.materialized) return null;
+					// A removed node stands for a load that can never happen (#1539): the scan answers nothing
+					// for it, as eager's removed node — its impl gone — lists and holds no member.
+					if (internal.invalid) return null;
 					let folders = internal.entryFolders;
 					if (!folders) return null;
 					for (let index = 0; index < propChain.length - 1; index++) {
