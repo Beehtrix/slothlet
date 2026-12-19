@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T00:17:30-08:00 (1797409050)
+ *	@Last modified time: 2026-12-18T23:28:35-08:00 (1797665315)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -387,6 +387,33 @@ describe.each(ON)(
 			const box = await api.box;
 			expect(box.peek(box.me)).toBe(42);
 			expect(box.peek(box.who())).toBe(42);
+		});
+	}
+);
+
+describe.each(ON)(
+	"with the permission system on, a node handed through a method of its instance stays the node for a caller denied its members > $mode / $runtime",
+	(settings) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.slothlet.shutdown();
+			api = undefined;
+		});
+
+		it("forwarded to the caller's own leaf, the member is still refused", async () => {
+			api = await boot(settings);
+			expect(await api.guest.forwardLeaf()).toBe(DENIED);
+		});
+
+		it("forwarded to a callback the caller wrote, the member is still refused", async () => {
+			api = await boot(settings);
+			expect(await api.guest.forwardCallback()).toBe(DENIED);
+		});
+
+		it("a caller no rule refuses still reaches the private field through the node", async () => {
+			api = await boot(settings);
+			expect(await api.friend.peek()).toBe(42);
 		});
 	}
 );

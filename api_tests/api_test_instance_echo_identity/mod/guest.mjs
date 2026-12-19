@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T00:17:30-08:00 (1797409050)
+ *	@Last modified time: 2026-12-18T23:19:19-08:00 (1797664759)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -32,4 +32,21 @@ export function probe() {
 		store: attempt(() => box.store),
 		throughThis: attempt(() => box.me.store)
 	};
+}
+
+/** Reads `store` off what it is given, as this module. */
+export function take(node) {
+	return attempt(() => node.store);
+}
+
+/** Hands its own node to a method of the instance that passes it on to this module's own leaf. */
+export function forwardLeaf() {
+	const box = self.box;
+	return box.forward(self.guest.take, box);
+}
+
+/** Hands its own node to a method of the instance that passes it on to a callback this module wrote. */
+export function forwardCallback() {
+	const box = self.box;
+	return box.forward((node) => attempt(() => node.store), box);
 }
