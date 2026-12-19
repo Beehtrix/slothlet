@@ -4177,9 +4177,10 @@ export class PermissionManager extends ComponentBase {
 
 	/**
 	 * The module that will own a member the caller's module is about to create at `targetPath`, when that module owns the
-	 * place it lands: the nearest path at or above the target that has an owner is the caller's module's, and the api
-	 * root, which no entry records, is the root module's (#1552). Null when the caller has no owner, the place is another
-	 * module's, or the path is in the framework's reserved roots.
+	 * place it lands (#1552): the nearest path at or above the target that has an owner holds the caller's module on its
+	 * record (modules whose files merged into one node are all on it), or is one of the caller's module's mount points
+	 * (modules mounted at one point share it). The api root, which no entry records, is the root module's. Null when the
+	 * caller has no owner, the place is another module's, or the path is in the framework's reserved roots.
 	 *
 	 * @param {string|null} callerPath - Caller leaf's api path.
 	 * @param {string} targetPath - Api path of the member to be created.
@@ -4198,8 +4199,11 @@ export class PermissionManager extends ComponentBase {
 			owner = ownership.getCurrentOwner(path)?.moduleID ?? null;
 		}
 		if (this.#sameOwner(callerOwner, owner ?? this.slothlet.baseModuleID ?? null)) return callerOwner;
-		// Modules mounted at one point share it: a member created on the mount point itself lands in the caller's own.
-		return owner !== null && ownership.getModuleEndpoint?.(callerOwner) === path ? callerOwner : null;
+		if (owner === null) return null;
+		// Every module on the record counts, not only the current one: each module whose file merged into the node owns it.
+		const onRecord = ArrayMethods.some(ownership.getPathHistory(path), (entry) => this.#sameOwner(callerOwner, entry.moduleID));
+		// Modules mounted at one point share it, at every point the caller's module is mounted.
+		return onRecord || ArrayMethods.includes(ownership.getModuleMounts(callerOwner), path) ? callerOwner : null;
 	}
 
 	/**
