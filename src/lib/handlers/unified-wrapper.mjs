@@ -723,6 +723,7 @@ var M;
 /** Bindings of the layers this file's own code uses, taken from the method table when the chain is registered. */
 let isPrototypeHandle,
 	isModuleProxy,
+	isModuleStandIn,
 	RUN_VIEWS,
 	HOST_FRONTS,
 	SELF_MEMBER_VIEWS,
@@ -1326,6 +1327,7 @@ class UnifiedWrapper extends TrapsLayer(
 			isSlothletValue = methods.is.slothletValue;
 			FRAMEWORK_VIEW_TARGETS = methods.rules.FRAMEWORK_VIEW_TARGETS;
 			isModuleProxy = methods.is.moduleProxy;
+			isModuleStandIn = methods.is.moduleStandIn;
 			prototypeChain = methods.prototype.chain;
 			isPosition = methods.is.position;
 			elementAt = methods.nodes.elementAt;
@@ -1683,15 +1685,15 @@ class UnifiedWrapper extends TrapsLayer(
 			// A Proxy's keys are its traps' to answer (#1546): listing them here runs the module's own
 			// trap while the load composes, and the load fails with the trap's error. Adoption leaves a
 			// Proxy's members to its traps too (see ___adoptImplChildren), so there is nothing of it to
-			// enumerate for the log line. The skip is the framework's module-Proxy check, the predicate
+			// enumerate for the log line. The skip is the framework's module-code check, the predicate
 			// the wrapper's own code tells a module's Proxy by (see nodeHarborsCode): a raw
-			// `util.types.isProxy` answers false in a browser, which left the enumeration running the
-			// trap there with debug.wrapper on.
+			// `util.types.isProxy` answers false in a browser, and it would also enumerate a slothlet
+			// node fronting a module's Proxy, whose listing runs the module's trap through the node.
 			const logConstructorKeys =
 				(wrapperDebugEnabled || this.____config?.debug?.wrapper) &&
 				apiPath &&
 				(apiPath === "config" || StringMethods.startsWith(apiPath, "config.")) &&
-				!isModuleProxy(initialImpl);
+				!frontsModuleCode(initialImpl);
 			if (logConstructorKeys) {
 				const implKeys = Objects.keys(initialImpl || {});
 				this.____slothlet.debug("wrapper", {
@@ -1870,6 +1872,23 @@ function resolveWrapper(value) {
 }
 
 /**
+ * Whether `value` is, or is a node fronting, a Proxy whose traps are a module's code: a module's
+ * own Proxy, or the stand-in slothlet hands one out as (#597, #632), directly or behind a
+ * composition layer. Decided from what the value fronts, never by listing it, so nothing of the
+ * value runs.
+ * @param {*} value - The value.
+ * @returns {boolean} True when listing `value` would run a module's traps.
+ * @private
+ *
+ * @example
+ * frontsModuleCode(api.plugins); // true when `plugins` fronts a module's own Proxy
+ */
+function frontsModuleCode(value) {
+	const fronted = resolveWrapper(value)?.____slothletInternal?.impl ?? value;
+	return util.types.isProxy(fronted) && (isModuleProxy(fronted) || isModuleStandIn(fronted));
+}
+
+/**
  * Whether `key` is one of the names a wrapper answers itself when it has no member of that name
  * (`name`, `length`, `prototype`, …; see {@link WRAPPER_ANSWERED_PROPS}).
  * @param {string} key - Member name.
@@ -1948,12 +1967,13 @@ export function holdsApiMembers(node) {
 	for (let ofIndex = 0; ofIndex < keys.length; ofIndex++) if (!isFrameworkReservedKey(keys[ofIndex])) return true;
 	const impl = wrapper.____slothletInternal.impl;
 	if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
-	// A module's own Proxy runs its traps on every listing of it (#597): deciding whether such an impl
-	// holds a member by listing it ran the module's ownKeys trap, and a remove that had already taken
-	// the member off the api rejected with the trap's error (#1546). A node fronting one is left to
-	// its traps, as in plain JavaScript: it holds whatever the module's code answers, so the caller
-	// keeps it.
-	if (isModuleProxy(impl)) return true;
+	// A module's own Proxy runs its traps on every listing of it (#597), and so does the stand-in
+	// slothlet hands one out as, directly or behind a composition layer (#632): deciding whether
+	// such an impl holds a member by listing it ran the module's ownKeys trap, and a remove that
+	// had already taken the member off the api rejected with the trap's error (#1546). A node
+	// fronting one is left to its traps, as in plain JavaScript: it holds whatever the module's
+	// code answers, so the caller keeps it.
+	if (frontsModuleCode(impl)) return true;
 	return M.rules.onImpl(wrapper, (held) =>
 		ArrayMethods.some(Objects.keys(held), (key) => !SetMethods.has(reservedKeysOwn.IMPL_METADATA_KEYS, key))
 	);
