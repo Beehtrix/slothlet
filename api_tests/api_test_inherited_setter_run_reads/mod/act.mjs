@@ -55,6 +55,14 @@ const ROUTES = {
 		if (!delete holder[member]) throw new Error("refused");
 	},
 	read: (holder, member) => holder[member],
+	// The getter that answers the instance itself answers the same object, as plain JavaScript does.
+	same: (holder, member) => {
+		if (holder[member] !== holder) throw new Error("not the same");
+	},
+	// A write through the object the getter answered lands on the instance.
+	writeThrough: (holder, member) => {
+		holder[member].store = 9;
+	},
 	// Setups, not writes: the prototype the run gives the node, and a trap-less Proxy put on the instance's chain.
 	given: (holder) => {
 		Object.setPrototypeOf(holder, GIVEN);

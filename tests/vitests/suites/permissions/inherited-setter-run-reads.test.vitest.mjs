@@ -86,6 +86,8 @@ describe.each(matrix)("an inherited accessor in a run answers as plain JavaScrip
 		await api.inst;
 		await api.shadow;
 		await api.prox;
+		await api.priv;
+		await api.me;
 		await api.chain;
 		await api.act.act;
 		return api;
@@ -230,5 +232,101 @@ describe.each(matrix)("an inherited accessor in a run answers as plain JavaScrip
 			// The TypeError reaches the reader as the view's proxy words it, or as the plain object's.
 			expect(assigned.code).toMatch(/only a getter|trap returned falsish for property/);
 		}
+	});
+	it("a getter and setter over a #private field read and write as plain JavaScript does in a run", async () => {
+		for (const flow of FLOW_NAMES) {
+			const [before, assigned, after] = await runFlow(flow, async (write) => [
+				await write(["priv"], "g", "read", "g"),
+				await write(["priv"], "g", "assign", "g"),
+				await write(["priv"], "g", "read", "g")
+			]);
+			expect(before.code, flow).toBe("ok");
+			expect(before.after).toBe(1);
+			expect(assigned.code, flow).toBe("ok");
+			expect(after.after, flow).toBe(5);
+		}
+	});
+
+	it("a getter that answers the instance itself answers the same object, and a write through it lands", async () => {
+		for (const flow of FLOW_NAMES.slice(1)) {
+			const [same, wrote, read] = await runFlow(flow, async (write) => [
+				await write(["me"], "me", "same"),
+				await write(["me"], "me", "writeThrough"),
+				await write(["me"], "me", "read", "store")
+			]);
+			expect(same.code, flow).toBe("ok");
+			expect(wrote.code).toBe("ok");
+			expect(read.after).toBe(9);
+		}
+	});
+
+	it("an own member deleted in front of a class setter hands a later write to the setter", async () => {
+		for (const flow of FLOW_NAMES) {
+			const [defined, deleted, assigned, read, store] = await runFlow(flow, async (write) => [
+				await write(["shadow"], "sx", "defineData"),
+				await write(["shadow"], "sx", "delete"),
+				await write(["shadow"], "sx", "assign"),
+				await write(["shadow"], "sx", "read", "sx"),
+				await write(["shadow"], "sx", "read", "store")
+			]);
+			expect([defined.code, deleted.code, assigned.code]).toEqual(["ok", "ok", "ok"]);
+			expect(read.after).toBe(5);
+			expect(store.after).toBe(5);
+		}
+	});
+
+	/**
+	 * Run `outer` in a full run the host opens, then `inner` in a run the module opens inside it.
+	 * @param {Array<Array<string>>} outer - The `[path, member, route]` steps made in the outer run.
+	 * @param {Array<Array<string>>} inner - The steps made in the inner run, the last two read back.
+	 * @returns {Promise<Array<object>>} What the inner steps answered.
+	 */
+	const twoRuns = async (outer, inner) => {
+		await boot();
+		try {
+			const out = await api.slothlet.context.scope({
+				context: {},
+				isolation: "full",
+				fn: async () => {
+					for (const step of outer) await api.act.act(...step);
+					return api.act.inRunFlow(async (write) => {
+						const answers = [];
+						for (const step of inner) answers.push(await write(...step));
+						return answers;
+					});
+				}
+			});
+			return out.map((line) => JSON.parse(line));
+		} finally {
+			await api.slothlet.shutdown();
+			api = undefined;
+		}
+	};
+
+	it("a prototype the outer run gave the node takes the inner run's write", async () => {
+		const [assigned, given] = await twoRuns(
+			[[["inst"], "sx", "given"]],
+			[
+				[["inst"], "sx", "assign"],
+				[["inst"], "sx", "read", "viaGiven"]
+			]
+		);
+		expect(assigned.code).toBe("ok");
+		expect(given.after).toBe(5);
+	});
+
+	it("a member the outer run deleted in front of a class setter hands the inner run's write to the setter", async () => {
+		const [assigned, store] = await twoRuns(
+			[
+				[["shadow"], "sx", "defineData"],
+				[["shadow"], "sx", "delete"]
+			],
+			[
+				[["shadow"], "sx", "assign"],
+				[["shadow"], "sx", "read", "store"]
+			]
+		);
+		expect(assigned.code).toBe("ok");
+		expect(store.after).toBe(5);
 	});
 });

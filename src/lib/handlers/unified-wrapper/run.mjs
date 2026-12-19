@@ -308,13 +308,18 @@ function takeRunWrite(node, prop) {
  */
 function runViewAccessor(accessor, half, receiver, args, attribute = true) {
 	const slothlet = accessor.wrapper.____slothlet;
+	// An accessor of an instance of a class that declares `#private` fields runs on the instance itself, where they are,
+	// as a method called on the run's view does (see callOnRunView); the instance it answers is the view.
+	const instance = privateCallReceiverOf(receiver);
+	const thisArg = instance === null ? receiver : instance;
 	// An accessor is code of its own, not the view reading through a node (#936), and the code in it makes its own decision on
 	// any view it touches (#1277).
-	return asUserCode(slothlet, () =>
+	const answer = asUserCode(slothlet, () =>
 		slothlet._borrowers !== 0
-			? treeBorrow.outside(() => accessor.wrapper.___runAccessor(half, receiver, args, attribute))
-			: accessor.wrapper.___runAccessor(half, receiver, args, attribute)
+			? treeBorrow.outside(() => accessor.wrapper.___runAccessor(half, thisArg, args, attribute))
+			: accessor.wrapper.___runAccessor(half, thisArg, args, attribute)
 	);
+	return instance === null ? answer : privateCallResult(answer, instance, receiver);
 }
 
 /**
@@ -3707,7 +3712,8 @@ function privateCallReceiver(node) {
 function privateCallReceiverOf(thisArg) {
 	if (thisArg === null || (typeof thisArg !== "object" && typeof thisArg !== "function")) return null;
 	if (!WeakMapMethods.has(RUN_VIEW_REALS, thisArg)) return null;
-	return privateCallReceiver(WeakMapMethods.get(RUN_VIEW_REALS, thisArg));
+	// A run opened in another reads through its parent's view: the instance is behind the outer run's view.
+	return privateCallReceiver(instanceNodeOf(WeakMapMethods.get(RUN_VIEW_REALS, thisArg)));
 }
 
 /**
@@ -4990,7 +4996,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		 * @returns {*} The value.
 		 */
 		const inheritedRead = (prop, from, receiver) => {
-			const value = from === null ? undefined : Reflect.get(from, prop, receiver);
+			const instance = privateCallReceiverOf(receiver);
+			const got = from === null ? undefined : Reflect.get(from, prop, instance === null ? receiver : instance);
+			const value = instance !== null && got === instance ? receiver : got;
 			const gate = typeof prop === "string" ? nodeWrapperOf(real) : null;
 			if (gate) enforceRead(gate, prop, value);
 			if (value !== null && typeof value === "object" && !isApiNode(value)) return handOutRaw(snap, value);
@@ -5194,13 +5202,23 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				}
 			}
 			// Read through an outer run's view, a getter runs with this view as `this`, so it reads what this run wrote.
+			// A getter that answers its own receiver answers the view, whichever run's view it ran on (#1445); one over a
+			// `#private` field runs on the instance, where the field is.
+			const readOn = privateCallReceiverOf(receiver) ?? receiver;
 			let value = WeakMapMethods.has(RUN_OF_VIEW, real)
 				? // A run opened in this one reads through the outer run's view as of its start on it; a getter the chain
 					// holds runs with the receiver of the read as `this`, as plain JavaScript reads it (#1445).
-					readThroughOuter(() => Reflect.get(real, prop, receiver))
+					readThroughOuter(() => Reflect.get(real, prop, readOn))
 				: // A getter the chain holds runs with the receiver of the read as `this` here too (#1445). The reads the
 					// snapshot answers above already do (see inheritedRead); this is the read the snapshot does not reach.
-					throughRunView(() => Reflect.get(real, prop, receiver));
+					throughRunView(() => Reflect.get(real, prop, readOn));
+			if (value === readOn && readOn !== receiver) return receiver;
+			if (
+				isRunViewReceiver(value) &&
+				isRunViewReceiver(receiver) &&
+				WeakMapMethods.get(RUN_VIEW_REALS, value) === WeakMapMethods.get(RUN_VIEW_REALS, receiver)
+			)
+				return receiver;
 			// A member of the instance's root is handed to a reader as `self` hands it: a view keeping who read it.
 			if (atInstanceRoot && typeof prop === "string" && !SetMethods.has(RUN_FRAMEWORK_ROOTS, prop)) value = selfView(value);
 			if (value === undefined && below(prop)) return viewAt(concatLists(parts, [prop]), undefined, true, host);
@@ -5405,7 +5423,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			// with the view as `this`, so what it writes stays in the run: the write is held to the node's ownership and
 			// call checks as any setter write is, and never becomes an own data member of the run's copy. A member the
 			// instance holds itself, or one the chain holds as data, stays a data write.
-			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade) {
+			if (op === "set" && !atInstanceRoot && delegatedRunSink === null && !instanceMade && !forked()) {
 				// What the run holds of the node decides the lookup as the instance's own members do (#1445): a member the
 				// run defined is its own to write, one it deleted is gone, and a prototype it gave the node decides what the
 				// write reaches, as a write on a receiver is (see receiverSet).
@@ -5426,7 +5444,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					// accessor it holds runs with the receiver kept, a member it holds as data takes the write on the
 					// receiver, and a member it reports gone hands the write to the chain beyond it (#1445).
 					let outerData = false;
-					if (given() === null && !closed() && WeakMapMethods.has(RUN_OF_VIEW, real)) {
+					if (recorded === undefined && given() === null && !closed() && WeakMapMethods.has(RUN_OF_VIEW, real)) {
 						const held = readThroughOuter(() => Reflect.getOwnPropertyDescriptor(real, prop));
 						if (held !== undefined && !("value" in held)) {
 							if (typeof held.set !== "function") return false;
@@ -5461,14 +5479,28 @@ function makeRunSelf(slothlet, parentSelf, record) {
 						// does (#1445).
 						if (!(recorded === undefined && effective !== undefined && effective !== null && holdsOwnMember(effective, prop))) {
 							const gave = given();
+							// A prototype the outer run gave the node decides the same for a run opened in it, where this run gave none: the
+							// outer view reports nothing of its own at the member, and the write goes on to what that prototype holds.
+							let gaveProto = gave === null ? null : gave.prototype;
+							if (
+								gaveProto === null &&
+								recorded === undefined &&
+								real !== undefined &&
+								WeakMapMethods.has(RUN_OF_VIEW, real) &&
+								effective !== undefined &&
+								effective !== null
+							) {
+								const outerProto = readThroughOuter(() => Reflect.getPrototypeOf(real));
+								if (outerProto !== null && outerProto !== Reflect.getPrototypeOf(effective)) gaveProto = outerProto;
+							}
 							// A prototype the run gave the node decides what the write reaches: it forwards to it with the
 							// view kept as the receiver. A member it holds there as an accessor (or one it holds nothing of,
 							// where the write walks its own chain) takes the holder's call check first, as an own accessor's
 							// write does; one it holds as data takes the write as a data write does (#1445).
-							if (gave !== null) {
-								const gaveDescribed = Reflect.getOwnPropertyDescriptor(gave.prototype, prop);
+							if (gaveProto !== null) {
+								const gaveDescribed = Reflect.getOwnPropertyDescriptor(gaveProto, prop);
 								if (gaveDescribed === undefined || !("value" in gaveDescribed)) mayWriteSetter(prop, payload);
-								return asUserCode(slothlet, () => Reflect.set(gave.prototype, prop, payload, view));
+								return asUserCode(slothlet, () => Reflect.set(gaveProto, prop, payload, view));
 							}
 							const inherited = effective !== undefined && effective !== null ? inheritedWriteAccessor(effective, prop) : null;
 							if (inherited != null) {
@@ -5981,7 +6013,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		const runSetter = (set, receiver, value) => {
 			const gate = real === undefined || atInstanceRoot ? null : nodeWrapperOf(instanceNodeOf(real));
 			if (gate !== null) runViewAccessor({ wrapper: gate }, set, receiver, [value]);
-			else asUserCode(slothlet, () => Reflect.apply(set, receiver, [value]));
+			else {
+				const instance = privateCallReceiverOf(receiver);
+				asUserCode(slothlet, () => Reflect.apply(set, instance === null ? receiver : instance, [value]));
+			}
 		};
 		/**
 		 * The accessor an object inherits for a member, found among plain objects (a proxy answers for itself, and what every
