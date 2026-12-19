@@ -3858,15 +3858,14 @@ export function TrapsLayer(Base) {
 					) {
 						const implHeld = Reflect.getOwnPropertyDescriptor(liveHeld, prop);
 						const shellHeld = implHeld === undefined || implHeld.configurable ? undefined : Reflect.getOwnPropertyDescriptor(target, prop);
-						// An object or a function the node holds fixed stays virtualized in every mode but "disabled": the shell would hold it
-						// for every reader, whatever the rules say of the member, and a mode switched on later could not take it back off
-						// (see rules.mjs shellValue).
+						// An object or a function the node holds fixed stays virtualized in every mode: the shell would hold it
+						// for every reader, whatever the rules say of the member, and a mode switched on later (from "disabled" too) could not
+						// take it back off (see rules.mjs shellValue).
 						const objectHeld =
 							implHeld !== undefined &&
 							"value" in implHeld &&
 							implHeld.value !== null &&
-							(typeof implHeld.value === "object" || typeof implHeld.value === "function") &&
-							wrapper.____slothlet?.handlers?.permissionManager?.mode?.() !== "disabled";
+							(typeof implHeld.value === "object" || typeof implHeld.value === "function");
 						if (!objectHeld && implHeld !== undefined && !implHeld.configurable && (shellHeld === undefined || shellHeld.configurable)) {
 							Reflect.defineProperty(
 								target,
@@ -3889,7 +3888,8 @@ export function TrapsLayer(Base) {
 													? (() => {
 															const node = wrapper.____slothletInternal.proxy;
 															const reader = capturedReader(wrapper);
-															return () => readAsReader(wrapper, prop, node[prop], reader);
+															// The live caller reads as itself; the captured reader stands in only when the call has no caller of its own.
+															return () => readAsReader(wrapper, prop, node[prop], capturedReader(wrapper) ?? reader);
 														})()
 													: undefined,
 											set:

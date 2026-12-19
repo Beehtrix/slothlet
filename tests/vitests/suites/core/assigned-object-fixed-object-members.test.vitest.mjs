@@ -96,6 +96,19 @@ const attempt = (fn) => {
 	}
 };
 
+export async function deny() {
+	return probe();
+}
+
+export async function allow() {
+	return probe();
+}
+
+async function probe() {
+	const node = await self.ns.holder;
+	return attempt(() => Object.getOwnPropertyDescriptor(node, "g").get());
+}
+
 export async function reach() {
 	const box = await self.ns.box;
 	return {
@@ -104,6 +117,7 @@ export async function reach() {
 		describedAll: attempt(() => Object.getOwnPropertyDescriptors(box).sec?.value?.x),
 		entries: attempt(() => Object.entries(box).find(([key]) => key === "sec")?.[1]?.x),
 		json: attempt(() => JSON.stringify(box)),
+		keys: attempt(() => Object.keys(box)),
 		spread: attempt(() => ({ ...box }).sec?.x),
 		write: attempt(() => {
 			const held = Object.getOwnPropertyDescriptor(box, "sec")?.value;
@@ -299,6 +313,79 @@ describe.each(configs)("object-valued fixed members of an assigned object ($mode
 			api.slothlet.permissions.control.mode("on");
 			api.slothlet.permissions.control.gating.read(true);
 			expect((await api.ops.allowed()).read).toEqual({ ok: 1 });
+		});
+	});
+
+	describe("a member held while the permission system is off, read gating on from the config", () => {
+		it.each(Object.keys(denyRules))("is not read, described, listed or written through under a rule on the %s", async (kind) => {
+			const orig = {};
+			Object.defineProperty(orig, "sec", { value: { x: 1 }, enumerable: true });
+			api = await slothlet({ base: BASE, mode, runtime, silent: true, permissions: { mode: "off" } });
+			api.ns.box = orig;
+			const node = await api.ns.box;
+			expect(node.sec.x).toBe(1);
+			expect(Object.getOwnPropertyDescriptor(node, "sec").value.x).toBe(1);
+			api.slothlet.permissions.rules.add({ caller: "**", target: "capability:code", effect: "allow" });
+			for (const rule of denyRules[kind]) api.slothlet.permissions.rules.add(rule);
+			api.slothlet.permissions.control.mode("on");
+			expectNoLeak(await api.ops.reach(), kind, orig);
+		});
+	});
+
+	describe("a member held while the permission system is disabled, then the system is switched on", () => {
+		it.each(["member", "object"])("is not read, described, listed, spread or written through under a rule on the %s", async (kind) => {
+			const orig = {};
+			Object.defineProperty(orig, "sec", { value: { x: 1 }, enumerable: true });
+			api = await slothlet({ base: BASE, mode, runtime, silent: true, permissions: { mode: "disabled" } });
+			api.ns.box = orig;
+			const node = await api.ns.box;
+			expect(node.sec.x).toBe(1);
+			expect(Object.getOwnPropertyDescriptor(node, "sec").value.x).toBe(1);
+			api.slothlet.permissions.rules.add({ caller: "**", target: "capability:code", effect: "allow" });
+			for (const rule of denyRules[kind]) api.slothlet.permissions.rules.add(rule);
+			api.slothlet.permissions.control.mode("on");
+			api.slothlet.permissions.control.gating.read(true);
+			const seen = await api.ops.reach();
+			expectNoLeak(seen, kind, orig);
+			expect(seen.spread.threw).toBeUndefined();
+			expect(seen.keys.threw).toBeUndefined();
+			expect(seen.keys.ok).not.toContain("sec");
+		});
+	});
+
+	describe("an accessor member's getter taken from the description, read by another module", () => {
+		const rules = [
+			{ caller: "**", target: "capability:code", effect: "allow" },
+			{ caller: "ops.deny", target: "ns.holder.g", effect: "deny" }
+		];
+		const fresh = () => {
+			const object = {};
+			Object.defineProperty(object, "g", {
+				get: function () {
+					return 7;
+				},
+				enumerable: true
+			});
+			return object;
+		};
+
+		it.each([
+			["the denied module describes first", ["deny", "allow"]],
+			["the allowed module describes first", ["allow", "deny"]]
+		])("%s: each module is answered as the module it is", async (_label, order) => {
+			api = await slothlet({
+				base: BASE,
+				mode,
+				runtime,
+				silent: true,
+				permissions: { mode: "on", policy: "allow", rules }
+			});
+			api.ns.holder = fresh();
+			const seen = {};
+			for (const who of order) seen[who] = await api.ops[who]();
+			expect(seen.allow).toEqual({ ok: 7 });
+			expect(seen.deny.ok).toBeUndefined();
+			expect(seen.deny.threw).toBeDefined();
 		});
 	});
 

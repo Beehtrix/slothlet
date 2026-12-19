@@ -6299,14 +6299,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 								!desc.configurable &&
 								!forked() &&
 								Reflect.isExtensible(shell) &&
-								// An object or function the node holds fixed stays virtualized in every mode but "disabled" (a mode switched on later
+								// An object or function the node holds fixed stays virtualized in every mode (a mode switched on later
 								// could not take it back off the shell).
-								!(
-									"value" in desc &&
-									desc.value !== null &&
-									(typeof desc.value === "object" || typeof desc.value === "function") &&
-									slothlet.handlers?.permissionManager?.mode?.() !== "disabled"
-								)
+								!("value" in desc && desc.value !== null && (typeof desc.value === "object" || typeof desc.value === "function"))
 							) {
 								const present = Reflect.getOwnPropertyDescriptor(shell, prop);
 								if (present === undefined || present.configurable) {
