@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T13:54:16-08:00 (1797630856)
+ *	@Last modified time: 2026-12-19T09:48:50-08:00 (1797702530)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const FIXTURE_ROOT = path.join(ROOT, "tmp", "inspect-floating-rejection");
-const FIXTURE_NAME = "api_test_1627_floating_rejection";
+const FIXTURE_NAME = "api_test_1583_floating_rejection";
 
 beforeAll(() => {
 	rmSync(FIXTURE_ROOT, { recursive: true, force: true });
@@ -42,9 +42,10 @@ beforeAll(() => {
 		path.join(api, "floating.mjs"),
 		[
 			"/**",
-			" * A promise nothing holds: it rejects after the load that started it, and nothing in the inspection awaits it.",
+			" * A promise nothing holds: it rejects at once, and only the unhandled rejection report surfaces later.",
+			" * Nothing in the inspection awaits it.",
 			" */",
-			'Promise.reject(new Error("floating rejection 1627"));',
+			'Promise.reject(new Error("floating rejection 1583"));',
 			"",
 			"/**",
 			" * A member, so the api is not empty.",
