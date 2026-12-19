@@ -14,13 +14,14 @@
  */
 
 /**
- * @fileoverview The issue's own shape: an object a file's default export holds, with a data member and a
- * string-keyed accessor.
+ * @fileoverview The issue's own shape: an object a file's default export holds, with a data member, a
+ * string-keyed accessor, and a Buffer member.
  * @module api_test_1472_object_replace.api.data.obj
  */
 
 export default {
 	x: 1,
+	buf: Buffer.from([1, 2, 3]),
 	get sx() {
 		return 1;
 	},

@@ -20,12 +20,12 @@
  *
  * @description
  * Fixture `api_test_1472_object_replace`: `data.obj` is the issue's own shape (a file's default-export object holding a
- * data member `x` and a string-keyed accessor `sx`), `data.named` is the same exported by name, and `data.inst` is a
- * class instance holding own data members (`dx`, `list`) with an accessor `da` on its class. `data.prox` is a
- * transparent proxy over a plain object that answers an accessor `answered` from its own traps. `mod` replaces and
- * removes each of them, through `self` or through a node it kept; `friend` does the same unnamed by the rules. A deny
- * on a data member refuses the replacement and the removal already; the same on an accessor member, and on the
- * instance's data members, has to refuse them too, and the object stays as it was.
+ * data member `x`, a string-keyed accessor `sx`, and a Buffer member `buf`), `data.named` is the same exported by name,
+ * and `data.inst` is a class instance holding own data members (`dx`, `list`) with an accessor `da` on its class.
+ * `data.prox` is a transparent proxy over a plain object that answers an accessor `answered` from its own traps. `mod`
+ * replaces and removes each of them, through `self` or through a node it kept; `friend` does the same unnamed by the
+ * rules. A deny on a data member refuses the replacement and the removal already; the same on an accessor member, on
+ * the instance's data members, and on the Buffer member, has to refuse them too, and the object stays as it was.
  * @module tests/vitests/suites/permissions/object-replace-member-deny
  */
 
@@ -44,6 +44,10 @@ const OBJECTS = [
 const NODES = [
 	{ name: "self", held: false },
 	{ name: "a kept node", held: true }
+];
+const TARGETS = [
+	{ label: "no suffix", target: "data.obj.buf" },
+	{ label: "a :read deny", target: "data.obj.buf:read" }
 ];
 const DENIED = "PERMISSION_DENIED";
 
@@ -150,6 +154,20 @@ describe.each(CONFIGS)("replacing an object under a member deny ($mode, $runtime
 			const api = await boot(config, deny(`data.${object.name}.${object.accessor}`));
 			const got = await answer(() => api.mod.drop(object.name, node.held));
 			expect([got, await unchanged(api, object.name, object.data)]).toEqual([DENIED, true]);
+		});
+	});
+
+	describe("the Buffer member under a deny on it", () => {
+		it.each(TARGETS)("through self, replacing is refused and the bytes stay ($label)", async ({ target }) => {
+			const api = await boot(config, deny(target));
+			const got = await answer(() => api.mod.swap("obj"));
+			expect([got, await api.data.obj.x, Array.from(await api.data.obj.buf)]).toEqual([DENIED, 1, [1, 2, 3]]);
+		});
+
+		it.each(TARGETS)("through self, removing is refused and the bytes stay ($label)", async ({ target }) => {
+			const api = await boot(config, deny(target));
+			const got = await answer(() => api.mod.drop("obj"));
+			expect([got, await api.data.obj.x, Array.from(await api.data.obj.buf)]).toEqual([DENIED, 1, [1, 2, 3]]);
 		});
 	});
 
