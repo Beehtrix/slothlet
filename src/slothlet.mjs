@@ -4055,7 +4055,9 @@ class Slothlet {
 	 * @internal
 	 */
 	[HOST_IN_RELOAD]() {
-		return this.#reloadWindow !== null && !this.#reloadWindow.closed && !this[IN_BUILD]();
+		return (
+			this.#reloadWindow !== null && !this.#reloadWindow.closed && markOf(this, BUILD_MARK) !== this.#reloadWindow.mark && !this[IN_BUILD]()
+		);
 	}
 
 	/**
@@ -4511,7 +4513,13 @@ class Slothlet {
 		for (let index = historyAtCapture; index < operationHistory.length; index++) {
 			const operation = operationHistory[index];
 			if (operation.type !== "add" && operation.type !== "remove") continue;
-			if (typeof operation.apiPath === "string") SetMethods.add(changedByOperation, splitText(operation.apiPath, ".")[0]);
+			// Only an operation at the root member's own key drops its write or delete; one at a path below it (a nested add()) leaves it.
+			// A removal by moduleID carries the root members its module was mounted at.
+			if (Arrays.isArray(operation.keys)) {
+				for (let at = 0; at < operation.keys.length; at++) SetMethods.add(changedByOperation, operation.keys[at]);
+			} else if (typeof operation.apiPath === "string" && splitText(operation.apiPath, ".").length === 1) {
+				SetMethods.add(changedByOperation, operation.apiPath);
+			}
 		}
 		runtimeWrites.root = filterList(
 			this.#runtimeWritesOf(replacedApi, true).root,

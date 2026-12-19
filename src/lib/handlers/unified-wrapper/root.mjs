@@ -490,7 +490,8 @@ function rootWrites(api) {
  * its root (see {@link rootWrites}), and what was changed in each node at the root's keys and the nodes below it (see
  * `___runtimeWrites` in `unified-wrapper/materialize`), by the root's keys. A member written onto the root that holds
  * a node is kept as that member, not walked.
-@param {boolean} [rootOnly] - Read only the members written onto and deleted from the root itself, not the nodes below.
+ * @param {object|Function|null} root - The tree's root.
+ * @param {boolean} [rootOnly] - Read only the members written onto and deleted from the root itself, not the nodes below.
  * @returns {{nodes: Map<string, object>, held: Map<string, PropertyDescriptor|undefined>, root: Array<Array<*>>}} The changes in
  *   the root's nodes, by key, what the root held at each of those keys, and the members written onto or deleted from the
  *   root itself.

@@ -19,7 +19,7 @@
  * the root's write trap notes nothing: the captured write is re-applied at the swap over the removal and resurrects
  * the member. A removal with no captured write on it stays removed, as the control row holds.
  *
- * Fixture (written at run time): `api/pair.mjs`, a module with two exports, and `extra/pair.mjs`, a module with the same exports and other answers; `api/gone.mjs`, a module at the api root the tests remove mid-reload; `api/kept.mjs`,
+ * Fixture (written at run time): `api/pair.mjs`, a module with two exports, `api/boot/boot.mjs`, a module with one export that a lifecycle handler writes beside while a reload builds, and `extra/pair.mjs`, a module with the same exports and other answers; `api/gone.mjs`, a module at the api root the tests remove mid-reload; `api/kept.mjs`,
  * a module the tests read after the reload; `extra/added.mjs`, a module the tests add at the key of a removed one; and `api/slow/slow.mjs`, which waits on `globalThis[HOLD]` while it loads,
  * when that is set, so a test holds a reload in the middle of building its new copy.
  */
@@ -47,6 +47,8 @@ beforeAll(() => {
 		path.join(EXTRA, "pair.mjs"),
 		'export function first() {\n\treturn "added first";\n}\nexport function second() {\n\treturn "added second";\n}\n'
 	);
+	mkdirSync(path.join(BASE, "boot"), { recursive: true });
+	writeFileSync(path.join(BASE, "boot", "boot.mjs"), ["export function ok() {", "\treturn true;", "}", ""].join("\n"));
 	writeFileSync(path.join(BASE, "kept.mjs"), 'export function kept() {\n\treturn "kept";\n}\n');
 	writeFileSync(
 		path.join(BASE, "slow", "slow.mjs"),
@@ -352,6 +354,114 @@ describe.each([
 			hold.release();
 			await hold.reloading;
 			expect(api.pair.first()).toBe("added first");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	/**
+	 * Make an instance whose lifecycle handler writes onto the api root while a reload builds, as code that runs in the
+	 * build's own flow does.
+	 * @returns {Promise<{api: object, arm: Function, disarm: Function}>} The api and the functions that arm and stop the write.
+	 */
+	async function makeWriting() {
+		const state = { api: null, armed: false, count: 0 };
+		const api = await make({
+			lifecycle: {
+				"impl:created": (data) => {
+					if (state.armed && state.api !== null && data.path[0] === "boot") state.api.bootMark = ++state.count;
+				}
+			}
+		});
+		state.api = api;
+		return {
+			api,
+			arm() {
+				state.armed = true;
+			},
+			disarm() {
+				state.armed = false;
+			}
+		};
+	}
+
+	it("a root write the reload's own build makes is not carried", async () => {
+		const { api, arm, disarm } = await makeWriting();
+		let hold = null;
+		try {
+			// The boot module is loaded before the write is armed, so the host's own read does not write.
+			expect(await api.boot.ok()).toBe(true);
+			arm();
+			hold = await holdReload(api);
+			hold.release();
+			await hold.reloading;
+			disarm();
+			expect(await api.boot.ok()).toBe(true);
+			expect(api.bootMark).toBeUndefined();
+			arm();
+			await api.slothlet.reload();
+			disarm();
+			expect(api.bootMark).toBeUndefined();
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a host write made while a reload builds is still carried next to the build's own root writes", async () => {
+		const { api, arm, disarm } = await makeWriting();
+		let hold = null;
+		try {
+			// The boot module is loaded before the write is armed, so the host's own read does not write.
+			expect(await api.boot.ok()).toBe(true);
+			arm();
+			hold = await holdReload(api);
+			api.hostMark = "host";
+			hold.release();
+			await hold.reloading;
+			disarm();
+			expect(api.hostMark).toBe("host");
+			expect(api.bootMark).toBeUndefined();
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("an add() below a written root member mid-reload leaves the write in place", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			api.holder = { a: 1 };
+			hold = await holdReload(api);
+			await api.slothlet.api.add("holder.child", EXTRA);
+			hold.release();
+			await hold.reloading;
+			expect(api.holder.a).toBe(1);
+			expect(api.holder.child.added()).toBe("added");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
+
+	it("a module removed by its moduleID and another added at its key mid-reload is the added module after it", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			await api.slothlet.api.add("late", EXTRA, { id: "late-module" });
+			api.late = "overwritten";
+			hold = await holdReload(api);
+			expect(await api.slothlet.api.remove("late-module")).toBe(true);
+			await api.slothlet.api.add("late", EXTRA);
+			hold.release();
+			await hold.reloading;
+			expect(api.late.added()).toBe("added");
 		} finally {
 			hold?.release();
 			await hold?.reloading.catch(() => {});
