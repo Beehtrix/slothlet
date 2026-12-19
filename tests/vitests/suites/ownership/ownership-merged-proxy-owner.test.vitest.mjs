@@ -24,13 +24,18 @@
  * module merged onto the node and a module mounted elsewhere are refused — and the same holds after a reload and
  * after the merged module is removed. The plain-object twin beside the Proxy keeps its own registrations and answers
  * as before. A member the node's merge placed, and a member the node does not have yet, are the Proxy contributor's
- * to write as well; a module's own Proxy mounted beside the base tree answers only its contributor.
- * `revertSpeculativeSubtree`, mirroring the walk, does not run the Proxy's traps on a rejected candidate.
+ * to write as well; a module's own Proxy mounted beside the base tree answers only its contributor. Where the
+ * merge placed a nearer registration, that registration answers as the nearest-ancestor rule does everywhere else:
+ * the merged module writes inside the data its merge placed under the node, and the same nearer registration
+ * answers the view check and the prototype-handle gate, so the merged module holds its own data member and its
+ * own class's prototype as themselves. `revertSpeculativeSubtree`, mirroring the walk, does not run the Proxy's
+ * traps on a rejected candidate.
  *
  * Fixture: `api_tests/api_test_1627_merged_proxy_owner` — `api/owner/store.mjs` exports the Proxy `conn`
  * (`mark`, `inner.x`) and the plain twin `plain`; `api/owner/write/` is the owner's write leaves; `merger/` is merged
- * onto `conn`; `merger2/` is merged onto `conn` with a member colliding with the Proxy's own `mark`; `other/` is
- * mounted beside them; `proxyowner/` is a module whose own Proxy is mounted beside the base tree.
+ * onto `conn`, placing `own.cfg`, `own.data` and `own.Klass` under it; `merger2/` is merged onto `conn` with a
+ * member colliding with the Proxy's own `mark`; `other/` is mounted beside them; `plainmerger/` is merged onto the
+ * plain twin; `proxyowner/` is a module whose own Proxy is mounted beside the base tree.
  *
  * @module tests/vitests/suites/ownership/ownership-merged-proxy-owner
  */
@@ -47,6 +52,7 @@ const BASE = path.join(FIXTURE, "api");
 const MERGER = path.join(FIXTURE, "merger");
 const MERGER2 = path.join(FIXTURE, "merger2");
 const OTHER = path.join(FIXTURE, "other");
+const PLAINMERGER = path.join(FIXTURE, "plainmerger");
 const PROXYOWNER = path.join(FIXTURE, "proxyowner");
 
 describe("OwnershipManager.revertSpeculativeSubtree and a module's own Proxy", () => {
@@ -181,6 +187,39 @@ describe.each(CONFIGS)("writes to a node fronting a module's own Proxy ($runtime
 		expect("brandNew" in api.owner.store.conn).toBe(false);
 		expect(await api.owner.write.conn.fresh("owner")).toBe("owner");
 		expect(api.owner.store.conn.brandNew).toBe("owner");
+	});
+
+	it("a merged module writes inside the data its merge placed under the node", async () => {
+		// The merge's registration at the placed member is nearer than the fronting node, so it answers: both the
+		// member the data has and the one it does not have yet are the merged module's to write.
+		expect(await api.owner.store.conn.write.own.modify("m")).toBe("m");
+		expect(await api.owner.store.conn.write.own.add("m")).toBe("m");
+		expect(await api.owner.store.conn.write.own.read()).toEqual({ a: "m", b: "m" });
+	});
+
+	it("another module is refused writing the data the merged module placed under the node", async () => {
+		// The nearer registration answers for the merged module alone, whatever the fronting node above it answers.
+		expect(await api.other.write.own.modify("m")).toBe("ERR:LOOSE_SET_NOT_OWNED");
+		expect(await api.owner.store.conn.write.own.read()).toEqual({ a: 1 });
+	});
+
+	it("the plain-object twin answers a merged module's writes inside its own placed data as before", async () => {
+		await api.slothlet.api.add(["owner", "store", "plain"], PLAINMERGER, { id: "plainmerger", collision: { mode: "merge" } });
+		expect(await api.owner.store.plain.write.own.modify("m")).toBe("m");
+		expect(await api.owner.store.plain.write.own.add("m")).toBe("m");
+		expect(await api.owner.store.plain.write.own.read()).toEqual({ a: "m", b: "m" });
+	});
+
+	it("a merged module holds the data member its merge placed under the node as itself", async () => {
+		// The view check asks the walk the same question the write gate does: the nearer registration answers, so
+		// the reader that owns the member's path holds the member itself, not a per-use view.
+		expect(await api.owner.store.conn.write.own.heldmap()).toBe(true);
+	});
+
+	it("a merged module holds the prototype of the class its merge placed under the node as itself", async () => {
+		// The prototype-handle gate asks the walk the same question the write gate does: the nearer registration
+		// answers, so the module that owns the class's path holds the prototype itself, not a handle.
+		expect(await api.owner.store.conn.write.own.proto()).toBe(false);
 	});
 
 	it("a module's own Proxy answers its contributor, and only it, from another mount too", async () => {

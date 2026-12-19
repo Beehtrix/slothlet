@@ -1585,12 +1585,16 @@ export class ApiManager extends ComponentBase {
 		// A module no longer mounted (removed, or gone with the instance it belonged to) owns nothing (#625).
 		if (ownedRoot === null) return false;
 		const ownership = this.slothlet.handlers.ownership;
-		// One walk, deepest first. A path below a node fronting a module's own Proxy is the Proxy's to answer (#1627):
-		// whatever sits registered nearer — a member the node's merge placed included — the write is answered only by
-		// the module that contributed the Proxy, never a module merged onto the node. The deepest fronting node
-		// governs. An entry a merge flagged a loss or a replace shadowed holds a Proxy that is not live at the path,
-		// so it governs nothing. The write to the node itself is not below one, and keeps the whole stack.
+		// One walk, deepest first. A path below a node fronting a module's own Proxy is the Proxy's to answer (#1627)
+		// where nothing registered nearer answers first: a direct member of the node is the contributor's whatever sits
+		// registered at the member's own path (a merge's colliding member included), and a deeper path with no
+		// registration between it and the node is the contributor's too. Where a nearer registration sits — a member
+		// the node's merge placed included, and not an entry a merge flagged a loss or a replace shadowed, which holds
+		// a Proxy that is not live at the path and answers for nothing — it is the nearest registered ancestor's
+		// answer, as every other walk answers (#1627). The deepest fronting node governs what it governs. The write
+		// to the node itself is not below one, and keeps the whole stack.
 		let generic = null;
+		let nearer = false;
 		for (let length = parts.length; length > 0; length--) {
 			// An add in flight has registered its own content already: that is not who owned the path before it. Its
 			// module's entry counts only where that module owned the path before the add began, whichever module writes
@@ -1602,23 +1606,27 @@ export class ApiManager extends ComponentBase {
 			);
 			if (length < parts.length) {
 				const fronting = filterList(stack, (entry) => entry.frontsUserProxy === true && !entry.isMergeLoss && !entry.shadowedBy);
-				if (fronting.length > 0) return String(fronting[fronting.length - 1].moduleID) === moduleID;
+				if (fronting.length > 0 && (nearer === false || length === parts.length - 1))
+					return String(fronting[fronting.length - 1].moduleID) === moduleID;
 			}
-			// The nearest registered ancestor's answer, recorded and kept only until a shallower fronting node above
-			// it overrides it.
-			if (stack.length === 0 || generic !== null) continue;
-			// Modules mounted at one point share that point's subtree only, never each other's other mounts.
-			const path = ArrayMethods.join(parts, ".");
-			const sharedHere = (mount) => mount !== "." && mount !== "" && (path === mount || StringMethods.startsWith(path, `${mount}.`));
-			const ownMounts = filterList(ownership.getModuleMounts(moduleID), sharedHere);
-			generic = ArrayMethods.some(
-				stack,
-				(entry) =>
-					String(entry.moduleID) === moduleID ||
-					ArrayMethods.some(ownership.getModuleMounts(String(entry.moduleID)), (mount) =>
-						typeof ownMounts === "string" ? StringMethods.includes(ownMounts, mount) : ArrayMethods.includes(ownMounts, mount)
-					)
-			);
+			// The nearest registered ancestor's answer, recorded and kept.
+			if (stack.length === 0) continue;
+			if (generic === null) {
+				// Modules mounted at one point share that point's subtree only, never each other's other mounts.
+				const path = ArrayMethods.join(parts, ".");
+				const sharedHere = (mount) => mount !== "." && mount !== "" && (path === mount || StringMethods.startsWith(path, `${mount}.`));
+				const ownMounts = filterList(ownership.getModuleMounts(moduleID), sharedHere);
+				generic = ArrayMethods.some(
+					stack,
+					(entry) =>
+						String(entry.moduleID) === moduleID ||
+						ArrayMethods.some(ownership.getModuleMounts(String(entry.moduleID)), (mount) =>
+							typeof ownMounts === "string" ? StringMethods.includes(ownMounts, mount) : ArrayMethods.includes(ownMounts, mount)
+						)
+				);
+			}
+			// A live entry nearer than a fronting node answers for the paths below it before the node's contributor does.
+			if (nearer === false) nearer = ArrayMethods.some(stack, (entry) => !entry.isMergeLoss && !entry.shadowedBy);
 		}
 		return generic ?? false;
 	}
