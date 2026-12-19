@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T18:03:27-08:00 (1797127407)
+ *	@Last modified time: 2026-12-18T18:57:47-08:00 (1797649067)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2046,9 +2046,14 @@ export function TrapsLayer(Base) {
 						// the folder loads awaits the value its folder holds, not the node (#1247), as eager does,
 						// where the reference is the value from the start. A loaded wrapper holding anything else
 						// stays non-thenable, so awaits on settled values remain pass-throughs rather than
-						// re-entrant loads.
+						// re-entrant loads. A removed node is not thenable at all (#1539): its removal marks it
+						// unmaterialized while it can never load again, so the branch below would await a
+						// `___materialize()` that returns at once and resolve with the node itself — thenable
+						// again, and the await never settles. As eager's removed node answers, an await of a
+						// reference kept before the removal settles with the emptied removed node.
 						if (
 							!holdsWrittenThen() &&
+							!wrapperInternal.invalid &&
 							wrapperInternal.mode === "lazy" &&
 							(!wrapperInternal.state.materialized ||
 								((nodePrimitive(wrapper) !== NO_NODE_PRIMITIVE || wrapper.___holdsNullish()) && !hasOwn(wrapper, "then")))
