@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T16:11:47-08:00 (1797639107)
+ *	@Last modified time: 2026-12-18T17:20:48-08:00 (1797643248)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5201,7 +5201,12 @@ export function TrapsLayer(Base) {
 									: {
 											__proto__: null,
 											value: shellValue(wrapper, key),
-											writable: Arrays.isArray(target) || (functionOwnKey && key !== "prototype") ? descriptor.writable !== false : true,
+											// A member of a function node defined read-only stays read-only once the node is closed, as it is on a function
+											// (#1653); a function's own `prototype` is the one writable key a class node documents.
+											writable:
+												Arrays.isArray(target) || (typeof target === "function" && !(functionOwnKey && key === "prototype"))
+													? descriptor.writable !== false
+													: true,
 											enumerable: descriptor.enumerable,
 											configurable: !(functionOwnKey && key === "prototype")
 										}
