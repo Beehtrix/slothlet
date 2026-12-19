@@ -4492,7 +4492,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				MapMethods.set(views, key, byReal);
 			}
 			WeakMapMethods.set(byReal, real, view);
-			const source = nodeSource(real);
+			// A node of the run's own tree is not stored under its source either: another node never reads it back.
+			const ownWrapper = nodeWrapperOf(real);
+			const source = ownWrapper !== null && ownWrapper !== undefined && inRunTree(ownWrapper) ? undefined : nodeSource(real);
 			if (source !== undefined) WeakMapMethods.set(sourceViewsAt(views, key, source), readingNow(), view);
 		}
 		return view;
