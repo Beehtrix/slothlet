@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-13T16:24:30-08:00 (1797207870)
+ *	@Last modified time: 2026-12-18T13:46:15-08:00 (1797630375)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1213,9 +1213,22 @@ export function MaterializeLayer(Base) {
 					const extractFullImpl_layer = copyForComposition(impl, {
 						addsMembers: Arrays.isArray(impl) && extractFullImpl_hasMembers
 					});
+					// A member the wrapper holds of its own is the node's state — a write or definition made through
+					// the node — and a read of the node answers it before the value under it. Over a layer that only
+					// forwards the value's members (a module's own Proxy), the value's descriptor for the same key must
+					// not take its place in the serialization (#1554): the copy is held the member the node answers.
+					// An array keeps the older rule: a wrapper-own key beside its elements is a cache the copy already
+					// answers, not a member of the node's own.
+					const extractFullImpl_layerHeld = Arrays.isArray(impl) ? null : setFrom(layerHeldKeys(extractFullImpl_layer));
 					for (let ofIndex = 0, ofList = Objects.keys(wrapper); ofIndex < ofList.length; ofIndex++) {
 						const key = ofList[ofIndex];
-						if (SetMethods.has(UnifiedWrapper.INTERNAL_KEYS, key) || Reflect.getOwnPropertyDescriptor(extractFullImpl_layer, key)) continue;
+						if (
+							SetMethods.has(UnifiedWrapper.INTERNAL_KEYS, key) ||
+							(extractFullImpl_layerHeld !== null
+								? SetMethods.has(extractFullImpl_layerHeld, key)
+								: Reflect.getOwnPropertyDescriptor(extractFullImpl_layer, key))
+						)
+							continue;
 						const extractFullImpl_layerChildW = resolveWrapper(wrapper[key]);
 						holdMember(
 							extractFullImpl_layer,
@@ -1500,6 +1513,8 @@ export function MaterializeLayer(Base) {
 				defineProxyInspect(wrapper, target);
 				const newProxy = enrollFront(target, withRestartForwarding(internal.proxyHandler, wrapper), () => wrapper.___brandRoute());
 				internal.proxy = newProxy;
+				// The node's closing is the new target's: a freeze or a seal after this goes to it.
+				WeakMapMethods.set(NODE_TARGETS, wrapper, target);
 				internal.proxyHandler = null;
 				internal.proxyTraps = null;
 				// A callable node keeps its callable proxy through a reset; the lazy proxy a settle kept is not taken back (#811).
@@ -1537,7 +1552,14 @@ export function MaterializeLayer(Base) {
 				const oldTraps = internal.lazyProxyTraps;
 				const handler = internal.lazyProxyHandler;
 				// Kept so a reload that resets the node to unloaded can give it its lazy proxy back (see ___unsettleLazyProxy).
-				const lazy = { proxy: oldProxy, handler, traps: oldTraps, ownTraps: { ...oldTraps }, isCallableLocked: internal.isCallableLocked };
+				const lazy = {
+					proxy: oldProxy,
+					handler,
+					traps: oldTraps,
+					ownTraps: { ...oldTraps },
+					isCallableLocked: internal.isCallableLocked,
+					target: WeakMapMethods.get(NODE_TARGETS, wrapper)
+				};
 				internal.lazyProxyHandler = null;
 				internal.lazyProxyTraps = null;
 				internal.isCallableLocked = true;
@@ -1549,6 +1571,8 @@ export function MaterializeLayer(Base) {
 				const traps = withRestartForwarding(handler, wrapper);
 				const newProxy = enrollFront(target, traps, () => wrapper.___brandRoute());
 				internal.proxy = newProxy;
+				// The node's closing is the new target's: a freeze or a seal after this goes to it.
+				WeakMapMethods.set(NODE_TARGETS, wrapper, target);
 				if (Arrays.isArray(target)) adoptArrayIntegrity(wrapper);
 				registerProxy(newProxy, wrapper);
 				// Indexed at its file once the file is known (#1182), as at the materialization above: a node settled here
@@ -1590,6 +1614,7 @@ export function MaterializeLayer(Base) {
 				Objects.assign(settled.traps, settled.ownTraps);
 				forwardHandlerTo(settled.settledTraps, () => internal.proxy, wrapper);
 				internal.proxy = settled.proxy;
+				if (settled.target !== undefined) WeakMapMethods.set(NODE_TARGETS, wrapper, settled.target);
 				internal.proxyHandler = null;
 				internal.proxyTraps = null;
 				internal.lazyProxyHandler = settled.handler;

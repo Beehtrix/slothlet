@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T19:11:50-08:00 (1797045110)
+ *	@Last modified time: 2026-12-18T23:28:38-08:00 (1797665318)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -51,6 +51,7 @@ import { ownBindingsRefusal } from "#helpers/instance-imports";
 import { codeLabel, isLanguageNameDescriptor } from "#helpers/builtin-forms";
 import { anyRunOpen, beforeChange, domainOf, shallowCopy } from "#helpers/run-snapshot";
 import { absorbsFrameworkName } from "#handlers/framework-internals";
+import { HOST_IN_RELOAD } from "#helpers/flow-stores";
 
 // This file's share of #helpers/builtins-join's internal bindings (taken once, as it loads).
 const { engineOf } = builtinsJoinInternals("lib/handlers/unified-wrapper/root");
@@ -75,6 +76,7 @@ let trustedRootOwn,
 	FRAMEWORK_VIEW_TARGETS,
 	SELF_FRAMEWORK_ROOTS,
 	selfRootView,
+	rootViewWriter,
 	takeRunWrite,
 	hostOnInstance,
 	hostChange,
@@ -408,7 +410,8 @@ const ROOT_DELETES = new WeakMap();
  * @private
  */
 function noteRootWrite(slothlet, api, prop, written) {
-	const own = slothlet.____buildDepth > 0 || MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi);
+	// A change the host makes while a full reload builds the new copy is the host's, not the build's, though the build is running.
+	const own = (slothlet.____buildDepth > 0 && slothlet[HOST_IN_RELOAD]?.() !== true) || MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi);
 	if (!written) {
 		const keys = WeakMapMethods.get(ROOT_WRITES, api);
 		if (keys !== undefined) SetMethods.delete(keys, prop);
@@ -488,14 +491,17 @@ function rootWrites(api) {
  * `___runtimeWrites` in `unified-wrapper/materialize`), by the root's keys. A member written onto the root that holds
  * a node is kept as that member, not walked.
  * @param {object|Function|null} root - The tree's root.
- * @returns {{nodes: Map<string, object>, root: Array<Array<*>>}} The changes in the root's nodes, by key, and the
- *   members written onto or deleted from the root itself.
+ * @param {boolean} [rootOnly] - Read only the members written onto and deleted from the root itself, not the nodes below.
+ * @returns {{nodes: Map<string, object>, held: Map<string, PropertyDescriptor|undefined>, root: Array<Array<*>>}} The changes in
+ *   the root's nodes, by key, what the root held at each of those keys, and the members written onto or deleted from the
+ *   root itself.
  * @internal
  */
-function treeWrites(root) {
+function treeWrites(root, rootOnly = false) {
 	const nodes = new Map();
-	const writes = { nodes, root: rootWrites(root) };
-	if (root === null || root === undefined) return writes;
+	const held = new Map();
+	const writes = { nodes, held, root: rootWrites(root) };
+	if (root === null || root === undefined || rootOnly) return writes;
 	for (let index = 0, keys = Objects.keys(root); index < keys.length; index++) {
 		const key = keys[index];
 		if (key === "slothlet" || key === "shutdown" || key === "destroy") continue;
@@ -508,7 +514,10 @@ function treeWrites(root) {
 		const wrapper = value !== null && (typeof value === "object" || typeof value === "function") ? resolveWrapper(value) : null;
 		if (wrapper === null || wrapper.____slothletInternal?.userAssigned === true) continue;
 		const below = wrapper.___runtimeWrites?.() ?? null;
-		if (below !== null) MapMethods.set(nodes, key, below);
+		if (below === null) continue;
+		MapMethods.set(nodes, key, below);
+		// What the root held at the key when the changes were read, for a reload to tell a node it replaced from the one they were made on.
+		MapMethods.set(held, key, Reflect.getOwnPropertyDescriptor(root, key));
 	}
 	return writes;
 }
@@ -901,6 +910,9 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	const absorbed = absorbsFrameworkName(target, prop, descriptor);
 	if (absorbed !== undefined) return absorbed;
 	if ("value" in descriptor) descriptor = { __proto__: null, ...descriptor, value: unwrapSelfView(descriptor.value) };
+	// What the definition stores, taken before the node the root holds it as is made: the record of a created member
+	// keeps the value itself, as an assignment's does (see ApiManager#recordCreated).
+	const defined = "value" in descriptor ? descriptor.value : undefined;
 	// A key only the target holds (its inspect hook) is the target's own.
 	if (!hasOwn(api, prop) && hasOwn(target, prop)) return Reflect.defineProperty(target, prop, descriptor);
 	if (!rootTakesKey(target, prop)) return false;
@@ -917,11 +929,45 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	// A full-isolation run's `self` keeps what it defines on the root in its own record (see runWrite).
 	const runSink = takeRunWrite(slothlet.boundApi, prop);
 	if (runSink !== null) return runSink({ op: "define", descriptor });
+	// A member module code defines at the top of the api is its own once the definition stands, as one it assigns is
+	// (#1483): a definition through the runtime `self` or a root view lands here, its write checks already run (see
+	// `selfChangeTarget`), and records the creating module as its owner the way a top-level assignment through
+	// ApiManager#setOwnedProperty does (see ApiManager#writeOwnerOf, ApiManager#recordCreated). A definition the
+	// root view's reader itself made while no module executes records the reader (see `rootChangeWriter`). Host
+	// code, the build, the framework's own writes, and a member someone owns already record nothing.
+	const creator =
+		typeof prop === "string" && slothlet.____buildDepth === 0 && !MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi)
+			? rootChangeWriter(slothlet)
+			: null;
+	const placed = creator === null ? null : slothlet.handlers.apiManager.writeOwnerOf([prop], creator);
 	if (!Reflect.defineProperty(api, prop, descriptor)) return false;
+	if (placed?.created) slothlet.handlers.apiManager.recordCreated([prop], placed.owner, defined);
 	noteRootWrite(slothlet, api, prop, true);
 	const held = Reflect.getOwnPropertyDescriptor(api, prop);
 	if (held.configurable && Reflect.isExtensible(target)) return true;
 	return Reflect.defineProperty(target, prop, rootShellDescriptor(held, slothlet, prop));
+}
+
+/**
+ * The module a change to an api root member is recorded as made by: the module executing now, or null for the host.
+ * Code the live runtime cannot attribute was refused by the write checks before it reached here (see
+ * `selfChangeTarget`); it records nothing, as the host's own writes do. A definition a root view let through as its
+ * reader's own — the reader passed the view's write check while no module executes (see {@link selfRootView}) — is
+ * recorded as that reader, as a set through the view records it (see ApiManager#setOwnedProperty): the view hands
+ * the reader down here while its definition runs. A definition made outside any view context finds none, and
+ * records nothing, as the host's own defines always have.
+ * @param {object} slothlet - The instance.
+ * @returns {object|null} The executing module's wrapper, the root view's defining reader, or null for the host.
+ * @private
+ *
+ * @example
+ * const writer = rootChangeWriter(slothlet); // the module executing now, or null
+ */
+function rootChangeWriter(slothlet) {
+	const identity = slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID);
+	const executing = identity && !identity.unresolved ? (identity.currentWrapper ?? null) : null;
+	if (executing !== null) return executing;
+	return rootViewWriter(slothlet) ?? null;
 }
 
 /**
@@ -1250,6 +1296,13 @@ function rootProxy(slothlet, records, instanceApi, closeSelf) {
 					const held = Objects.hasOwn(slothlet.api, prop);
 					if (!Reflect.deleteProperty(slothlet.api, prop)) return false;
 					noteRootWrite(slothlet, slothlet.api, prop, false);
+					// A member deleted drops the record of it when it was one module code created (see
+					// ApiManager#forgetCreated; #1483), whoever deleted it — a module, a root view's reader, the host —
+					// as a delete through a node's own trap does: nothing is left to own, so a module no longer reads
+					// what someone else puts where its creation was, and whoever creates the member anew creates it as
+					// their own. The build's and the framework's own deletes record nothing.
+					if (typeof prop === "string" && slothlet.____buildDepth === 0 && !MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi))
+						slothlet.handlers.apiManager.forgetCreated([prop]);
 					if (!held && Reflect.isExtensible(target)) return true;
 					return Reflect.deleteProperty(target, prop);
 				},
@@ -1400,6 +1453,7 @@ export function RootLayer(Base) {
 					PINNED_CODE_MEMBERS = methods.views.PINNED_CODE_MEMBERS;
 					selfModuleReader = methods.self.moduleReader;
 					selfRootView = methods.self.rootView;
+					rootViewWriter = methods.self.rootViewWriter;
 					unwrapSelfView = methods.views.unwrapSelfView;
 					SELF_FRAMEWORK_ROOTS = methods.views.SELF_FRAMEWORK_ROOTS;
 					givenAsIs = methods.given.asIs;

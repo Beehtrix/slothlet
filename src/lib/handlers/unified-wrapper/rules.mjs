@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T08:22:43-08:00 (1797610963)
+ *	@Last modified time: 2026-12-19T09:53:41-08:00 (1797702821)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -302,7 +302,11 @@ function refuseWriteWithoutStanding(slothlet, owner, reader, prop) {
 	if (owner && typeof prop === "string") listPush(parts, prop);
 	// With the system off only a change to the framework's own is checked (its keys on the node); disabled, none.
 	// The host's reader goes through either way, so its write skips the frame read standing may make.
-	if (!slothlet.handlers.apiManager.writeChecked(parts) || reader === HOST_READER || selfWriteHasStanding(slothlet)) return;
+	if (!slothlet.handlers.apiManager.writeChecked(parts) || reader === HOST_READER) return;
+	// A job of the engine's no call accounts for (a then getter the engine runs while it resolves one, #1455) writes
+	// with no standing of its own, as the async runtime's ambient for the job names no module: held to the reader.
+	// `selfWriteHasStanding` holds the job apart itself, so the identity is read once here.
+	if (selfWriteHasStanding(slothlet)) return;
 	if (reader !== UNATTRIBUTED_READER && owner) {
 		// Held to the reader, the write meets the reader's write rules as well as its ownership (#625).
 		if (slothlet.handlers.apiManager.mayWrite(parts, reader)) return slothlet.handlers.apiManager.assertOwnedWrite(parts, reader);
@@ -428,8 +432,11 @@ function frameworkViewOf(member, slothlet, reader, path) {
 		if (identity?.unresolved) {
 			throw new slothlet.SlothletError("LOOSE_SET_UNATTRIBUTED", { path: segmentsOf(ArrayMethods.join(parts, ".")) });
 		}
-		if (identity?.currentWrapper) return identity.currentWrapper;
-		if (selfWriteHasStanding(slothlet)) return null;
+		// A change a job of the engine's makes, which no call accounts for (a then getter run while one resolves,
+		// #1455): no standing of its own, as the async runtime's ambient for the job names no module — made as the
+		// reader, not as the definer the job's answer names.
+		if (identity?.currentWrapper && !identity.record?.orphanJob) return identity.currentWrapper;
+		if (selfWriteHasStanding(slothlet, identity)) return null;
 		if (reader === UNATTRIBUTED_READER) {
 			throw new slothlet.SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
 		}
@@ -603,7 +610,8 @@ const NO_STORED_VALUE = Symbol("slothlet.noStoredValue");
  * write builds for an object or function belongs to the module owning the member, and a member the write creates is
  * recorded as the writing module's own once the write stands; a deleted member a module created is no one's (see
  * {@link ApiManager#writeOwnerOf}, {@link ApiManager#recordCreated}, {@link ApiManager#forgetCreated}). Host code, the
- * framework's own writes, the build, symbol keys and framework-reserved keys are written as the trap writes them.
+ * framework's own writes, the build, symbol keys and framework-reserved keys are written as the trap writes them, and
+ * a delete any of them makes still drops the record of a member module code created.
  *
  * @param {object} wrapper - The node whose trap it is.
  * @param {function(...*): boolean} trap - The `set`, `defineProperty` or `deleteProperty` trap.
@@ -671,18 +679,22 @@ function placingTrapOf(wrapper, trap, valueOf) {
 			slothlet.____buildDepth > 0
 		)
 			return FunctionMethods.apply(trap, undefined, args);
-		const identity = slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID);
-		const writer = identity && !identity.unresolved ? (identity.currentWrapper ?? null) : null;
-		if (writer === null) return FunctionMethods.apply(trap, undefined, args);
 		const internal = wrapper.____slothletInternal;
 		const parts = filterList(splitText(String(internal.apiPath), "."), Boolean);
 		listPush(parts, prop);
 		const apiManager = slothlet.handlers.apiManager;
+		// A member deleted drops the record of it when it was one module code created (see ApiManager#forgetCreated;
+		// #1483), whoever deleted it — a module or the host — as a delete at the root does: nothing is left to own,
+		// so a module no longer reads what someone else puts where its creation was, and whoever creates the member
+		// anew creates it as their own.
 		if (valueOf === null) {
 			const removed = FunctionMethods.apply(trap, undefined, args);
 			if (removed) apiManager.forgetCreated(parts);
 			return removed;
 		}
+		const identity = slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID);
+		const writer = identity && !identity.unresolved ? (identity.currentWrapper ?? null) : null;
+		if (writer === null) return FunctionMethods.apply(trap, undefined, args);
 		// An accessor defined on the node stores no value: it is read by running its getter, which no gate checks, and
 		// nothing is created for anyone to own.
 		const stored = valueOf(args);
@@ -1688,9 +1700,12 @@ function hasOwnMember(wrapper, prop) {
 	const internal = wrapper.____slothletInternal;
 	// The folder's entry names only stand in for members that are not composed yet: once the wrapper
 	// has loaded, its own members are the truth, so a member removed later stops counting (#571 review).
+	// A removed node holds none either (#1539): the scan stands in for a load that can never happen, and
+	// no invalidated wrapper holds a member, as eager's removed node does not.
 	if (
 		internal.mode === "lazy" &&
 		!internal.state.materialized &&
+		!internal.invalid &&
 		(internal.memberNames ? SetMethods.has(internal.memberNames, prop) : false)
 	)
 		return true;
