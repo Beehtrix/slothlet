@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T03:31:15-08:00 (1797420675)
+ *	@Last modified time: 2026-12-18T22:36:04-08:00 (1797662164)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4493,7 +4493,13 @@ class Slothlet {
 		// the history, so re-applying the write would resurrect the member: the removal wins, and the write is dropped.
 		// A member the capture holds as deleted stays as the capture holds it (#1132): what holds it again while the reload
 		// ran is the later change the capture cannot see, which a reload by path keeps the same way.
-		runtimeWrites.root = filterList(runtimeWrites.root, (write) => write[1] === null || Objects.hasOwn(replacedApi, write[0]));
+		// A member removed and added again at the same key while the reload ran holds something else by the swap than what the
+		// capture wrote: the added module stands, so a captured write is kept only while the replaced root still holds it.
+		runtimeWrites.root = filterList(runtimeWrites.root, (write) => {
+			if (write[1] === null) return true;
+			const held = Reflect.getOwnPropertyDescriptor(replacedApi, write[0]);
+			return held !== undefined && Objects.is(held.value, write[1].value) && held.get === write[1].get && held.set === write[1].set;
+		});
 		this.#keepRuntimeWrites(this.api, runtimeWrites);
 		this.handlers.apiManager?.keepCreatedOwners?.(oldHandlers.ownership, this.#runtimeWritePaths(runtimeWrites));
 
