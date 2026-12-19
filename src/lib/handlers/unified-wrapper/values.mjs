@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T06:43:30-08:00 (1797259410)
+ *	@Last modified time: 2026-12-19T15:53:48-08:00 (1797724428)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1211,7 +1211,8 @@ function isApiNode(value) {
  * made with `Object.create()`; see `helpers/run-snapshot`), to the language's own prototype the chain ends on. The
  * member is read from `from` (the version of the prototype holding it, or that end), with the run's view as the
  * receiver. `same` tells whether the node answers the same now (its value holds no member by that key, and its chain
- * answers as it did), `found` whether a prototype holds the member.
+ * answers as it did), `found` whether a prototype holds the member, and `ownNow` whether the node's value holds the
+ * member itself now — the lookup the caller would otherwise ask again.
  * Undefined for a member the node's value holds itself, and for a chain the snapshot cannot follow.
  * @param {*} node - The node, as the run's view reads through it.
  * @param {{prototype?: (object|null|symbol)}|null} version - The node's saved version, if any.
@@ -1219,7 +1220,7 @@ function isApiNode(value) {
  * @param {PropertyKey} prop - The member.
  * @param {boolean} inherited - Whether the node is known not to have held the member itself at the start (its version
  *   holds none); otherwise its value is asked.
- * @returns {{from: (object|null), found: boolean, same: boolean}|undefined} Where to read it.
+ * @returns {{from: (object|null), found: boolean, same: boolean, ownNow: boolean}|undefined} Where to read it.
  * @internal
  */
 function inheritedAtStart(node, version, snap, prop, inherited) {
@@ -1238,7 +1239,8 @@ function inheritedAtStart(node, version, snap, prop, inherited) {
 	return {
 		from: atStart.from,
 		found: atStart.described !== undefined,
-		same: !ownNow && sameLookup(atStart, inheritedLookup(held.now, prop, null))
+		same: !ownNow && sameLookup(atStart, inheritedLookup(held.now, prop, null)),
+		ownNow
 	};
 }
 

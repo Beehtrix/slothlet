@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T14:46:59-08:00 (1797720419)
+ *	@Last modified time: 2026-12-19T15:53:47-08:00 (1797724427)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5525,10 +5525,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					// constructor or a captured `this` reaching it — is what plain JavaScript answers: the member itself,
 					// never the accessor the class chain holds at the same key, as of the run's start or now. The snapshot
 					// holds nothing of the member, so the as-of-start reads below would answer from the chain instead.
-					const unawareOwn = holdsOwnMember(real, prop) && !hasOwn(nodeWrapperOf(real), prop);
-					// What the node did not hold itself it inherited from the prototypes it inherited from then: read there when
-					// that answers otherwise now, and through the node when it answers the same.
+					// Whether the instance holds the member is the lookup inheritedAtStart has made (its ownNow): asked
+					// here once, never a second time beside it.
 					const inherited = inheritedAtStart(instanceNodeOf(real), version, snap, prop, true);
+					const unawareOwn = inherited !== undefined && inherited.ownNow && !hasOwn(nodeWrapperOf(real), prop);
 					if (inherited !== undefined && !inherited.same && !unawareOwn) return inheritedRead(prop, inherited.from, receiver);
 					// A member the chain still answers as it did, that is an accessor there, runs its getter with the view as
 					// `this`, as plain JS reads it: what the run's setter wrote is what the getter reads (#1445).

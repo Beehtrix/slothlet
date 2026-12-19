@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T14:46:59-08:00 (1797720419)
+ *	@Last modified time: 2026-12-19T15:53:48-08:00 (1797724428)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -26,7 +26,8 @@ const ROUTES = {
 	assign: (holder, member) => {
 		holder[member] = 7;
 	},
-	read: (holder, member) => holder[member]
+	read: (holder, member) => holder[member],
+	plain: (holder) => holder.plain()
 };
 
 const at = (path) => path.reduce((holder, key) => holder[key], self);
@@ -42,16 +43,19 @@ const at = (path) => path.reduce((holder, key) => holder[key], self);
  */
 export function act(path, member, route, readBack) {
 	let code = "ok";
+	let after;
 	try {
-		ROUTES[route](at(path), member);
+		const answered = ROUTES[route](at(path), member);
+		if (readBack === undefined && answered !== undefined) after = answered;
 	} catch (error) {
 		code = error?.code ?? error?.message;
 	}
-	let after;
-	try {
-		after = at(path)[readBack ?? member];
-	} catch {
-		after = "unreadable";
+	if (after === undefined) {
+		try {
+			after = at(path)[readBack ?? member];
+		} catch {
+			after = "unreadable";
+		}
 	}
 	return JSON.stringify({ code, after });
 }

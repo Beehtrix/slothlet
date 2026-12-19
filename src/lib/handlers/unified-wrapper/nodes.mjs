@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T14:46:59-08:00 (1797720419)
+ *	@Last modified time: 2026-12-19T15:53:47-08:00 (1797724427)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -174,7 +174,13 @@ function viewAccessor(node, prop) {
 	// constructor or a captured `this` reaching it — is what plain JavaScript answers instead: the member, not the
 	// class's accessor over the same name. One the store holds is answered above.
 	if (!isClassInstance(impl)) return null;
-	if (hasOwn(layerUnderlying(impl), prop)) return null;
+	// The store-held question is asked the way holdsOwnMember asks it (see holds.ownMember): never by a descriptor
+	// read on a userland Proxy standing for the impl — its own, or one a layer stands in front of — a trap of the
+	// proxy's would run for a question the store's members answer. The check reads the value under a layer, so the
+	// refusal follows it there.
+	const under = layerUnderlying(impl);
+	if (util.types.isProxy(under) && !isCompositionLayer(under)) return null;
+	if (hasOwn(under, prop)) return null;
 	const inherited = inheritedClassAccessor(impl, prop);
 	return inherited === undefined ? null : { wrapper, get: inherited.get, set: inherited.set };
 }

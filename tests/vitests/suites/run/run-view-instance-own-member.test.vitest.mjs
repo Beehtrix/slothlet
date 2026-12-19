@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T14:46:59-08:00 (1797720419)
+ *	@Last modified time: 2026-12-19T15:53:48-08:00 (1797724428)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -71,6 +71,7 @@ describe.each(matrix)(
 		const boot = async () => {
 			api = await slothlet({ base: `${FIXTURE}/mod`, mode, runtime, silent: true });
 			await api.inst;
+			await api.pxed;
 			await api.act.act;
 			return api;
 		};
@@ -122,6 +123,20 @@ describe.each(matrix)(
 				expect(read.after).toBe(7);
 				// The class setter would have written the store; a data write leaves the store as it booted.
 				expect(store.after).toBe(1);
+			}
+		});
+
+		it("a member a userland proxy's exported value answers reads as the module's own read answers", async () => {
+			for (const flow of FLOW_NAMES) {
+				const [primed, read, plain] = await runFlow(flow, async (write) => [
+					await write(["pxed"], "late", "prime"),
+					await write(["pxed"], "late", "read"),
+					await write(["pxed"], "late", "plain")
+				]);
+				expect(primed.code).toBe("ok");
+				// The proxy forwards to the target, where the module defined the member: the node answers what the
+				// module's own read of its exported value answers, outside any run as in one.
+				expect(read.after).toBe(plain.after);
 			}
 		});
 	}
