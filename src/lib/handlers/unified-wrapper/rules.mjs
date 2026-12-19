@@ -322,7 +322,7 @@ function refuseWriteWithoutStanding(slothlet, owner, reader, prop) {
 			// the walk stops there.
 			const seen = setFrom([owner]);
 			let node = owner;
-			while (node !== null) {
+			for (;;) {
 				const impl = node.____slothletInternal?.impl;
 				const fronted = impl !== null && impl !== undefined ? resolveWrapper(impl) : null;
 				if (fronted === null || SetMethods.has(seen, fronted)) break;
