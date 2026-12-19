@@ -3669,10 +3669,10 @@ export function TrapsLayer(Base) {
 
 					// A removed node holds nothing (#1539): the scan and the stand-in's own keys stand in for a
 					// load that can never happen, and no invalidated wrapper holds a member, as eager's removed
-					// node does not. Only what the invariants force stays: a non-configurable own key of a
-					// target closed to extension.
+					// node does not. Only what the invariants force stays: a non-configurable own key of the
+					// target must not be reported missing, whatever the target's extensibility (a descriptor
+					// read before the removal fixes `prototype` non-configurably on the stand-in's target).
 					if (wrapper.____slothletInternal.invalid) {
-						if (Reflect.isExtensible(target)) return false;
 						const held = Objects.getOwnPropertyDescriptor(target, prop);
 						return held !== undefined && !held.configurable;
 					}

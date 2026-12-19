@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T18:59:44-08:00 (1797649184)
+ *	@Last modified time: 2026-12-18T19:51:27-08:00 (1797652287)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -20,9 +20,11 @@
  * A reference held before `api.slothlet.api.remove("d1")`, awaited after the removal, settles with the emptied
  * removed node, as eager answers — whether the node was loaded or still to load when it was held and removed. A
  * lazy node whose folder was removed is unmaterialized and can never load again, so its `then` must not wait on a
- * load that answers at once and resolves with the node itself, thenable again: that await never settles. The row
- * fails when the await does not settle within its own timeout; no timer races it. A node re-added under the same
- * path after the removal is a fresh node: it loads and answers, and the held reference stays the removed one.
+ * load that answers at once and resolves with the node itself, thenable again: that await never settles. A
+ * never-settling await here spins microtasks and starves the worker, so no in-row timer can fire — the runner's
+ * per-file watchdog fails the file instead, which is how the rows ran red before the fix. The rows' own timeout
+ * bounds a settled-but-slow answer, and no timer races the await. A node re-added under the same path after the
+ * removal is a fresh node: it loads and answers, and the held reference stays the removed one.
  * @module tests/vitests/suites/lazy/lazy-removed-node-await-after-remove
  */
 
@@ -35,7 +37,7 @@ const D1 = resolve("api_tests/api_test_run_removed_folder/api/d1");
 
 const matrix = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));
 
-/** A bound the row itself controls: the row fails when the await does not settle within its own timeout. */
+/** A bound the row itself controls: a settled-but-slow await fails the row at it, and no timer races the await. */
 const ROW_TIMEOUT = 5_000;
 
 /** Whether the node was loaded before the removal, and how the row names it. */
@@ -89,6 +91,9 @@ async function expectRemovedNodeAnswer(held) {
 	const settled = await held;
 	expect(settled).toBe(held);
 	expect(Reflect.ownKeys(settled)).toEqual([]);
+	// The member the folder held is gone from every surface: `in` denies it and no descriptor describes it.
+	expect(Reflect.has(settled, "d2")).toBe(false);
+	expect(Object.getOwnPropertyDescriptor(settled, "d2")).toBeUndefined();
 }
 
 describe.each(matrix)("a node held before remove() of its folder, awaited after it ($mode, $runtime)", ({ mode, runtime }) => {
