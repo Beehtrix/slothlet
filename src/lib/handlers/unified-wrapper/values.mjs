@@ -2978,7 +2978,39 @@ function returningThis(hook) {
  */
 function ownHookShown(wrapper, hook, receiver, args) {
 	const internal = wrapper.____slothletInternal;
-	const result = Reflect.apply(hook, receiver, args);
+	let result = Reflect.apply(hook, receiver, args);
+	// A hook that answers the value it ran on hands a module the node instead: the receiver, the value under the node
+	// and a view of the node are all the node to the reader, whose own hold of the value is the node (#1400 #1401). What
+	// is printed is what plain JS prints for that value, with no hook run again.
+	if (result !== null && wrapper.___inspectReaderIsModule()) {
+		const underlying = isCompositionLayer(internal.impl) ? layerUnderlying(internal.impl) : internal.impl;
+		if (
+			result === receiver ||
+			result === internal.impl ||
+			result === underlying ||
+			((typeof result === "object" || typeof result === "function") && resolveWrapper(result) === wrapper)
+		) {
+			if (underlying !== null && typeof underlying === "object" && !util.types.isProxy(underlying)) {
+				let engineKind = dataKind(underlying) !== null;
+				for (let link = Reflect.getPrototypeOf(underlying); !engineKind && link !== null && link !== Objects.prototype;) {
+					engineKind = isIntrinsic(link);
+					link = Reflect.getPrototypeOf(link);
+				}
+				if (engineKind) {
+					// A value that carries the engine's prototype without its brand cannot be printed by the engine; it is shown as members.
+					try {
+						return (typeof args[2] === "function" ? args[2] : util.inspect)(underlying, args[1]);
+					} catch {
+						// Falls through to the node below.
+					}
+				} else if (isClassInstance(underlying)) {
+					const instanceMembers = wrapper.___inspectMembers();
+					return stableShown(underlying, instanceMembers, () => membersOnInstance(instanceMembers, underlying));
+				}
+			}
+			result = internal.proxy;
+		}
+	}
 	if (result === null || result !== internal.proxy) return result;
 	const members = wrapper.___inspectMembers();
 	// Held as the other displays are, while the members stand: a node that reads as itself through a member is shown as

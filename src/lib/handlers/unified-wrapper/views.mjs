@@ -191,6 +191,7 @@ let runtime_unwrapClassInstance,
 	standInNode,
 	readGateDecision,
 	inspectHookReceiver,
+	inspectOwnHook,
 	FRAMEWORK_VIEW_TARGETS,
 	COMMON_READERS,
 	TYPED_ARRAY_READERS,
@@ -3598,7 +3599,7 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 							enforceCodeMember(shownInner, hook, null);
 							if (engineValue && memberRefused) return out;
 							const receiver = inspectHookReceiver(shownInner, hook);
-							return shownInner.___runAccessor(() => Reflect.apply(hook, receiver, arguments), undefined, [], true);
+							return shownInner.___runAccessor(() => inspectOwnHook(shownInner, hook, receiver, arguments), undefined, [], true);
 						}
 						// A built-in of the engine's own prints as Node formats the value (#1401), as plain JS
 						// prints it, for a reader that may read it; any other value, or a reader refused the node or a
@@ -4309,6 +4310,7 @@ export function ViewsLayer(Base) {
 					enforceRead = methods.rules.enforceRead;
 					readGateDecision = methods.read.gateDecision;
 					inspectHookReceiver = methods.inspect.hookReceiver;
+					inspectOwnHook = methods.inspect.ownHook;
 					frameworkViewOf = methods.framework.viewOf;
 					readOnBehalf = methods.read.onBehalf;
 					readWithAccess = methods.read.withAccess;
