@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T06:58:59-08:00 (1797605939)
+ *	@Last modified time: 2026-12-18T18:57:47-08:00 (1797649067)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -69,6 +69,7 @@ import {
 	StringMethods,
 	Symbol,
 	TypeError,
+	WeakMap,
 	WeakMapMethods,
 	WeakSet,
 	WeakSetMethods,
@@ -1556,6 +1557,9 @@ function adoptDefinedAccessor(wrapper, descriptor) {
 	return result;
 }
 
+// The function each closed callable shell last took its `length` and `name` from, so a reload that swaps it is noticed (#1634).
+const CLOSED_SHELL_IMPL = new WeakMap();
+
 /**
  * The getters a node holding a class instance keeps for a member written through it, which only read the member off the
  * instance (see the set trap): the member is the instance's, and is described as the instance holds it (#971).
@@ -2048,9 +2052,14 @@ export function TrapsLayer(Base) {
 						// the folder loads awaits the value its folder holds, not the node (#1247), as eager does,
 						// where the reference is the value from the start. A loaded wrapper holding anything else
 						// stays non-thenable, so awaits on settled values remain pass-throughs rather than
-						// re-entrant loads.
+						// re-entrant loads. A removed node is not thenable at all (#1539): its removal marks it
+						// unmaterialized while it can never load again, so the branch below would await a
+						// `___materialize()` that returns at once and resolve with the node itself — thenable
+						// again, and the await never settles. As eager's removed node answers, an await of a
+						// reference kept before the removal settles with the emptied removed node.
 						if (
 							!holdsWrittenThen() &&
+							!wrapperInternal.invalid &&
 							wrapperInternal.mode === "lazy" &&
 							(!wrapperInternal.state.materialized ||
 								((nodePrimitive(wrapper) !== NO_NODE_PRIMITIVE || wrapper.___holdsNullish()) && !hasOwn(wrapper, "then")))
@@ -2275,6 +2284,36 @@ export function TrapsLayer(Base) {
 						!wrapper.___symbolOnImpl(prop)
 					)
 						return undefined;
+					// A closed function node's own `length` and `name` are read from the shell that holds them, as a sealed or frozen
+					// one already is: a definition of either lands there and reads back (#1634).
+					if (
+						(prop === "length" || prop === "name") &&
+						!memberShadowsWrapperProp &&
+						typeof target === "function" &&
+						!Reflect.isExtensible(target)
+					) {
+						let closedKey = Reflect.getOwnPropertyDescriptor(target, prop);
+						// A node closed with preventExtensions holds them configurable: a reload that swapped the function since
+						// the node was closed refreshes them from the new one, as a seal or freeze cannot (#1634).
+						if (
+							closedKey !== undefined &&
+							closedKey.configurable === true &&
+							"value" in closedKey &&
+							WeakMapMethods.get(CLOSED_SHELL_IMPL, target) !== wrapperInternal.impl
+						) {
+							WeakMapMethods.set(CLOSED_SHELL_IMPL, target, wrapperInternal.impl);
+							const keysToRefresh = ["length", "name"];
+							for (let at = 0; at < keysToRefresh.length; at++) {
+								const key = keysToRefresh[at];
+								const held = Reflect.getOwnPropertyDescriptor(target, key);
+								if (held !== undefined && held.configurable === true && "value" in held && held.writable === false) {
+									Reflect.defineProperty(target, key, { __proto__: null, ...held, value: shellValue(wrapper, key) });
+								}
+							}
+							closedKey = Reflect.getOwnPropertyDescriptor(target, prop);
+						}
+						if (closedKey !== undefined && "value" in closedKey) return closedKey.value;
+					}
 					if (prop === "length" && !memberShadowsWrapperProp) {
 						// Return actual function length from impl
 						const impl = wrapperInternal.impl;
@@ -3628,11 +3667,14 @@ export function TrapsLayer(Base) {
 					// from the directory scan and `ownKeys` lists: `in` answers as it does once the folder has
 					// loaded. No child is loaded and no value is handed out to produce the answer, and a name
 					// the folder does not report yet (a queued removal, or the file it composes as its own
-					// module) answers as it will once the folder has.
+					// module) answers as it will once the folder has. A removed node holds none (#1539): the
+					// scan stands in for a load that can never happen, and no invalidated wrapper holds a
+					// member, as eager's removed node does not.
 					if (
 						!isInternal &&
 						wrapper.____slothletInternal.mode === "lazy" &&
 						!wrapper.____slothletInternal.state.materialized &&
+						!wrapper.____slothletInternal.invalid &&
 						wrapper.____slothletInternal.impl == null &&
 						wrapper.____slothletInternal.memberNames &&
 						SetMethods.has(wrapper.____slothletInternal.memberNames, prop) &&
@@ -3658,6 +3700,16 @@ export function TrapsLayer(Base) {
 					// as it will once the folder has loaded: as nothing — the member is gone, and the wrapper's
 					// own answer is the loaded folder's (#1249 review).
 					if (SetMethods.has(WRAPPER_ANSWERED_PROPS, prop) && unlistedByQueue(prop)) return false;
+
+					// A removed node holds nothing (#1539): the scan and the stand-in's own keys stand in for a
+					// load that can never happen, and no invalidated wrapper holds a member, as eager's removed
+					// node does not. Only what the invariants force stays: a non-configurable own key of the
+					// target must not be reported missing, whatever the target's extensibility (a descriptor
+					// read before the removal fixes `prototype` non-configurably on the stand-in's target).
+					if (wrapper.____slothletInternal.invalid) {
+						const held = Objects.getOwnPropertyDescriptor(target, prop);
+						return held !== undefined && !held.configurable;
+					}
 
 					return Objects.hasOwn(target, prop);
 				};
@@ -3812,11 +3864,13 @@ export function TrapsLayer(Base) {
 					let ownDesc = Objects.getOwnPropertyDescriptor(target, prop);
 					// A lazy folder that loaded as a namespace has no `length` or `name` of a function, as the eager node has none:
 					// its function target's own only stood in while it loaded. Nor has a folder still to load one whose removal is queued
-					// (#1260), as ownKeys lists neither; the engine's check of a definition still sees what the target holds.
+					// (#1260), as ownKeys lists neither; the engine's check of a definition still sees what the target holds. A removed
+					// node has none either (#1539): the load that decided the form never happens, and no invalidated wrapper describes a
+					// member, as eager's removed node does not.
 					if (
 						ownDesc?.configurable &&
 						(prop === "length" || prop === "name") &&
-						(wrapper.___loadedAsNamespace() || (!engineCheck && unlistedByQueue(prop)))
+						(wrapper.___loadedAsNamespace() || wrapper.____slothletInternal.invalid || (!engineCheck && unlistedByQueue(prop)))
 					)
 						ownDesc = undefined;
 					if (redact && (!ownDesc || ownDesc.configurable) && isReadRedacted(wrapper, prop, kept, access)) {
@@ -3922,10 +3976,13 @@ export function TrapsLayer(Base) {
 					// withholds it, so the two stay in step (`Object.keys` and `Object.entries` agree), and a
 					// name the folder does not report yet (a removal queued last for it, or the file it composes
 					// as its own module) is described as it will be once the folder has. A member the wrapper
-					// holds is described above, as the wrapper holds it.
+					// holds is described above, as the wrapper holds it. A removed node describes none (#1539):
+					// no invalidated wrapper holds a member, as eager's removed node does not, and a key
+					// `ownKeys` withholds must not be describable here.
 					if (
 						wrapper.____slothletInternal.mode === "lazy" &&
 						!wrapper.____slothletInternal.state.materialized &&
+						!wrapper.____slothletInternal.invalid &&
 						wrapper.____slothletInternal.impl == null &&
 						wrapper.____slothletInternal.memberNames &&
 						SetMethods.has(wrapper.____slothletInternal.memberNames, prop) &&
@@ -4089,10 +4146,13 @@ export function TrapsLayer(Base) {
 					// exports are not listed here — they are known only once the folder loads, when its impl lists
 					// them below — and an entry the scan already flattened into the folder is not in the names the
 					// build handed over (a self-named or `addapi` file, a generic-named sole file, or the folder's
-					// single other file), nor is one whose removal is queued for the load.
+					// single other file), nor is one whose removal is queued for the load. A removed node holds
+					// none (#1539): every invalidated wrapper lists nothing, as eager's removed node does — its
+					// impl is gone and its scan stands in for a load that can never happen.
 					const uw_memberNames =
 						wrapper.____slothletInternal.mode === "lazy" &&
 						!wrapper.____slothletInternal.state.materialized &&
+						!wrapper.____slothletInternal.invalid &&
 						wrapper.____slothletInternal.impl == null &&
 						wrapper.____slothletInternal.memberNames
 							? wrapper.____slothletInternal.memberNames
@@ -4129,7 +4189,14 @@ export function TrapsLayer(Base) {
 					// function form: what they load as is not known until they load, and the loaded node may list
 					// them (a function's own keys, #1230), but for one whose removal is queued for the load (#1260).
 					const uw_loadsAsNamespace = uw_scanHoldsMember && !wrapper.____slothletInternal.selfFile;
-					const uw_listsAsFunction = typeof target === "function" && !wrapper.___loadedAsNamespace() && !uw_loadsAsNamespace;
+					// A removed node lists none of the stand-in's own keys (#1539): the load that decided the
+					// form never happens, and no invalidated wrapper lists a member, as eager's removed node —
+					// its impl gone — lists none.
+					const uw_listsAsFunction =
+						!wrapper.____slothletInternal.invalid &&
+						typeof target === "function" &&
+						!wrapper.___loadedAsNamespace() &&
+						!uw_loadsAsNamespace;
 					if (uw_listsAsFunction) {
 						// A key the node's value no longer holds as its own is not listed, as plain JS lists none
 						// once it is deleted (#1355): the stand-in of a folder that has not loaded yet holds no
@@ -4330,6 +4397,12 @@ export function TrapsLayer(Base) {
 					// A member fixed read-only on a frozen shell takes no write, as on a frozen object: refused before the node's
 					// own state changes, so a read of it still answers what the shell holds (#667).
 					if (!Arrays.isArray(target) && isFixedReadOnly(target, prop)) return false;
+					// A closed function node holds its own `length` and `name` read-only yet configurable, so a write is refused
+					// as the function refuses it, before the node's own state changes (#1634).
+					if (typeof target === "function" && !Reflect.isExtensible(target)) {
+						const held = Reflect.getOwnPropertyDescriptor(target, prop);
+						if (held !== undefined && "value" in held && held.writable === false) return false;
+					}
 					// A callable `then` would make the node awaitable (#571), so assigning one is refused; a `then`
 					// holding data is an ordinary member and reads back.
 					if (prop === "then" && isAwaitableThen({ value })) {
@@ -5112,6 +5185,14 @@ export function TrapsLayer(Base) {
 							// a writable one is not pinned, and reads keep going through the node. An accessor the module's
 							// array holds stays an accessor that reads and writes through the node.
 							// So does an accessor of a module's own object the node fronts, as freezing the object keeps it one (#757).
+							// A function node's own `length`, `name` and `prototype` keep the attributes a function holds them with when it is
+							// closed: the first two stay read-only and configurable, `prototype` stays writable
+							// (a class node's documented shape) and is not configurable (#1634).
+							const functionOwnKey =
+								typeof target === "function" &&
+								(key === "length" || key === "name" || key === "prototype") &&
+								"value" in descriptor &&
+								!hasOwnMember(wrapper, key);
 							const isArrayAccessor = (Arrays.isArray(target) || frontsModuleObject) && !("value" in descriptor);
 							// Any other node's accessor, one a module exported or one defined on the node, stays the accessor it is, as
 							// closing an object keeps its getters and setters (#970): the halves the node describes, which run as the
@@ -5150,13 +5231,14 @@ export function TrapsLayer(Base) {
 									: {
 											__proto__: null,
 											value: shellValue(wrapper, key),
-											writable: Arrays.isArray(target) ? descriptor.writable !== false : true,
+											writable: Arrays.isArray(target) || (functionOwnKey && key !== "prototype") ? descriptor.writable !== false : true,
 											enumerable: descriptor.enumerable,
-											configurable: true
+											configurable: !(functionOwnKey && key === "prototype")
 										}
 							);
 						}
 					}
+					if (typeof target === "function") WeakMapMethods.set(CLOSED_SHELL_IMPL, target, wrapper.____slothletInternal.impl);
 					return Reflect.preventExtensions(target);
 				};
 
