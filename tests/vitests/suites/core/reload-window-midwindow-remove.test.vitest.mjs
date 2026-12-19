@@ -468,4 +468,27 @@ describe.each([
 			await api.slothlet.shutdown();
 		}
 	});
+
+	it("a module mounted at two paths and removed by its moduleID mid-reload leaves a write onto either path out of the modules added there", async () => {
+		const api = await make();
+		let hold = null;
+		try {
+			await api.slothlet.api.add("one", EXTRA, { id: "twice" });
+			await api.slothlet.api.add("two", EXTRA, { id: "twice" });
+			api.one = "written one";
+			api.two = "written two";
+			hold = await holdReload(api);
+			expect(await api.slothlet.api.remove("twice")).toBe(true);
+			await api.slothlet.api.add("one", EXTRA);
+			await api.slothlet.api.add("two", EXTRA);
+			hold.release();
+			await hold.reloading;
+			expect(api.one.added()).toBe("added");
+			expect(api.two.added()).toBe("added");
+		} finally {
+			hold?.release();
+			await hold?.reloading.catch(() => {});
+			await api.slothlet.shutdown();
+		}
+	});
 });
