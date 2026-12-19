@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T23:04:07-08:00 (1797663847)
+ *	@Last modified time: 2026-12-19T00:01:08-08:00 (1797667268)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -18,7 +18,7 @@
  * @description
  * Two instances run in one process, one after the other and in both orders. Each module's `self` lists and describes `prototype` as the host's api
  * of its own instance does, whichever kinds of root the instances have, through every runtime entry. A class root's `prototype` is described as a
- * class describes it.
+ * class node describes it.
  *
  * Fixtures (written at run time): `<kind>/root.mjs` + `<kind>/probe.mjs` for each runtime entry.
  *
@@ -50,7 +50,22 @@ const TWINS = {
 };
 const shape = (o) => {
 	const held = Object.getOwnPropertyDescriptor(o, "prototype");
-	return held && { writable: held.writable, enumerable: held.enumerable, configurable: held.configurable, hasValue: "value" in held };
+	return (
+		held && {
+			writable: held.writable,
+			enumerable: held.enumerable,
+			configurable: held.configurable,
+			hasValue: "value" in held,
+			// The value the descriptor holds is the one the member reads.
+			isRead: "value" in held ? held.value === o.prototype : undefined
+		}
+	);
+};
+// A class root's `prototype` is described as a class node's is, where the class itself reports it non-configurable (the documented
+// class-node exception).
+const expected = (kind) => {
+	const twin = shape(TWINS[kind]());
+	return kind === "class" ? { ...twin, configurable: true } : twin;
 };
 const entries = [
 	{ entry: "runtime", runtime: "async" },
@@ -70,7 +85,7 @@ const probeSource = (entry) =>
 		`import { self } from "@cldmv/slothlet/${entry}";`,
 		`export const describe = () => {`,
 		`\tconst held = Object.getOwnPropertyDescriptor(self, "prototype");`,
-		`\treturn held && { writable: held.writable, enumerable: held.enumerable, configurable: held.configurable, hasValue: "value" in held };`,
+		`\treturn held && { writable: held.writable, enumerable: held.enumerable, configurable: held.configurable, hasValue: "value" in held, isRead: "value" in held ? held.value === self.prototype : undefined };`,
 		`};`,
 		`export const keys = () => Reflect.ownKeys(self).includes("prototype");`,
 		`export const has = () => Reflect.has(self, "prototype");`,
@@ -99,8 +114,8 @@ const start = (entry, kind, mode, runtime, extra = {}) =>
 const answers = async (api, kind) => {
 	const twin = TWINS[kind]();
 	await api.helper;
-	expect(shape(api)).toEqual(shape(twin));
-	expect(await api.probe.describe()).toEqual(shape(twin));
+	expect(shape(api)).toEqual(expected(kind));
+	expect(await api.probe.describe()).toEqual(expected(kind));
 	expect(await api.probe.keys()).toBe(Reflect.ownKeys(twin).includes("prototype"));
 	expect(await api.probe.has()).toBe(Reflect.has(twin, "prototype"));
 };
@@ -126,7 +141,7 @@ describe.each(entries)(
 	}
 );
 
-describe.each(entries)("a class root's prototype through self is a class's ($entry, $runtime)", ({ entry, runtime }) => {
+describe.each(entries)("a class root's prototype through self is a class node's ($entry, $runtime)", ({ entry, runtime }) => {
 	describe.each(modes)("%s", (mode) => {
 		it.each([
 			["permissions off", {}],
@@ -135,7 +150,13 @@ describe.each(entries)("a class root's prototype through self is a class's ($ent
 			const api = await start(entry, "class", mode, runtime, extra);
 			try {
 				await answers(api, "class");
-				expect(await api.probe.describe()).toEqual({ writable: false, enumerable: false, configurable: false, hasValue: true });
+				expect(await api.probe.describe()).toEqual({
+					writable: false,
+					enumerable: false,
+					configurable: true,
+					hasValue: true,
+					isRead: true
+				});
 			} finally {
 				await api.shutdown();
 			}

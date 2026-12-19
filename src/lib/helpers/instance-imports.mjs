@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T23:02:29-08:00 (1797663749)
+ *	@Last modified time: 2026-12-18T23:41:10-08:00 (1797666070)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1552,19 +1552,23 @@ function setInstanceSelfKind(instanceID, callable) {
 		return;
 	}
 	const kind = Boolean(callable);
-	const sameKind = MapMethods.get(SELF_KINDS, instanceID) === kind;
-	if (sameKind && !(kind && MapMethods.has(SELF_OWN_CALLABLES, instanceID))) return;
+	if (MapMethods.get(SELF_KINDS, instanceID) === kind) return;
 	MapMethods.set(SELF_KINDS, instanceID, kind);
-	// The api root is built again: its function root's `self` is made anew, so a `prototype` pinned for the root before
-	// holds nothing for the root after (a reload to another class).
+	// The forms made for the root before are the old root's.
 	MapMethods.delete(SELF_OWN_CALLABLES, instanceID);
-	// A root closed before its kind changed is closed no more once the api is built again; one closed over the same kind
-	// stays closed, over the forms made anew.
-	if (!sameKind) MapMethods.delete(SELF_CLOSED, instanceID);
-	else {
-		const closed = MapMethods.get(SELF_CLOSED, instanceID);
-		if (closed) closed.forms = new Map();
-	}
+	// A root closed before its kind changed is closed no more once the api is built again.
+	MapMethods.delete(SELF_CLOSED, instanceID);
+	rebindInstanceSelf(instanceID);
+}
+
+/**
+ * Give every `self` binding of an instance's files the form it takes now, and the runtime files' own `self` exports the
+ * form they follow (see {@link sharedSelfCallable}).
+ * @param {string} instanceID - The instance.
+ * @returns {void}
+ * @private
+ */
+function rebindInstanceSelf(instanceID) {
 	for (const ofEntry of mapEntries(MapMethods.get(SELF_BINDINGS, instanceID))) {
 		const url = ofEntry[0],
 			setters = ofEntry[1];
@@ -1572,6 +1576,22 @@ function setInstanceSelfKind(instanceID, callable) {
 		if (form) for (const set of setValues(setters)) set(form);
 	}
 	rebindSharedSelf();
+}
+
+/**
+ * The api root of an instance is built again in place (a reload): the function root's `self` its files are given is made
+ * anew, so a `prototype` held for the root before holds nothing for the root after (a reload to another class). Called
+ * once, as the build starts and before any of its files load; every other call to set the form leaves the forms made.
+ * @param {string} instanceID - The instance.
+ * @returns {void}
+ * @internal
+ */
+function renewInstanceSelf(instanceID) {
+	if (typeof instanceID !== "string" || !MapMethods.get(SELF_KINDS, instanceID)) return;
+	MapMethods.delete(SELF_OWN_CALLABLES, instanceID);
+	const closed = MapMethods.get(SELF_CLOSED, instanceID);
+	if (closed) closed.forms = new Map();
+	rebindInstanceSelf(instanceID);
 }
 
 /**
@@ -5967,6 +5987,7 @@ export function internals(consumer) {
 		moduleSelfForm,
 		SELF_BIND_KEY,
 		setInstanceSelfKind,
+		renewInstanceSelf,
 		defaultExportLooksCallable,
 		requireInInstance,
 		scriptKeyInstance,

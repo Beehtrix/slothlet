@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T21:50:26-08:00 (1797659426)
+ *	@Last modified time: 2026-12-19T00:01:07-08:00 (1797667267)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -80,8 +80,25 @@ const TWINS = {
 
 const shape = (o) => {
 	const held = Object.getOwnPropertyDescriptor(o, "prototype");
-	return held && { writable: held.writable, enumerable: held.enumerable, configurable: held.configurable, hasValue: "value" in held };
+	// The value the descriptor holds is the one the member reads.
+	return (
+		held && {
+			writable: held.writable,
+			enumerable: held.enumerable,
+			configurable: held.configurable,
+			hasValue: "value" in held,
+			isRead: "value" in held ? held.value === o.prototype : undefined
+		}
+	);
 };
+// A class root's `prototype` is described as a class node's is, where the class itself reports it non-configurable (the documented
+// class-node exception); every other answer is the class's own.
+const asClassNode = (answer) =>
+	answer !== null && typeof answer === "object" && "configurable" in answer
+		? { ...answer, configurable: true }
+		: answer !== null && typeof answer === "object"
+			? Object.fromEntries(Object.entries(answer).map(([key, value]) => [key, asClassNode(value)]))
+			: answer;
 const strictDelete = (o) => {
 	"use strict";
 	try {
@@ -122,7 +139,7 @@ beforeAll(() => {
 			`import { self } from "@cldmv/slothlet/runtime";`,
 			`export const describe = () => {`,
 			`\tconst held = Object.getOwnPropertyDescriptor(self, "prototype");`,
-			`\treturn held && { writable: held.writable, enumerable: held.enumerable, configurable: held.configurable, hasValue: "value" in held };`,
+			`\treturn held && { writable: held.writable, enumerable: held.enumerable, configurable: held.configurable, hasValue: "value" in held, isRead: "value" in held ? held.value === self.prototype : undefined };`,
 			`};`,
 			`export const remove = () => Reflect.deleteProperty(self, "prototype");`,
 			`export const keys = () => Reflect.ownKeys(self).includes("prototype");`,
@@ -157,9 +174,10 @@ describe.each(configs)("every kind of api root's own prototype is a plain functi
 				try {
 					await api.helper;
 					const twin = TWINS[kind]();
-					if (describeFirst) expect(shape(api)).toEqual(shape(twin));
-					expect(operation(api)).toEqual(operation(twin));
-					expect(shape(api)).toEqual(shape(twin));
+					const expected = kind === "class" ? asClassNode : (answer) => answer;
+					if (describeFirst) expect(shape(api)).toEqual(expected(shape(twin)));
+					expect(operation(api)).toEqual(expected(operation(twin)));
+					expect(shape(api)).toEqual(expected(shape(twin)));
 					expect(Reflect.ownKeys(api).includes("prototype")).toBe(Reflect.ownKeys(twin).includes("prototype"));
 				} finally {
 					await api.shutdown();

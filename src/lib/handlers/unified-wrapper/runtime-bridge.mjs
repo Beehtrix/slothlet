@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T23:02:24-08:00 (1797663744)
+ *	@Last modified time: 2026-12-18T23:41:02-08:00 (1797666062)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -37,6 +37,7 @@ import {
 	SetMethods,
 	String,
 	concatLists,
+	WeakSet,
 	WeakSetMethods,
 	WeakMapMethods,
 	ArrayMethods,
@@ -285,6 +286,13 @@ function assertFrameworkRootChange(slothlet, prop) {
 }
 
 /**
+ * The targets of the callable `self` forms made for one instance's files: only these hold a function root's `prototype` fixed.
+ * @type {WeakSet<Function>}
+ * @private
+ */
+const OWN_TARGETS = new WeakSet();
+
+/**
  * Build a runtime's `self` (both forms) and `context`, and register them for reads made while no call runs (#726).
  * @param {object} contextManager - The runtime's context manager.
  * @param {RuntimeAccess} runtime - How the runtime reads its stores.
@@ -357,32 +365,29 @@ function runtimeTraps(contextManager, runtime) {
 			const ctx = current(null);
 			if (!ctx) return undefined;
 			const desc = Reflect.getOwnPropertyDescriptor(ctx.self, prop);
-			// A root's `prototype` that is held fixed (non-configurable) by the api root is described so here: the target holds it
-			// fixed from the first description, as the root's own does (#1656). A writable one (a function's) is never read from
-			// the target. A read-only one (a class's) is held with its value, which the invariants require this to hand out, so
-			// it is held only while every reader is handed that same value: not with permissions on, where it differs per reader.
-			if (prop === "prototype" && desc && "value" in desc && desc.configurable === false) {
+			// A function root's `prototype` (writable, not configurable) is described so through a `self` made for one instance:
+			// its target holds it fixed from the first description, as the root's own does (#1656). The value is never read from
+			// the target. The `self` the host and other code share is never given one, and a class root's `prototype`, which is
+			// one value for no two readers, is described as a class node describes it.
+			if (
+				prop === "prototype" &&
+				desc &&
+				"value" in desc &&
+				desc.configurable === false &&
+				desc.writable === true &&
+				WeakSetMethods.has(OWN_TARGETS, target)
+			) {
 				const value = selfMember(prop, desc.value);
-				const held = Reflect.getOwnPropertyDescriptor(target, prop);
-				if (
-					!held &&
-					Reflect.isExtensible(target) &&
-					(desc.writable === true || !ctx.slothlet?.handlers?.permissionManager?.isEnabled?.())
-				) {
+				if (!Reflect.getOwnPropertyDescriptor(target, prop) && Reflect.isExtensible(target)) {
 					Reflect.defineProperty(target, prop, {
 						__proto__: null,
-						value: desc.writable === true ? undefined : value,
-						writable: desc.writable === true,
+						value: undefined,
+						writable: true,
 						enumerable: false,
 						configurable: false
 					});
 				}
-				const fixed = Reflect.getOwnPropertyDescriptor(target, prop);
-				if (fixed?.configurable === false) {
-					if (fixed.writable) return { __proto__: null, ...desc, value };
-					// What the target holds read-only is handed out as it holds it.
-					return { __proto__: null, ...desc, value: fixed.value };
-				}
+				if (Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) return { __proto__: null, ...desc, value };
 			}
 			// A fixed `prototype` the target holds stays described when the root is another kind after a reload.
 			if (!desc && prop === "prototype") {
@@ -537,13 +542,17 @@ function runtimeTraps(contextManager, runtime) {
 	// A callable `self`. Its target is a bound function, as the api root's own target is when its root is a function, so it
 	// is callable and constructible and has no `prototype` of its own to report. Each instance's files are given a `self` of
 	// their own, so a `prototype` pinned on one target never reaches the `self` of another instance.
-	const makeCallable = () =>
-		delegateFront(
-			FunctionMethods.bind(function () {}),
-			callableTraps,
-			runningSelf
-		);
-	const callableSelf = makeCallable();
+	const makeCallable = () => {
+		const target = FunctionMethods.bind(function () {});
+		WeakSetMethods.add(OWN_TARGETS, target);
+		return delegateFront(target, callableTraps, runningSelf);
+	};
+	// The one the host's code and every file no instance owns is given: it holds nothing fixed.
+	const callableSelf = delegateFront(
+		FunctionMethods.bind(function () {}),
+		callableTraps,
+		runningSelf
+	);
 
 	// The user-provided context: what `slothlet.context.run()` / `scope()` set, read in the running call's store.
 	const context = new NativeProxy(

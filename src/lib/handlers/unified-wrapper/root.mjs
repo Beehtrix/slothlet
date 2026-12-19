@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T03:04:54-08:00 (1797419094)
+ *	@Last modified time: 2026-12-18T23:41:02-08:00 (1797666062)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -898,13 +898,14 @@ function fixRootPrototype(slothlet, target, prop) {
 	const api = slothlet.api;
 	if (!isCompositionLayer(api) || !layerForwards(api, prop)) return;
 	const held = Reflect.getOwnPropertyDescriptor(layerUnderlying(api), prop);
-	if (held === undefined || !("value" in held) || held.configurable !== false) return;
-	// A writable member's value is never read from the target: it is described and read through the root, as the invariants
-	// allow. A read-only one (a class's) is held with its value, which the invariants require the root to hand out.
+	// A class's read-only `prototype` is not held: it is one value only until the next reload, and the root describes it as a
+	// class node does.
+	if (held === undefined || !("value" in held) || held.configurable !== false || held.writable !== true) return;
+	// The value is never read from the target: it is described and read through the root, as the invariants allow.
 	Reflect.defineProperty(target, prop, {
 		__proto__: null,
-		value: held.writable === true ? undefined : held.value,
-		writable: held.writable === true,
+		value: undefined,
+		writable: true,
 		enumerable: false,
 		configurable: false
 	});
@@ -931,16 +932,33 @@ function withFixedKeys(target, keys) {
 }
 
 /**
+ * The `prototype` the root's function holds fixed (non-configurable): a function's, which the root's target holds from the
+ * first description, or a class's, which the target never holds (it is one value only until the next reload, and the root
+ * describes it as a class node does) but the root refuses to remove or change as the class does.
+ * @param {object} slothlet - The instance.
+ * @param {object|Function} target - The root proxy's target.
+ * @returns {PropertyDescriptor|undefined} What is held fixed, or undefined.
+ * @private
+ */
+function fixedPrototypeOf(slothlet, target) {
+	const pinned = Reflect.getOwnPropertyDescriptor(target, "prototype");
+	if (pinned !== undefined) return pinned.configurable === false ? pinned : undefined;
+	const api = slothlet.api;
+	if (typeof target !== "function" || !isCompositionLayer(api) || !layerForwards(api, "prototype")) return undefined;
+	const held = Reflect.getOwnPropertyDescriptor(layerUnderlying(api), "prototype");
+	return held !== undefined && "value" in held && held.configurable === false ? held : undefined;
+}
+
+/**
  * Whether the target holds the root function's `prototype` fixed and refuses a definition that would change what is fixed:
  * made configurable or enumerable, made an accessor, or changed once read-only (#1652).
- * @param {object|Function} target - The root proxy's target.
+ * @param {PropertyDescriptor|undefined} fixed - What the root's function holds fixed (see {@link fixedPrototypeOf}).
  * @param {PropertyDescriptor} descriptor - The definition.
  * @param {*} current - The value the root holds now.
  * @returns {boolean} Whether the definition is refused.
  * @private
  */
-function refusesFixedPrototype(target, descriptor, current) {
-	const fixed = Reflect.getOwnPropertyDescriptor(target, "prototype");
+function refusesFixedPrototype(fixed, descriptor, current) {
 	if (fixed === undefined || fixed.configurable) return false;
 	if (descriptor.configurable === true || descriptor.enumerable === true || "get" in descriptor || "set" in descriptor) return true;
 	if (fixed.writable) return false;
@@ -968,10 +986,11 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	// A change the root refuses pins nothing: the function root's own `prototype` is fixed once the change is allowed.
 	fixRootPrototype(slothlet, target, prop);
 	// The root function's own `prototype`, fixed on the target, refuses what a function's refuses (#1652).
-	const fixedPrototype = prop === "prototype" && Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false;
-	if (fixedPrototype && refusesFixedPrototype(target, descriptor, Reflect.get(api, prop))) return false;
+	const fixedHeld = prop === "prototype" ? fixedPrototypeOf(slothlet, target) : undefined;
+	if (refusesFixedPrototype(fixedHeld, descriptor, Reflect.get(api, prop))) return false;
 	// A read-only one (a class's) takes no definition the check above let through: what is left changes nothing.
-	if (fixedPrototype && !Reflect.getOwnPropertyDescriptor(target, prop).writable) return true;
+	if (fixedHeld !== undefined && !fixedHeld.writable) return true;
+	const fixedPrototype = fixedHeld !== undefined && Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false;
 	// A name with the framework's prefix is absorbed as a node's definition absorbs it (see absorbsFrameworkName).
 	const absorbed = absorbsFrameworkName(target, prop, descriptor);
 	if (absorbed !== undefined) return absorbed;
@@ -1361,7 +1380,7 @@ function rootProxy(slothlet, records, instanceApi, closeSelf) {
 					assertRootChange(slothlet, prop);
 					fixRootPrototype(slothlet, target, prop);
 					// The root function's own `prototype` is fixed on the target and refuses a removal, as a function's does (#1652).
-					if (prop === "prototype" && Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) return false;
+					if (prop === "prototype" && fixedPrototypeOf(slothlet, target) !== undefined) return false;
 					// A full-isolation run's `self` keeps a removal on the root in its own record (see runWrite).
 					const runSink = takeRunWrite(slothlet.boundApi, prop);
 					if (runSink !== null) return runSink({ op: "delete" });

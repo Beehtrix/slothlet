@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T23:02:38-08:00 (1797663758)
+ *	@Last modified time: 2026-12-18T23:41:25-08:00 (1797666085)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -157,11 +157,11 @@ const bindHere = (instanceID, assign) => bindInstanceSelf(import.meta.url, insta
  * @private
  */
 const selfTraps = {
-	get(_, prop) {
+	get(target, prop) {
 		// The binder an instance's file is given its own `self` through (#803), answered whoever reads it.
 		if (prop === SELF_BIND_KEY) return bindHere;
 		const runtime = getCurrentRuntime();
-		return runtime.self[prop];
+		return selfFor(target, runtime)[prop];
 	},
 	ownKeys(target) {
 		const runtime = getCurrentRuntime();
@@ -171,30 +171,35 @@ const selfTraps = {
 			listPush(keys, "prototype");
 		return keys;
 	},
-	has(_, prop) {
+	has(target, prop) {
 		const runtime = getCurrentRuntime();
-		return prop in runtime.self;
+		return prop in selfFor(target, runtime);
 	},
 	getOwnPropertyDescriptor(target, prop) {
 		const runtime = getCurrentRuntime();
 		const desc = Reflect.getOwnPropertyDescriptor(selfFor(target, runtime), prop);
-		// A root's `prototype` that is held fixed (non-configurable) is held fixed by the target too, from the first
-		// description, and is described so (#1656). A writable one (a function's) is never read from the target; a
-		// read-only one (a class's) is held with its value, which the invariants require the proxy to hand out.
+		// A function root's `prototype` (writable, not configurable) is held fixed by the target of a form made for one
+		// instance, from the first description, and is described so (#1656). Its value is never read from the target. The
+		// form the host's code shares is never given one, and a class root's `prototype` is described as a class node's is.
 		if (prop === "prototype") {
 			const held = Reflect.getOwnPropertyDescriptor(target, prop);
-			if (desc && "value" in desc && desc.configurable === false) {
+			if (
+				desc &&
+				"value" in desc &&
+				desc.configurable === false &&
+				desc.writable === true &&
+				WeakMapMethods.has(OWN_RUNTIME_SELVES, target)
+			) {
 				if (!held && Reflect.isExtensible(target)) {
 					Reflect.defineProperty(target, prop, {
 						__proto__: null,
-						value: desc.writable === true ? undefined : desc.value,
-						writable: desc.writable === true,
+						value: undefined,
+						writable: true,
 						enumerable: false,
 						configurable: false
 					});
 				}
-				const fixed = Reflect.getOwnPropertyDescriptor(target, prop);
-				if (fixed?.configurable === false && (fixed.writable || Objects.is(fixed.value, desc.value))) return desc;
+				if (Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) return desc;
 			} else if (!desc && held && held.configurable === false) return held;
 		}
 		// If the property exists, return a descriptor that's always configurable
@@ -206,26 +211,26 @@ const selfTraps = {
 	},
 	// A change to `self` itself is the active runtime's `self`'s to make: it applies the rule a top-level
 	// `self.X = …` follows and never changes the object behind `self`, which every instance shares (#625).
-	deleteProperty(_, prop) {
-		return Reflect.deleteProperty(getCurrentRuntime().self, prop);
+	deleteProperty(target, prop) {
+		return Reflect.deleteProperty(selfFor(target, getCurrentRuntime()), prop);
 	},
-	defineProperty(_, prop, descriptor) {
-		return Reflect.defineProperty(getCurrentRuntime().self, prop, descriptor);
+	defineProperty(target, prop, descriptor) {
+		return Reflect.defineProperty(selfFor(target, getCurrentRuntime()), prop, descriptor);
 	},
-	setPrototypeOf(_, proto) {
-		return Reflect.setPrototypeOf(getCurrentRuntime().self, proto);
+	setPrototypeOf(target, proto) {
+		return Reflect.setPrototypeOf(selfFor(target, getCurrentRuntime()), proto);
 	},
-	preventExtensions() {
-		return Reflect.preventExtensions(getCurrentRuntime().self);
+	preventExtensions(target) {
+		return Reflect.preventExtensions(selfFor(target, getCurrentRuntime()));
 	},
-	set(_, prop, value) {
+	set(target, prop, value) {
 		// Forward to the active per-runtime self proxy. Without this trap, JS
 		// defaults to setting on the empty `{}` target — silently lost since
 		// `get` reads from the live runtime self, not the target.
 		// Its answer is the runtime's: false when the api root refuses the write, so `Reflect.set` answers false and a
 		// strict assignment throws, as on a plain object (#960).
 		const runtime = getCurrentRuntime();
-		return Reflect.set(runtime.self, prop, value);
+		return Reflect.set(selfFor(target, runtime), prop, value);
 	}
 };
 
@@ -303,12 +308,13 @@ const callableSelfTraps = {
  * Make a callable `self`. The bound target only makes the proxy callable and constructible; its traps answer every call,
  * so it never runs. Each instance's files are given a form of their own, so what one pins on its target never reaches
  * another instance's.
+ * @param {boolean} [own] - Whether it is made for one instance's files: only such a form holds a function root's `prototype` fixed.
  * @returns {Proxy} The callable `self`.
  * @private
  */
-function makeCallableSelf() {
+function makeCallableSelf(own = true) {
 	const target = runtime_selfShell(FunctionMethods.bind(function () {}));
-	WeakMapMethods.set(OWN_RUNTIME_SELVES, target, new Map());
+	if (own) WeakMapMethods.set(OWN_RUNTIME_SELVES, target, new Map());
 	return markSlothletProxy(delegateFront(target, callableSelfTraps, activeSelf));
 }
 
@@ -318,7 +324,7 @@ function makeCallableSelf() {
  * @type {Proxy}
  * @private
  */
-const callableSelf = makeCallableSelf();
+const callableSelf = makeCallableSelf(false);
 
 /**
  * Live binding to the current API instance. Resolves to the running Slothlet proxy,
@@ -409,7 +415,7 @@ for (const proxy of [objectSelf, callableSelf, context]) markSlothletProxy(proxy
 registerSelfForms(
 	import.meta.url,
 	runtimeNamespace,
-	{ object: objectSelf, callable: callableSelf, makeCallable: makeCallableSelf },
+	{ object: objectSelf, callable: callableSelf, makeCallable: () => makeCallableSelf() },
 	(form) => {
 		self = form;
 	}
