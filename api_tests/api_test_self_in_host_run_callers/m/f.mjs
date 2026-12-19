@@ -7,11 +7,12 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T00:00:00-08:00 (1797235200)
+ *	@Last modified time: 2026-12-18T20:54:32-08:00 (1797656072)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
+
 /**
  * @fileoverview Leaves of one file that call each other through a function of the file that is no export: a getter, a setter or
  * a getter that wraps the call, of an object a leaf returns, calls `L2`, which calls `h`, which calls `L1`, which reads the
