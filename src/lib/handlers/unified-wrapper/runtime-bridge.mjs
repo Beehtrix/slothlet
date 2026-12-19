@@ -343,6 +343,71 @@ function runtimeTraps(contextManager, runtime) {
 		return { ctx, resolved, read: hostFlow(ctx, resolved) ? selfReadAsDefiner(objectSelf, prop, null, ctx.parentInstanceID, use) : null };
 	};
 
+	/**
+	 * The own keys of `self` for a reader: those of the root it reads, and the `prototype` its target holds fixed.
+	 * @param {*} root - The api root the reader reads, or nothing.
+	 * @param {object} target - The target of the trap.
+	 * @returns {Array<string|symbol>} The keys.
+	 */
+	const ownKeysOf = (root, target) => {
+		if (!root) return [];
+		const keys = Reflect.ownKeys(root);
+		// A `prototype` the target holds fixed is listed whatever the root is now (proxy invariant).
+		if (Reflect.getOwnPropertyDescriptor(target, "prototype")?.configurable === false && !ArrayMethods.includes(keys, "prototype")) {
+			listPush(keys, "prototype");
+		}
+		return keys;
+	};
+
+	/**
+	 * How `self` describes a member for a reader (see the `getOwnPropertyDescriptor` trap).
+	 * @param {*} root - The api root the reader reads, or nothing.
+	 * @param {object} target - The target of the trap.
+	 * @param {PropertyKey} prop - The member.
+	 * @returns {PropertyDescriptor|undefined} The description.
+	 */
+	const describeOwn = (root, target, prop) => {
+		if (!root) return undefined;
+		const desc = Reflect.getOwnPropertyDescriptor(root, prop);
+		// A function root's `prototype` (writable, not configurable) is described so through a `self` made for one instance:
+		// its target holds it fixed from the first description, as the root's own does (#1656). The value is never read from
+		// the target. The `self` the host and other code share is never given one, and a class root's `prototype`, which is
+		// one value for no two readers, is described as a class node describes it.
+		if (
+			prop === "prototype" &&
+			desc &&
+			"value" in desc &&
+			desc.configurable === false &&
+			desc.writable === true &&
+			WeakSetMethods.has(OWN_TARGETS, target)
+		) {
+			const value = selfMember(prop, desc.value);
+			if (!Reflect.getOwnPropertyDescriptor(target, prop) && Reflect.isExtensible(target)) {
+				Reflect.defineProperty(target, prop, {
+					__proto__: null,
+					value: undefined,
+					writable: true,
+					enumerable: false,
+					configurable: false
+				});
+			}
+			if (Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) return { __proto__: null, ...desc, value };
+		}
+		// A fixed `prototype` the target holds stays described when the root is another kind after a reload.
+		if (!desc && prop === "prototype") {
+			const held = Reflect.getOwnPropertyDescriptor(target, prop);
+			if (held && held.configurable === false) return held;
+		}
+		// If the property exists on root, return a descriptor that's always configurable
+		// to avoid proxy invariant violations (since the proxy target is an empty object)
+		if (desc) {
+			return "value" in desc
+				? { __proto__: null, ...desc, value: selfMember(prop, desc.value), configurable: true }
+				: { __proto__: null, ...desc, configurable: true };
+		}
+		return undefined;
+	};
+
 	const selfTraps = {
 		get(_, prop) {
 			// The binder an instance's file is given its own `self` through (#803), answered whoever reads it.
@@ -360,15 +425,10 @@ function runtimeTraps(contextManager, runtime) {
 			return selfMember(prop, value, resolved);
 		},
 		ownKeys(target) {
-			const { ctx, read } = asDefiner("", (self) => Reflect.ownKeys(self));
+			// Read as its definer, the keys are made of the definer's own `self` the same way: `target` is this trap's.
+			const { ctx, read } = asDefiner("", () => ownKeysOf(current(null)?.self, target));
 			if (read) return read.value;
-			if (!ctx) return [];
-			const keys = Reflect.ownKeys(ctx.self);
-			// A `prototype` the target holds fixed is listed whatever the root is now (proxy invariant).
-			if (Reflect.getOwnPropertyDescriptor(target, "prototype")?.configurable === false && !ArrayMethods.includes(keys, "prototype")) {
-				listPush(keys, "prototype");
-			}
-			return keys;
+			return ownKeysOf(ctx?.self, target);
 		},
 		has(_, prop) {
 			const { ctx, read } = asDefiner(prop, (self) => Reflect.has(self, prop));
@@ -377,47 +437,9 @@ function runtimeTraps(contextManager, runtime) {
 			return prop in ctx.self;
 		},
 		getOwnPropertyDescriptor(target, prop) {
-			const { ctx, read } = asDefiner(prop, (self) => Reflect.getOwnPropertyDescriptor(self, prop));
+			const { ctx, read } = asDefiner(prop, () => describeOwn(current(null)?.self, target, prop));
 			if (read) return read.value;
-			if (!ctx) return undefined;
-			const desc = Reflect.getOwnPropertyDescriptor(ctx.self, prop);
-			// A function root's `prototype` (writable, not configurable) is described so through a `self` made for one instance:
-			// its target holds it fixed from the first description, as the root's own does (#1656). The value is never read from
-			// the target. The `self` the host and other code share is never given one, and a class root's `prototype`, which is
-			// one value for no two readers, is described as a class node describes it.
-			if (
-				prop === "prototype" &&
-				desc &&
-				"value" in desc &&
-				desc.configurable === false &&
-				desc.writable === true &&
-				WeakSetMethods.has(OWN_TARGETS, target)
-			) {
-				const value = selfMember(prop, desc.value);
-				if (!Reflect.getOwnPropertyDescriptor(target, prop) && Reflect.isExtensible(target)) {
-					Reflect.defineProperty(target, prop, {
-						__proto__: null,
-						value: undefined,
-						writable: true,
-						enumerable: false,
-						configurable: false
-					});
-				}
-				if (Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) return { __proto__: null, ...desc, value };
-			}
-			// A fixed `prototype` the target holds stays described when the root is another kind after a reload.
-			if (!desc && prop === "prototype") {
-				const held = Reflect.getOwnPropertyDescriptor(target, prop);
-				if (held && held.configurable === false) return held;
-			}
-			// If the property exists on ctx.self, return a descriptor that's always configurable
-			// to avoid proxy invariant violations (since the proxy target is an empty object)
-			if (desc) {
-				return "value" in desc
-					? { __proto__: null, ...desc, value: selfMember(prop, desc.value), configurable: true }
-					: { __proto__: null, ...desc, configurable: true };
-			}
-			return undefined;
+			return describeOwn(ctx?.self, target, prop);
 		},
 		// A change to `self` itself follows the rule a top-level `self.X = …` does and lands on the running
 		// instance's api, never on the object behind `self`, which every module of every instance shares (#625).
