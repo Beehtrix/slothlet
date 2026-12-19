@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T00:13:07-08:00 (1797581587)
+ *	@Last modified time: 2026-12-19T01:06:46-08:00 (1797671206)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -753,29 +753,26 @@ function runnerCompilesLoad(slothlet, filename) {
 	}
 	if (RegExpMethods.exec(/[?&]slothlet_instance=([^&#]+)/, filename)?.[1] !== String(slothlet.instanceID)) return false;
 	// One compile per load, not per file: two loads of one file at once (two reloads of the path racing, #1565) compile
-	// the file twice, and each compile is the load's own. The first load of the file, of the mount the compile names,
-	// whose compile has not been counted yet is this compile's; loads whose compile was counted are passed over.
+	// the file twice, and each compile is the load's own.
 	const loader = slothlet?.processors?.loader;
 	const loads =
 		typeof loader?.loadsOfFile === "function" ? loader.loadsOfFile(toComparablePath(filename), runtime_frameModuleTag(filename)) : [];
-	let load = null;
-	for (let index = 0; index < loads.length; index++) {
-		if (!WeakSetMethods.has(RUNNER_COMPILED_LOADS, loads[index])) {
-			load = loads[index];
-			break;
-		}
-	}
-	if (load !== null) {
-		WeakSetMethods.add(RUNNER_COMPILED_LOADS, load);
-		WeakMapMethods.set(RUNNER_COMPILED_LOAD_NAMES, load, filename);
-		return true;
-	}
 	// A load whose compile was counted can be compiled again while it still runs: the server re-transforming the
 	// module fires the runner's compile a second time for the same name. That second compile is the loader's own
 	// too — it is verified as exactly the code the server sent for the name — so it is allowed when a counted
-	// load of the file recorded this name as its compile. A name no counted load recorded stays refused.
+	// load of the file recorded this name as its compile. It is checked first so the repeat never takes the allowance
+	// of another load of the file that has not compiled yet, which would leave that load's own compile refused.
 	for (let index = 0; index < loads.length; index++) {
 		if (WeakMapMethods.get(RUNNER_COMPILED_LOAD_NAMES, loads[index]) === filename) return true;
+	}
+	// Otherwise the first load of the file, of the mount the compile names, whose compile has not been counted yet is
+	// this compile's; loads whose compile was counted are passed over. A name no load can take stays refused.
+	for (let index = 0; index < loads.length; index++) {
+		if (!WeakSetMethods.has(RUNNER_COMPILED_LOADS, loads[index])) {
+			WeakSetMethods.add(RUNNER_COMPILED_LOADS, loads[index]);
+			WeakMapMethods.set(RUNNER_COMPILED_LOAD_NAMES, loads[index], filename);
+			return true;
+		}
 	}
 	return false;
 }
