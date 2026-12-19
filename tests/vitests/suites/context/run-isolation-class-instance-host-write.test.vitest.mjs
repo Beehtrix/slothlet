@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T00:59:11-08:00 (1797670751)
+ *	@Last modified time: 2026-12-19T01:25:26-08:00 (1797672326)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -18,10 +18,11 @@
  * member through `api` before the run (#1625).
  *
  * @description
- * A file's default export is a class instance (`api/plainbox.mjs`: `store = 1`, `who()`). The host writes
- * `api.plainbox.store` before `run()`, then inside the run `self.plainbox.store = 9`. The write is the run's: the run
- * reads its value back, and the instance still holds what it held before. A run without the host write behaves the same,
- * and a plain object data leaf (`api/holder.mjs`) keeps its run write out of the instance with the host write too.
+ * A file's default export is a class instance (`api/plainbox.mjs`: `store = 1`, `who()`). The host writes a distinct
+ * value, `api.plainbox.store = 5`, before `run()`, then inside the run `self.plainbox.store = 9`. The write is the run's:
+ * the run reads its value back, and the instance still holds the host's 5 — a value the run's 9 cannot be mistaken for.
+ * A run without the host write behaves the same, and a plain object data leaf (`api/holder.mjs`) keeps its run write out
+ * of the instance with the host write too.
  */
 
 import path from "node:path";
@@ -71,14 +72,14 @@ describe.each(CONFIGS)(
 
 		it("the host's write before the run does not let the run's write reach the instance", async () => {
 			api = await make(config);
-			api.plainbox.store = 1;
-			expect(api.plainbox.store).toBe(1);
+			api.plainbox.store = 5;
+			expect(api.plainbox.store).toBe(5);
 			const seen = await api.slothlet.context.run({}, () => {
 				self.plainbox.store = 9;
 				return self.plainbox.store;
 			});
 			expect(seen).toBe(9);
-			expect(api.plainbox.store).toBe(1);
+			expect(api.plainbox.store).toBe(5);
 		});
 
 		it("without the host write the instance stays as it was", async () => {
@@ -93,14 +94,14 @@ describe.each(CONFIGS)(
 
 		it("a plain object data leaf with the host write stays isolated as well", async () => {
 			api = await make(config);
-			api.holder.store = 1;
-			expect(api.holder.store).toBe(1);
+			api.holder.store = 5;
+			expect(api.holder.store).toBe(5);
 			const seen = await api.slothlet.context.run({}, () => {
 				self.holder.store = 9;
 				return self.holder.store;
 			});
 			expect(seen).toBe(9);
-			expect(api.holder.store).toBe(1);
+			expect(api.holder.store).toBe(5);
 		});
 	}
 );
