@@ -472,7 +472,7 @@ describe.each(matrix)("an inherited accessor in a run answers as plain JavaScrip
 	});
 
 	// The run's tree copy does not carry the node's prototype chain, so the setter's write and the store member read
-	// disagree once the run has a tree of its own (#1610) — red here and on next until that fix lands.
+	// disagree once the run has a tree of its own (#1610). This row is an expected failure until #1610 lands: the store the setter wrote stays unchanged.
 	it.fails("a module the host adds inside a full run leaves the store the setter wrote (#1610)", async () => {
 		const [assigned, store] = await fullWithExtra(async () => [
 			await who.leaf(api).act(["inst"], "sx", "assign"),
