@@ -3555,6 +3555,45 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 		// members would be run for the wrap and the print would lose the wrap the closing's print is (#1400 review)
 		// — and the walk below has already left out what the reader may not read, so the bare members are what the
 		// wrap shows.
+		// An engine value's accessors the walk left out (a member the reader may not read) must not answer through
+		// the prototype chain: the members object is no instance of the engine's class, so such an accessor throws
+		// when read, and Node's print probes a value's `href`, `protocol`, `auth` and `path` to tell a URL from other
+		// objects (Node 24.15 does, with no brand check). Each is answered here with nothing, on a layer under the
+		// members the print shows; a URL-shaped print is kept away by `auth` and `path` answering something other than
+		// `undefined`, so the members print as members.
+		if (engineValue) {
+			const accessorLayer = Objects.create(childProto);
+			for (let link = childProto; link !== null && link !== Objects.prototype; link = Reflect.getPrototypeOf(link)) {
+				if (link !== childProto && !isIntrinsic(link)) continue;
+				for (let k = 0, protoKeys = Reflect.ownKeys(link); k < protoKeys.length; k++) {
+					const key = protoKeys[k];
+					const protoDescriptor = Objects.getOwnPropertyDescriptor(link, key);
+					if (typeof key === "symbol" || !protoDescriptor?.enumerable || !("get" in protoDescriptor || "set" in protoDescriptor)) continue;
+					if (hasOwn(out, key) || hasOwn(accessorLayer, key)) continue;
+					Reflect.defineProperty(accessorLayer, key, {
+						__proto__: null,
+						value: undefined,
+						writable: true,
+						enumerable: false,
+						configurable: true
+					});
+				}
+			}
+			if (hasOwn(accessorLayer, "href") || hasOwn(out, "href")) {
+				for (let ofIndex = 0, ofList = ["auth", "path"]; ofIndex < ofList.length; ofIndex++) {
+					const key = ofList[ofIndex];
+					if (!hasOwn(out, key))
+						Reflect.defineProperty(accessorLayer, key, {
+							__proto__: null,
+							value: null,
+							writable: true,
+							enumerable: false,
+							configurable: true
+						});
+				}
+			}
+			Reflect.setPrototypeOf(out, accessorLayer);
+		}
 		if (bare) return out;
 		const hookProto = Objects.create(Reflect.getPrototypeOf(out));
 		{

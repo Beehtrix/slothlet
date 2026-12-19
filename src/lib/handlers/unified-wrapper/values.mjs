@@ -3030,9 +3030,27 @@ function isEngineValue(value) {
  */
 function engineMembersShown(wrapper, impl) {
 	const apiPath = String(wrapper.____slothletInternal.apiPath ?? "");
-	const shown = Objects.create(labelProto(Reflect.getPrototypeOf(impl)));
+	const layer = labelProto(Reflect.getPrototypeOf(impl));
+	const shown = Objects.create(layer);
 	let refused = false;
 	const keys = engineAccessorKeys(impl);
+	// The members object is no instance of the engine's class, so an accessor of the class's the reader is refused
+	// would throw when read through it, and the engine's print reads `href`, `protocol`, `auth` and `path` to tell a
+	// URL from other objects, with no brand check on some Node versions (24.15). Each accessor answers nothing on
+	// the layer under the members, off the members shown; `auth` and `path` answer something so no URL print is
+	// taken for them.
+	for (let ofIndex = 0; ofIndex < keys.length; ofIndex++)
+		Reflect.defineProperty(layer, keys[ofIndex], {
+			__proto__: null,
+			value: undefined,
+			writable: true,
+			enumerable: false,
+			configurable: true
+		});
+	if (ArrayMethods.includes(keys, "href")) {
+		Reflect.defineProperty(layer, "auth", { __proto__: null, value: null, writable: true, enumerable: false, configurable: true });
+		Reflect.defineProperty(layer, "path", { __proto__: null, value: null, writable: true, enumerable: false, configurable: true });
+	}
 	for (let ofIndex = 0; ofIndex < keys.length; ofIndex++) {
 		// The member's read is the reader's, held to the rules at the member's own path.
 		if (!readGateDecision(wrapper, `${apiPath}.${keys[ofIndex]}`).allowed) {

@@ -74,6 +74,14 @@ const urlWithoutHref = () => {
 	const form = Object.create(proto);
 	const shown = Object.create(form);
 	Object.defineProperty(form, util.inspect.custom, { __proto__: null, value: () => shown, configurable: true });
+	// The engine's print reads `href`, `protocol`, `auth` and `path` to tell a URL from other objects, with no brand
+	// check on some Node versions, so the accessor left out answers nothing here, and `auth` and `path` answer something.
+	for (const [key, value] of [
+		["href", undefined],
+		["auth", null],
+		["path", null]
+	])
+		Object.defineProperty(form, key, { __proto__: null, value, writable: true, configurable: true });
 	for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(proto))) {
 		if (key === "href" || key === "constructor") continue;
 		if (!descriptor.enumerable || !("get" in descriptor)) continue;
