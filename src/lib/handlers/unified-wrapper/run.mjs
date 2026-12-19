@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T23:21:06-08:00 (1797664866)
+ *	@Last modified time: 2026-12-19T09:58:00-08:00 (1797703080)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4997,10 +4997,14 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		 */
 		const inheritedRead = (prop, from, receiver) => {
 			const instance = privateCallReceiverOf(receiver);
-			const got = from === null ? undefined : Reflect.get(from, prop, instance === null ? receiver : instance);
-			const value = instance !== null && got === instance ? receiver : got;
+			const thisArg = instance === null ? receiver : instance;
+			const got = from === null ? undefined : Reflect.get(from, prop, thisArg);
+			const value = got === thisArg ? receiver : got;
 			const gate = typeof prop === "string" ? nodeWrapperOf(real) : null;
 			if (gate) enforceRead(gate, prop, value);
+			// A getter that answers its own receiver hands back the receiver, as plain JS does, never this run's view of it: a run
+			// opened in this one reads through this view with the instance as the receiver, and answers its own view for it.
+			if (got === thisArg && value !== null && typeof value === "object" && !isApiNode(value)) return value;
 			if (value !== null && typeof value === "object" && !isApiNode(value)) return handOutRaw(snap, value);
 			return handOut(prop, value, local);
 		};
