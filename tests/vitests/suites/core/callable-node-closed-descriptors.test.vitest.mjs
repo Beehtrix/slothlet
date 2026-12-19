@@ -79,7 +79,7 @@ const shape = (o) => ({
 const twinOf = (kind) => {
 	const twin =
 		kind === "arrow"
-			? (a) => a
+			? { default: (a) => a }.default
 			: function fnode(a, b) {
 					return a + b;
 				};
@@ -135,8 +135,8 @@ describe.each(configs)("a callable node closed describes its own keys as a plain
 const closerList = Object.entries(closers);
 
 // What a write or a definition does to a closed node and to the same plain function, in sloppy and strict code.
-// The test runner names an anonymous default export; the plain twin has the empty name.
-const named = (value) => (value === "__vite_ssr_export_default__" ? "" : value);
+// The test runner names an anonymous default export; plain Node names it "default", as the twin is.
+const named = (value) => (value === "__vite_ssr_export_default__" ? "default" : value);
 const attempts = (o) => {
 	const out = {};
 	out.setLength = Reflect.set(o, "length", 9);
@@ -269,6 +269,41 @@ describe.each(configs)(
 					await api.shutdown();
 				}
 			});
+		});
+	}
+);
+
+describe.each(configs)(
+	"a node closed with preventExtensions answers the length and name of the function a reload brought ($mode, $runtime)",
+	({ mode, runtime }) => {
+		it("length and name follow the reloaded function", async () => {
+			const dir = path.join(ROOT, "reload-" + mode + "-" + runtime);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(path.join(dir, "fnode.mjs"), FUNCTION_SOURCE);
+			writeFileSync(path.join(dir, "arrow.mjs"), ARROW_SOURCE);
+			writeFileSync(path.join(dir, "logger.mjs"), "export default function log(a, b) {\n\treturn a + b;\n}\nexport const extra = 1;\n");
+			const api = await slothlet({ base: dir, mode, runtime, silent: true });
+			try {
+				await api.logger.extra;
+				const before = { length: api.logger.length, name: api.logger.name };
+				expect(before.length).toBe(2);
+				Object.preventExtensions(api.logger);
+				expect(api.logger.length).toBe(2);
+				const closedName = api.logger.name;
+				expect(closedName).toBe("log");
+				writeFileSync(
+					path.join(dir, "logger.mjs"),
+					"export default function logNew(a, b, c, d) {\n\treturn a + b + c + d;\n}\nexport const extra = 1;\n"
+				);
+				await api.slothlet.api.reload("logger");
+				expect(api.logger.length).toBe(4);
+				expect(api.logger.name).toBe("logNew");
+				expect(Object.getOwnPropertyDescriptor(api.logger, "length").value).toBe(4);
+				expect(Reflect.defineProperty(api.logger, "length", { value: 6 })).toBe(true);
+				expect(api.logger.length).toBe(6);
+			} finally {
+				await api.shutdown();
+			}
 		});
 	}
 );
