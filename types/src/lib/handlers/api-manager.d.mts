@@ -862,29 +862,14 @@ export class ApiManager extends ComponentBase {
      * instance changed since is read from its version for the start, and a member a node of the copy took from a module's
      * object that the instance changed since is written back as it was then.
      *
-     * With an `outer` context (a copy built for a run nested in the run that owns the copied tree), what is carried is
-     * what that tree held as of the nested run's start on the owner's clock (#1281): a node of the tree itself is read
-     * from the version the owner saved for that start, and a member a node of the copy took from a module's object that
-     * the owner changed since is written back as it was then. The instance's nodes a borrowed key holds answer `snap` as
-     * above.
-     *
      * @param {object|Function} fromRoot - The copied tree's root.
      * @param {object|Function} toRoot - The copy's root (this api manager's tree).
      * @param {object|null} fromOwnership - The copied tree's ownership records.
      * @param {object|null} [snap=null] - The snapshot of the run the copy is built for, or null to carry what the tree holds now.
-     * @param {object|null} [builtinSnap=snap] - The snapshot of the run whose own copies of built-ins the copy holds: a
-     *   nested run's, or a run's whose copy carries what the tree holds now, so what its code changes in them stays in it.
-     * @param {{snap: object, owner: object, start: number}|null} [outer=null] - For a copy of a tree a run owns, built
-     *   for a run nested in it: the nested run's snapshot, the owner's, and the nested run's start on the owner's clock
-     *   (see `Slothlet#outerStartOf`).
      * @returns {Promise<void>}
      * @internal
      */
-    carryRuntimeMembers(fromRoot: object | Function, toRoot: object | Function, fromOwnership: object | null, snap?: object | null, builtinSnap?: object | null, outer?: {
-        snap: object;
-        owner: object;
-        start: number;
-    } | null): Promise<void>;
+    carryRuntimeMembers(fromRoot: object | Function, toRoot: object | Function, fromOwnership: object | null, snap?: object | null): Promise<void>;
     /**
      * Write what a full-isolation run's `self` kept before the run had a tree of its own (see `makeRunSelf` in
      * `handlers/unified-wrapper/run`), and what the run's changes made on the instance then (see `noteInstanceChange`

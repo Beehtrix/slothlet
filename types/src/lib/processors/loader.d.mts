@@ -214,30 +214,6 @@ export class Loader extends ComponentBase {
         rootDir?: string | undefined;
     }): Promise<Object>;
     /**
-     * Note that a module is being rebuilt by a reload under a stamp (#1302): a lazy file of it that was imported before
-     * the reload is imported again, under that stamp, when it loads.
-     * @param {string} moduleID - The module reloaded.
-     * @param {number} stamp - The reload's cache bust.
-     * @returns {void}
-     * @public
-     *
-     * @example
-     * loader.noteReload("base", Date.now());
-     */
-    public noteReload(moduleID: string, stamp: number): void;
-    /**
-     * The stamp a reload of the file's module will import it under, when the reload came after this loader's import of
-     * the file (or the file was never imported here).
-     * @param {string} filePath - The path the file was loaded as.
-     * @param {string|null} moduleID - The module the file is loaded for.
-     * @returns {number|null} The stamp, or null when the file's import here is as new as the module's reload.
-     * @public
-     *
-     * @example
-     * loader.reloadStampOf("/app/api/ns/a.mjs", "base"); // 1797200000000
-     */
-    public reloadStampOf(filePath: string, moduleID: string | null): number | null;
-    /**
      * Whether this loader imported a file under a query (#691): the file's own loads, under any mount and across its
      * reloads (the newest {@link Loader.IMPORTED_URLS_PER_FILE}), and not a URL some module wrote out for it.
      * @param {string} filePath - The path the file was loaded as.
@@ -256,14 +232,13 @@ export class Loader extends ComponentBase {
      * @param {string} filePath - The manifest path the file was loaded as.
      * @param {string|null} [moduleID] - A mount: only its copy's URL, when it imported one (two mounts of a folder
      *   import their own copies, and a `blob:` / `data:` URL carries no mount to tell them apart by).
-     * @param {boolean} [exact] - Answer undefined when the mount imported none, instead of every mount's URLs.
      * @returns {Set<string>|undefined} The imported URLs, or undefined when the file was not imported.
      * @public
      *
      * @example
      * loader.importedLocationsFor("rogue.mjs"); // Set { "blob:https://app.test/0c1f…" }
      */
-    public importedLocationsFor(filePath: string, moduleID?: string | null, exact?: boolean): Set<string> | undefined;
+    public importedLocationsFor(filePath: string, moduleID?: string | null): Set<string> | undefined;
     /**
      * Every location this instance imported a leaf from (#601 review): the file, or the URL or compiled copy it
      * was imported as. In Node each carries the instance query, so an untagged copy of one is not the instance's.

@@ -22,14 +22,14 @@ export class OwnershipManager extends ComponentBase {
     moduleToPath: Map<string, Set<string>>;
     /** @type {Map<string, Array<object>>} */
     pathToModule: Map<string, Array<object>>;
-    _unregisteredModules: any;
-    moduleEndpoints: any;
+    _unregisteredModules: Set<any>;
+    moduleEndpoints: Map<any, any>;
     /** @type {Map<string, Set<string>>} */
     moduleMounts: Map<string, Set<string>>;
     /** @type {Map<string, Map<string, string>>} */
     placementModes: Map<string, Map<string, string>>;
-    exportIndex: any;
-    cloneSources: any;
+    exportIndex: Map<any, any>;
+    cloneSources: WeakMap<object, any>;
     /**
      * Index where each value of a freshly loaded module sits in that module's namespace (#484).
      * @param {string} filePath - Absolute path of the loaded file.

@@ -1,16 +1,4 @@
 /**
- * The descriptor of a built-in's own member as slothlet captures it: the registry's snapshot for a brand-family member
- * (the language's own, even while the registry's wrappers are installed), the member as it is for every other one,
- * Part A entry points included.
- * @param {object|Function} host - The built-in holding the member (a registry constructor wrapper names its native).
- * @param {PropertyKey} key - The member's key.
- * @returns {PropertyDescriptor|undefined} The descriptor, or undefined when the host has no such own member.
- * @internal
- * @example
- * capturedDescriptor(Map.prototype, "get").value; // the language's Map.prototype.get
- */
-export function capturedDescriptor(host: object | Function, key: PropertyKey): PropertyDescriptor | undefined;
-/**
  * The source text of a function, by the language's own `Function.prototype.toString` as it was when slothlet loaded.
  * @param {Function} fn - The function.
  * @returns {string} Its source text.
@@ -409,15 +397,74 @@ export function setFrom(list: ArrayLike<unknown>): Set<unknown>;
  */
 export function mapFrom(entries: ArrayLike<ArrayLike<unknown>>): Map<unknown, unknown>;
 /**
- * The realm's builtins registry: the one the first copy of slothlet created (this copy creates it when it is the first),
- * or null when the one on the global is not one this copy can use (it then captures every built-in as it is).
- * @type {object|null}
- * @internal
- * @example
- * import { builtinsRegistry } from "#helpers/intrinsics";
- * builtinsRegistry?.engineOf(fn); // the function a registry wrapper wraps, or fn itself
+ *
+ *	@Project: @cldmv/slothlet
+ *	@Filename: src/lib/helpers/intrinsics.mjs
+ *	@Date: 2026-11-11T10:41:20-08:00 (1794422480)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-11-29T23:33:59-08:00 (1796024039)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
  */
-export const builtinsRegistry: object | null;
+/**
+ * @fileoverview The language's own functions slothlet's handlers call, taken when slothlet loads.
+ *
+ * @description
+ * Module code runs in the same realm as slothlet and can replace a built-in after slothlet has loaded
+ * (`Object.create = …`, `Reflect.get = …`, `globalThis.Proxy = …`). The handlers decide who may read and write what,
+ * so a built-in they look up when a check runs is one a module could have replaced to steer the check. Everything here
+ * is read once, when this file is first evaluated — before any module's code can run — and the handlers call these
+ * references instead of the globals:
+ *
+ * - `Reflect`, `Objects` and `Arrays` hold the static functions of `Reflect`, `Object` and `Array` on frozen objects
+ *   with no prototype. `Reflect` shadows the global of the same name in a file that imports it, so `Reflect.get(…)`
+ *   there is the captured function.
+ * - `NativeProxy` is the `Proxy` constructor itself: a later `globalThis.Proxy = …` is not what the handlers make their
+ *   views with.
+ * - `JSON` and `Math` are frozen copies of those namespaces, shadowing the globals like `Reflect`.
+ * - `functionSource` is `Function.prototype.toString` applied to a function.
+ * - `Map`, `Set`, `WeakMap`, `WeakSet`, `WeakRef`, `Promise` and `Symbol` are those constructors themselves, shadowing
+ *   the globals in a file that imports them: `new Map()`, `value instanceof Promise` and `Symbol.iterator` there use
+ *   the constructor slothlet loaded with, whatever `globalThis.Map` holds by then.
+ * - `Promises` and `Symbols` hold the static functions of `Promise` (bound to it) and `Symbol` on frozen objects with
+ *   no prototype, like `Objects` and `Arrays`.
+ * - `NativeObject` is the `Object` function itself, for `NativeObject(value)`; its static functions are on `Objects`.
+ *   `NativeArray` is the `Array` function itself; its static functions are on `Arrays`.
+ * - `Functions` holds the data members of `Function` (`Functions.prototype`) like `Objects` and `Arrays`.
+ * - `URL` and `URLSearchParams` are those constructors themselves, shadowing the globals like `Map`.
+ * - The other built-ins slothlet uses, under their own names, shadowing the globals like `Map`: `String`, `Boolean`,
+ *   `Number`, `BigInt`, `Date`, `RegExp`, `Error` and the other error constructors, `ArrayBuffer`,
+ *   `SharedArrayBuffer`, `DataView`, the typed arrays, `FinalizationRegistry`, `Iterator`, `Intl` (a frozen copy, like
+ *   `JSON`), `TextDecoder`, `TextEncoder`, `Blob`, `EventTarget`, `MessageChannel`, `CryptoKey`,
+ *   `queueMicrotask`, `structuredClone`, `setTimeout`, `clearTimeout`, `setImmediate`, `decodeURIComponent`, `encodeURIComponent`, `parseInt`, `isNaN`,
+ *   `Buffer` and `navigator`. Their static functions are on `Strings`, `Numbers`, `Dates`, `Errors`, `ArrayBuffers`,
+ *   `Iterators` and `Buffers`.
+ * - `NativeProcess` is the host's `process` object, and `Processes` the functions of it slothlet calls, bound to it.
+ *
+ * This is the one file of slothlet that reads the globals, each as `globalThis.X` when it is evaluated; the lint rule
+ * `slothlet/captured-intrinsics` (tools/ci) reports any other read of a built-in in `src/`. Code elsewhere that has to
+ * reach the current global on purpose (to patch it, or to write where the host points `console`) writes
+ * `globalThis.X`.
+ *
+ * Methods a value inherits (`array.map`, `map.get`, `promise.then`, the iterator a `for…of` asks an array for) are looked
+ * up on the value's prototype when called, and a module can replace them there too. They are taken here as well, each
+ * one called with the value first, on frozen objects with no prototype: `ArrayMethods.push(list, value)`,
+ * `StringMethods.startsWith(text, prefix)`, `MapMethods.get(map, key)`, and the same for the other built-in
+ * prototypes (an accessor such as `Map.prototype.size` is there under its name: `MapMethods.size(map)`). Walking a
+ * `Map` or a `Set` goes through `mapEntries`, `mapKeys`, `mapValues` and `setValues`, whose iterators read nothing a
+ * module can reach; arrays are walked by index. `copyList`, `concatLists`, `mapList` and `filterList` make arrays
+ * without reading `constructor` or `Symbol.species` off the array they start from.
+ * The functions themselves, for code that compares a value against one or hands one to `Reflect.apply`, are on
+ * `PrototypeFunctions`, by built-in (`PrototypeFunctions.Promise.then`, `PrototypeFunctions.Object.valueOf`). The lint
+ * rule reports a member read off a built-in's `prototype` anywhere else in `src/`.
+ *
+ * @module @cldmv/slothlet/helpers/intrinsics
+ * @internal
+ */
 /**
  * The `Object` function, as it was when slothlet loaded, for `NativeObject(value)`. Its static functions are on
  * `Objects`: the function's own members are the ones a module can replace.
@@ -475,9 +522,8 @@ export const Functions: object;
  */
 export const NativeFunction: FunctionConstructor;
 /**
- * `Function.prototype.toString` as it was when slothlet loaded. It is a Part A entry point, so it is taken as it is: a
- * copy that loads while another copy's `toString` wrapper is installed takes that wrapper, which passes slothlet's calls
- * through to what it wraps.
+ * `Function.prototype.toString` itself, as it was when slothlet loaded (the language's own, under any wrapper another
+ * copy of slothlet had installed then).
  * @type {Function}
  * @internal
  * @example
@@ -583,7 +629,14 @@ export const Symbols: SymbolConstructor;
  * import { URL } from "#helpers/intrinsics";
  * const href = new URL("./a.mjs", import.meta.url).href;
  */
-export const URL: any;
+export const URL: {
+    new (url: string | URL, base?: string | URL): URL;
+    prototype: URL;
+    canParse(url: string | URL, base?: string | URL): boolean;
+    createObjectURL(obj: Blob | MediaSource): string;
+    parse(url: string | URL, base?: string | URL): URL | null;
+    revokeObjectURL(url: string): void;
+};
 /**
  * `URL.createObjectURL` and `URL.revokeObjectURL`, as they were when slothlet loaded (absent where the host has none).
  * Unbound: call them with `URL` as `this`.
@@ -604,14 +657,17 @@ export const URLs: {
  * import { URLSearchParams } from "#helpers/intrinsics";
  * new URLSearchParams(query).get("slothlet_instance");
  */
-export const URLSearchParams: any;
+export const URLSearchParams: {
+    new (init?: string[][] | Record<string, string> | string | URLSearchParams): URLSearchParams;
+    prototype: URLSearchParams;
+};
 /**
  * The `String` function, as it was when slothlet loaded. Its static functions are on `Strings`.
  * @internal
  * @example
  * String(value); // the language's own conversion
  */
-export const String: any;
+export const String: StringConstructor;
 /**
  * The static functions of `String` (`fromCharCode`, `fromCodePoint`, `raw`), as they were when slothlet loaded.
  * @type {StringConstructor}
@@ -627,14 +683,14 @@ export const Strings: StringConstructor;
  * @example
  * Boolean(value);
  */
-export const Boolean: any;
+export const Boolean: BooleanConstructor;
 /**
  * The `Number` function, as it was when slothlet loaded. Its static functions and constants are on `Numbers`.
  * @internal
  * @example
  * Number(value);
  */
-export const Number: any;
+export const Number: NumberConstructor;
 /**
  * The static functions and constants of `Number`, as they were when slothlet loaded.
  * @type {NumberConstructor}
@@ -650,14 +706,14 @@ export const Numbers: NumberConstructor;
  * @example
  * BigInt(1);
  */
-export const BigInt: any;
+export const BigInt: BigIntConstructor;
 /**
  * The `Date` constructor, as it was when slothlet loaded. `Date.now` and the other static functions are on `Dates`.
  * @internal
  * @example
  * new Date(time);
  */
-export const Date: any;
+export const Date: DateConstructor;
 /**
  * The static functions of `Date` (`now`, `parse`, `UTC`), as they were when slothlet loaded.
  * @type {DateConstructor}
@@ -673,7 +729,7 @@ export const Dates: DateConstructor;
  * @example
  * new RegExp(pattern, "u");
  */
-export const RegExp: any;
+export const RegExp: RegExpConstructor;
 /**
  * The `Error` constructor, as it was when slothlet loaded: the realm's own, which the engine reads `stackTraceLimit` and
  * `prepareStackTrace` from. `class SlothletError extends Error` extends this one. `Error.captureStackTrace` and
@@ -683,7 +739,7 @@ export const RegExp: any;
  * import { Error } from "#helpers/intrinsics";
  * throw new Error("message");
  */
-export const Error: any;
+export const Error: ErrorConstructor;
 /**
  * `Error.captureStackTrace` and `Error.isError` (where the engine has them), as they were when slothlet loaded.
  * @type {object}
@@ -699,56 +755,56 @@ export const Errors: object;
  * @example
  * new EvalError("message");
  */
-export const EvalError: any;
+export const EvalError: EvalErrorConstructor;
 /**
  * The `RangeError` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new RangeError("message");
  */
-export const RangeError: any;
+export const RangeError: RangeErrorConstructor;
 /**
  * The `ReferenceError` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new ReferenceError("message");
  */
-export const ReferenceError: any;
+export const ReferenceError: ReferenceErrorConstructor;
 /**
  * The `SyntaxError` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new SyntaxError("message");
  */
-export const SyntaxError: any;
+export const SyntaxError: SyntaxErrorConstructor;
 /**
  * The `TypeError` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new TypeError("message");
  */
-export const TypeError: any;
+export const TypeError: TypeErrorConstructor;
 /**
  * The `URIError` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new URIError("message");
  */
-export const URIError: any;
+export const URIError: URIErrorConstructor;
 /**
  * The `AggregateError` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new AggregateError("message");
  */
-export const AggregateError: any;
+export const AggregateError: AggregateErrorConstructor;
 /**
  * The `ArrayBuffer` constructor, as it was when slothlet loaded. `ArrayBuffer.isView` is on `ArrayBuffers`.
  * @internal
  * @example
  * new ArrayBuffer(8);
  */
-export const ArrayBuffer: any;
+export const ArrayBuffer: ArrayBufferConstructor;
 /**
  * The static functions of `ArrayBuffer` (`isView`), as they were when slothlet loaded.
  * @type {object}
@@ -764,91 +820,91 @@ export const ArrayBuffers: object;
  * @example
  * typeof SharedArrayBuffer === "function";
  */
-export const SharedArrayBuffer: any;
+export const SharedArrayBuffer: SharedArrayBufferConstructor;
 /**
  * The `DataView` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new DataView(buffer);
  */
-export const DataView: any;
+export const DataView: DataViewConstructor;
 /**
  * The `Int8Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Int8Array(8);
  */
-export const Int8Array: any;
+export const Int8Array: Int8ArrayConstructor;
 /**
  * The `Uint8Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Uint8Array(8);
  */
-export const Uint8Array: any;
+export const Uint8Array: Uint8ArrayConstructor;
 /**
  * The `Uint8ClampedArray` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Uint8ClampedArray(8);
  */
-export const Uint8ClampedArray: any;
+export const Uint8ClampedArray: Uint8ClampedArrayConstructor;
 /**
  * The `Int16Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Int16Array(8);
  */
-export const Int16Array: any;
+export const Int16Array: Int16ArrayConstructor;
 /**
  * The `Uint16Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Uint16Array(8);
  */
-export const Uint16Array: any;
+export const Uint16Array: Uint16ArrayConstructor;
 /**
  * The `Int32Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Int32Array(8);
  */
-export const Int32Array: any;
+export const Int32Array: Int32ArrayConstructor;
 /**
  * The `Uint32Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Uint32Array(8);
  */
-export const Uint32Array: any;
+export const Uint32Array: Uint32ArrayConstructor;
 /**
  * The `Float32Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Float32Array(8);
  */
-export const Float32Array: any;
+export const Float32Array: Float32ArrayConstructor;
 /**
  * The `Float64Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new Float64Array(8);
  */
-export const Float64Array: any;
+export const Float64Array: Float64ArrayConstructor;
 /**
  * The `BigInt64Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new BigInt64Array(8);
  */
-export const BigInt64Array: any;
+export const BigInt64Array: BigInt64ArrayConstructor;
 /**
  * The `BigUint64Array` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new BigUint64Array(8);
  */
-export const BigUint64Array: any;
+export const BigUint64Array: BigUint64ArrayConstructor;
 /**
  * The shape of the `Float16Array` constructor, which the declaration build's library does not know: the same members
  * as `Float32ArrayConstructor` (its instances are typed arrays over numbers).
@@ -869,7 +925,7 @@ export const Float16Array: Float16ArrayConstructor | undefined;
  * @example
  * new FinalizationRegistry(cleanup);
  */
-export const FinalizationRegistry: any;
+export const FinalizationRegistry: FinalizationRegistryConstructor;
 /**
  * The shape of the `Iterator` constructor, which the declaration build's library does not know: the members slothlet
  * reads (`Iterator.prototype`, `Iterator.from`).
@@ -912,35 +968,50 @@ export const Intl: typeof globalThis.Intl;
  * @example
  * new TextDecoder().decode(bytes);
  */
-export const TextDecoder: any;
+export const TextDecoder: {
+    new (label?: string, options?: TextDecoderOptions): TextDecoder;
+    prototype: TextDecoder;
+};
 /**
  * The `TextEncoder` constructor, as it was when slothlet loaded.
  * @internal
  * @example
  * new TextEncoder().encode(text);
  */
-export const TextEncoder: any;
+export const TextEncoder: {
+    new (): TextEncoder;
+    prototype: TextEncoder;
+};
 /**
  * The `Blob` constructor, or undefined where the host has none, as it was when slothlet loaded.
  * @internal
  * @example
  * new Blob([text]);
  */
-export const Blob: any;
+export const Blob: {
+    new (blobParts?: BlobPart[], options?: BlobPropertyBag): Blob;
+    prototype: Blob;
+};
 /**
  * The `EventTarget` constructor, or undefined where the host has none, as it was when slothlet loaded.
  * @internal
  * @example
  * EventTarget.prototype.addEventListener;
  */
-export const EventTarget: any;
+export const EventTarget: {
+    new (): EventTarget;
+    prototype: EventTarget;
+};
 /**
  * The `MessageChannel` constructor, or undefined where the host has none, as it was when slothlet loaded.
  * @internal
  * @example
  * new MessageChannel();
  */
-export const MessageChannel: any;
+export const MessageChannel: {
+    new (): MessageChannel;
+    prototype: MessageChannel;
+};
 /**
  * The Web Crypto `CryptoKey` constructor, as it was when slothlet loaded, or undefined where the host has none.
  * @internal
@@ -948,7 +1019,10 @@ export const MessageChannel: any;
  * import { CryptoKey } from "#helpers/intrinsics";
  * typeof CryptoKey === "function";
  */
-export const CryptoKey: any;
+export const CryptoKey: {
+    new (): CryptoKey;
+    prototype: CryptoKey;
+};
 /**
  * `queueMicrotask`, as it was when slothlet loaded: the host's own, under none of the boundary patches.
  * @internal
@@ -956,7 +1030,7 @@ export const CryptoKey: any;
  * import { queueMicrotask } from "#helpers/intrinsics";
  * queueMicrotask(() => settle());
  */
-export const queueMicrotask: any;
+export const queueMicrotask: typeof globalThis.queueMicrotask;
 /**
  * `structuredClone`, as it was when slothlet loaded: the host's own, under none of the boundary patches.
  * @internal
@@ -964,7 +1038,7 @@ export const queueMicrotask: any;
  * import { structuredClone } from "#helpers/intrinsics";
  * structuredClone({ a: 1 });
  */
-export const structuredClone: any;
+export const structuredClone: typeof globalThis.structuredClone;
 /**
  * `setTimeout`, as it was when slothlet loaded: the host's own, under none of the boundary patches.
  * @internal
@@ -972,7 +1046,7 @@ export const structuredClone: any;
  * import { setTimeout } from "#helpers/intrinsics";
  * setTimeout(run, 0);
  */
-export const setTimeout: any;
+export const setTimeout: typeof globalThis.setTimeout;
 /**
  * `clearTimeout`, as it was when slothlet loaded: the host's own, under none of the boundary patches.
  * @internal
@@ -980,7 +1054,7 @@ export const setTimeout: any;
  * import { setTimeout, clearTimeout } from "#helpers/intrinsics";
  * clearTimeout(setTimeout(run, 1000));
  */
-export const clearTimeout: any;
+export const clearTimeout: typeof globalThis.clearTimeout;
 /**
  * The shape of `setImmediate`, which the declaration build's library does not know: it takes a callback and the
  * arguments to hand it, and answers the handle.
@@ -1002,28 +1076,28 @@ export const setImmediate: ImmediateScheduler | undefined;
  * @example
  * decodeURIComponent("%20"); // " "
  */
-export const decodeURIComponent: any;
+export const decodeURIComponent: typeof globalThis.decodeURIComponent;
 /**
  * `encodeURIComponent`, as it was when slothlet loaded.
  * @internal
  * @example
  * encodeURIComponent(" "); // "%20"
  */
-export const encodeURIComponent: any;
+export const encodeURIComponent: typeof globalThis.encodeURIComponent;
 /**
  * `parseInt`, as it was when slothlet loaded.
  * @internal
  * @example
  * parseInt("ff", 16); // 255
  */
-export const parseInt: any;
+export const parseInt: typeof globalThis.parseInt;
 /**
  * `isNaN`, as it was when slothlet loaded.
  * @internal
  * @example
  * isNaN(value);
  */
-export const isNaN: any;
+export const isNaN: typeof globalThis.isNaN;
 /**
  * The members of the host's `process` object that slothlet reads where they are used.
  * @typedef {object} HostProcess
@@ -1101,7 +1175,7 @@ export const Buffers: object;
  * import { navigator } from "#helpers/intrinsics";
  * navigator?.languages;
  */
-export const navigator: any;
+export const navigator: Navigator;
 /**
  * The methods of `Array.prototype`, as they were when slothlet loaded, each taking the array first.
  * `map`, `filter`, `slice`, `splice`, `concat`, `flat` and `flatMap` read the array's `constructor` to make their
@@ -1391,50 +1465,6 @@ export const ObjectProtoSetter: (this: object, arg1: (object | null)) => void;
  */
 export const NativeArray: ArrayConstructor;
 /**
- * An iterator over one the language made, stepping it with the `next` taken at load. Its prototype is frozen and has
- * no prototype of its own, so `for…of` over it reads `Symbol.iterator`, `next` and `return` off this class only.
- * Exported so the declaration emit of a module whose exported capture reads its frames through it can name it.
- */
-export class SafeIterator {
-    [x: number]: () => SafeIterator;
-    /**
-     * @param {object} iterator - The iterator the language made.
-     * @param {Function} next - Its `next`, taking the iterator first.
-     * @param {Function|null} [stop] - Its `return`, taking the iterator first, where stopping early must close it.
-     * @param {Function|null} [raise] - Its `throw`, taking the iterator first, for a generator `yield*` hands a throw to.
-     */
-    constructor(iterator: object, next: Function, stop?: Function | null, raise?: Function | null);
-    /**
-     * Throw into the generator, as `yield*` does when the generator delegating to it is thrown into. An iterator with no
-     * `throw` of its own is closed and the error is a `TypeError`, as the language does for one.
-     * @param {unknown} error - What is thrown.
-     * @returns {{value: unknown, done: boolean}} The step the generator takes.
-     */
-    throw(error: unknown): {
-        value: unknown;
-        done: boolean;
-    };
-    /**
-     * The next step.
-     * @returns {{value: unknown, done: boolean}} The step.
-     */
-    next(): {
-        value: unknown;
-        done: boolean;
-    };
-    /**
-     * Stop early, closing a generator.
-     * @param {unknown} [value] - The value to finish with.
-     * @returns {{value: unknown, done: boolean}} The last step.
-     */
-    return(value?: unknown): {
-        value: unknown;
-        done: boolean;
-    };
-    #private;
-}
-declare const SafePromise_base: any;
-/**
  * The promise slothlet makes for its own waits: a `Promise` whose `constructor`, `then`, `catch` and `finally` are its
  * own frozen members (the language's own functions, taken at load) and whose `Symbol.species` is itself. Awaiting one, or
  * calling the captured `then` on one, reads only those, never a member module code can put on `Promise.prototype` or
@@ -1444,8 +1474,8 @@ declare const SafePromise_base: any;
  * import { SafePromise } from "#helpers/intrinsics";
  * const settled = new SafePromise((resolve) => resolve());
  */
-export class SafePromise extends SafePromise_base {
-    [x: string]: any;
+export class SafePromise extends Promise<any> {
+    constructor(executor: (resolve: (value: any) => void, reject: (reason?: any) => void) => void);
 }
 /**
  * The shape of the `Float16Array` constructor, which the declaration build's library does not know: the same members

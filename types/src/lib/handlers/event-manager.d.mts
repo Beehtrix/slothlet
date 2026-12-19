@@ -9,7 +9,7 @@ export const DELIVERY_REASONS: Readonly<{
     DENIED: "denied";
 }>;
 export class EventManager extends ComponentBase {
-    [x: number]: () => EventManager;
+    [x: symbol]: () => EventManager;
     /**
      * Where this component mounts on the Slothlet instance (`slothlet.handlers.eventManager`).
      * @type {string}

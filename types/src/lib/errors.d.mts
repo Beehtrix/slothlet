@@ -1,10 +1,8 @@
-declare const SlothletError_base: any;
 /**
  * Custom error class for Slothlet-specific errors with details and i18n
  * @public
  */
-export class SlothletError extends SlothletError_base {
-    [x: string]: any;
+export class SlothletError extends Error {
     /**
      * Renders a thrown value for message interpolation.
      *
@@ -21,21 +19,11 @@ export class SlothletError extends SlothletError_base {
      * @param {unknown} [options.cause] - What was originally thrown. Not necessarily an `Error`: application code may
      *   throw a structured payload, a string, or any other value, and all of them are rendered into the message (as
      *   `details.error`) and chained as the standard `cause`. Only `null`/`undefined` mean "no cause".
-     * @param {string} [options.hint] - A hint key of the throw's own, beside `cause` (#1358): a literal `HINT_<KEY>`
-     *   the locales carry, used as the hint instead of the cause-detected or `HINT_<code>` one, for when the code's
-     *   own hint is about the wrong thing — a throw whose argument is an api path takes the path sentence there.
      * @public
      */
     constructor(code: string, details?: Object, options?: {
         cause?: unknown;
-        hint?: string | undefined;
     });
-    name: string;
-    /**
-     * Custom string representation
-     * @returns {string} Formatted error string
-     */
-    toString(): string;
     /**
      * JSON form: name, code, message and the translated hint (details are left out for a cleaner display).
      * @returns {Object} Simplified error object
@@ -96,5 +84,4 @@ export class SlothletWarning {
      */
     toString(): string;
 }
-export {};
 //# sourceMappingURL=errors.d.mts.map
