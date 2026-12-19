@@ -177,6 +177,7 @@ describe.each(configs)("a module's self answers for a function root's prototype 
 				await api.helper;
 				const twin = TWINS.function();
 				expect(shape(api)).toEqual(shape(twin));
+				expect(await api.probe.describe()).toEqual(shape(twin));
 				expect(await api.probe.keys()).toBe(true);
 				expect(await api.probe.remove()).toBe(Reflect.deleteProperty(twin, "prototype"));
 				expect(shape(api)).toEqual(shape(twin));

@@ -338,20 +338,46 @@ function runtimeTraps(contextManager, runtime) {
 			if (prop === "toJSON" && value === undefined && typeof ctx.self !== "function") return selfToJSON;
 			return selfMember(prop, value, resolved);
 		},
-		ownKeys() {
+		ownKeys(target) {
 			const ctx = current(null);
 			if (!ctx) return [];
-			return Reflect.ownKeys(ctx.self);
+			const keys = Reflect.ownKeys(ctx.self);
+			// A `prototype` the target holds fixed is listed whatever the root is now (proxy invariant).
+			if (Reflect.getOwnPropertyDescriptor(target, "prototype")?.configurable === false && !ArrayMethods.includes(keys, "prototype")) {
+				listPush(keys, "prototype");
+			}
+			return keys;
 		},
 		has(_, prop) {
 			const ctx = current(null);
 			if (!ctx) return false;
 			return prop in ctx.self;
 		},
-		getOwnPropertyDescriptor(_, prop) {
+		getOwnPropertyDescriptor(target, prop) {
 			const ctx = current(null);
 			if (!ctx) return undefined;
 			const desc = Reflect.getOwnPropertyDescriptor(ctx.self, prop);
+			// A function root's `prototype` is held fixed (non-configurable) by the api root, and is described so here: the
+			// target holds it fixed from the first description, as the root's own does (#1656).
+			if (prop === "prototype" && desc && "value" in desc && desc.configurable === false && desc.writable === true) {
+				if (!Reflect.getOwnPropertyDescriptor(target, prop) && Reflect.isExtensible(target)) {
+					Reflect.defineProperty(target, prop, {
+						__proto__: null,
+						value: undefined,
+						writable: true,
+						enumerable: false,
+						configurable: false
+					});
+				}
+				if (Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) {
+					return { __proto__: null, ...desc, value: selfMember(prop, desc.value) };
+				}
+			}
+			// A fixed `prototype` the target holds stays described when the root is another kind after a reload.
+			if (!desc && prop === "prototype") {
+				const held = Reflect.getOwnPropertyDescriptor(target, prop);
+				if (held && held.configurable === false) return held;
+			}
 			// If the property exists on ctx.self, return a descriptor that's always configurable
 			// to avoid proxy invariant violations (since the proxy target is an empty object)
 			if (desc) {

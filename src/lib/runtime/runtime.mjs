@@ -41,7 +41,7 @@ import { internals as frameworkInternalsInternals } from "#handlers/framework-in
 import { internals as sharedValuesInternals } from "#handlers/shared-values";
 // This module's own namespace, recorded below as made by no module.
 import * as runtimeNamespace from "./runtime.mjs";
-import { Reflect, NativeProxy, Objects, Symbols } from "#helpers/intrinsics";
+import { Reflect, NativeProxy, Objects, Symbols, ArrayMethods, listPush } from "#helpers/intrinsics";
 import { internals as brandRecordInternals } from "#handlers/unified-wrapper/brand-record";
 import { internals as instanceImportsInternals } from "#helpers/instance-imports";
 // Both runtime modules, imported statically: nothing in slothlet's graph awaits at its top level (#1034). Each is read
@@ -151,17 +151,37 @@ const selfTraps = {
 		const runtime = getCurrentRuntime();
 		return runtime.self[prop];
 	},
-	ownKeys() {
+	ownKeys(target) {
 		const runtime = getCurrentRuntime();
-		return Reflect.ownKeys(runtime.self);
+		const keys = Reflect.ownKeys(runtime.self);
+		// A `prototype` the target holds fixed is listed whatever the root is now (proxy invariant).
+		if (Reflect.getOwnPropertyDescriptor(target, "prototype")?.configurable === false && !ArrayMethods.includes(keys, "prototype"))
+			listPush(keys, "prototype");
+		return keys;
 	},
 	has(_, prop) {
 		const runtime = getCurrentRuntime();
 		return prop in runtime.self;
 	},
-	getOwnPropertyDescriptor(_, prop) {
+	getOwnPropertyDescriptor(target, prop) {
 		const runtime = getCurrentRuntime();
 		const desc = Reflect.getOwnPropertyDescriptor(runtime.self, prop);
+		// A function root's `prototype` is held fixed (non-configurable): the target holds it fixed too and it is described so (#1656).
+		if (prop === "prototype") {
+			const held = Reflect.getOwnPropertyDescriptor(target, prop);
+			if (desc && "value" in desc && desc.configurable === false && desc.writable === true) {
+				if (!held && Reflect.isExtensible(target)) {
+					Reflect.defineProperty(target, prop, {
+						__proto__: null,
+						value: undefined,
+						writable: true,
+						enumerable: false,
+						configurable: false
+					});
+				}
+				if (Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) return desc;
+			} else if (!desc && held && held.configurable === false) return held;
+		}
 		// If the property exists, return a descriptor that's always configurable
 		// to avoid proxy invariant violations (since the proxy target is an empty object)
 		if (desc) {
