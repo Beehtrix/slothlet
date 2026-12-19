@@ -48,6 +48,16 @@ const CLASS_SOURCE = `export default class Klass {
 export const extra = 1;
 `;
 
+const BARE_SOURCE = `export default function bare(a, b) {
+	return a + b;
+}
+`;
+const GENERATOR_SOURCE = `export default function* gen() {
+	yield 1;
+}
+export const extra = 1;
+`;
+
 const configs = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));
 
 const closers = {
@@ -122,6 +132,8 @@ beforeAll(() => {
 	mkdirSync(BASE, { recursive: true });
 	writeFileSync(path.join(BASE, "fnode.mjs"), FUNCTION_SOURCE);
 	writeFileSync(path.join(BASE, "klass.mjs"), CLASS_SOURCE);
+	writeFileSync(path.join(BASE, "bare.mjs"), BARE_SOURCE);
+	writeFileSync(path.join(BASE, "gen.mjs"), GENERATOR_SOURCE);
 });
 
 afterAll(() => {
@@ -176,6 +188,74 @@ describe.each(configs)(
 						await api.shutdown();
 					}
 				});
+			}
+		});
+	}
+);
+
+const prototypeOutcome = (o) => {
+	const out = {};
+	out.delete = Reflect.deleteProperty(o, "prototype");
+	out.strictDelete = (() => {
+		"use strict";
+		try {
+			delete o.prototype;
+			return "no throw";
+		} catch (error) {
+			return error.constructor.name;
+		}
+	})();
+	return out;
+};
+const prototypeRedefine = (o) => {
+	const out = {};
+	out.configurable = Reflect.defineProperty(o, "prototype", { configurable: true });
+	out.enumerable = Reflect.defineProperty(o, "prototype", { enumerable: true });
+	out.value = Reflect.defineProperty(o, "prototype", { value: {} });
+	return out;
+};
+const prototypeTwins = {
+	fnode: () =>
+		function fnode(a, b) {
+			return a + b;
+		},
+	bare: () =>
+		function bare(a, b) {
+			return a + b;
+		},
+	gen: () =>
+		function* gen() {
+			yield 1;
+		}
+};
+
+const permissionAxes = [
+	["permissions off", {}],
+	["permissions on", { permissions: { mode: "on" } }]
+];
+
+describe.each(configs)(
+	"a function node's own prototype before it is described is a plain function's ($mode, $runtime)",
+	({ mode, runtime }) => {
+		describe.each(permissionAxes)("%s", (_label, extra) => {
+			for (const name of Object.keys(prototypeTwins)) {
+				for (const [opName, op] of [
+					["delete", prototypeOutcome],
+					["redefine", prototypeRedefine]
+				]) {
+					it(`${name}: ${opName} with no describe first`, async () => {
+						const api = await slothlet({ base: BASE, mode, runtime, silent: true, ...extra });
+						try {
+							const twin = prototypeTwins[name]();
+							expect(op(api[name])).toEqual(op(twin));
+							expect(Object.getOwnPropertyDescriptor(api[name], "prototype")?.configurable).toBe(
+								Object.getOwnPropertyDescriptor(twin, "prototype")?.configurable
+							);
+						} finally {
+							await api.shutdown();
+						}
+					});
+				}
 			}
 		});
 	}
