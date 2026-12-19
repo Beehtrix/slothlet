@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T06:40:13-08:00 (1797604813)
+ *	@Last modified time: 2026-12-19T14:15:34-08:00 (1797718534)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -308,12 +308,14 @@ const SCOPE_ENTRY_AMBIENT = new WeakMap();
 /**
  * The storage the entry tokens live in: a token is entered inside the resource's scope as the entry starts (see
  * {@link enterEntryToken}), so it is visible to the entry's own extent and to everything its code schedules, and to
- * nothing else — a later entry of the same resource enters the resource's scope without one. Null where the platform
- * has no `AsyncLocalStorage`; no platform has `AsyncResource` without it (see {@link wrapScopeEntry}).
+ * nothing else — a later entry of the same resource enters the resource's scope without one. Made by
+ * {@link wrapScopeEntry} as the first instance on the async runtime starts, so a process that runs only the live
+ * runtime makes no `AsyncLocalStorage`. Null until then, and where the platform has no `AsyncLocalStorage`; no platform
+ * has `AsyncResource` without it.
  * @type {AsyncLocalStorage|null}
  * @private
  */
-const SCOPE_ENTRY_TOKEN_STORE = AsyncLocalStorage === null ? null : new AsyncLocalStorage();
+let SCOPE_ENTRY_TOKEN_STORE = null;
 
 /**
  * Whether {@link AsyncContextManager#openStore} has put the ambient-capture wrapper over
@@ -370,17 +372,20 @@ function enterEntryToken(token) {
  * the token in the entered scope (see {@link SCOPE_ENTRY_AMBIENT}), so only the entry's extent resolves it. An entry
  * with no store around it records nothing and passes through unchanged, so it never carries an earlier entry's run.
  * Everything else passes through unchanged too — the entered callback sees the resource's own async context exactly as
- * Node runs it, so the maker's own code keeps its pin (#1524). The wrapper's and the entered wrapper's frames are
- * framework files', which the frame walk skips, so telling by frames reads the same stack as before.
+ * Node runs it, so the maker's own code keeps its pin (#1524). Both functions stand for the built-in they wrap: their
+ * names start `slothlet_asBuiltin`, so the frame walk passes their frames over as it passes over a built-in's (see
+ * `runtime_siteFrames` in `handlers/frame-placement`), and telling by frames reads the same stack as with Node's own
+ * method. The wrapper still answers `name` as `runInAsyncScope`, as Node's method does.
  * @param {AsyncContextManager} manager - The manager whose store reads the ambient.
  * @returns {void}
  * @private
  */
 function wrapScopeEntry(manager) {
-	if (scopeEntryWrapped || AsyncResource === null || SCOPE_ENTRY_TOKEN_STORE === null) return;
+	if (scopeEntryWrapped || AsyncResource === null || AsyncLocalStorage === null) return;
 	const below = AsyncResource.prototype.runInAsyncScope;
 	if (typeof below !== "function") return;
-	const wrapped = function runInAsyncScope(fn, thisArg, ...args) {
+	if (SCOPE_ENTRY_TOKEN_STORE === null) SCOPE_ENTRY_TOKEN_STORE = new AsyncLocalStorage();
+	const wrapped = function slothlet_asBuiltin_runInAsyncScope(fn, thisArg, ...args) {
 		let token = null;
 		if (manager.store !== null) {
 			try {
@@ -394,7 +399,7 @@ function wrapScopeEntry(manager) {
 			}
 		}
 		if (token === null) return Reflect.apply(below, this, concatLists([fn, thisArg], args));
-		const entered = function (...enteredArgs) {
+		const entered = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
 			const restore = enterEntryToken(token);
 			try {
 				return Reflect.apply(fn, thisArg, enteredArgs);
@@ -404,6 +409,9 @@ function wrapScopeEntry(manager) {
 		};
 		return Reflect.apply(below, this, concatLists([entered, thisArg], args));
 	};
+	// Answered by a getter: a `name` data property would be the name V8 gives the wrapper's frames, which the frame walk
+	// reads to pass them over.
+	Objects.defineProperty(wrapped, "name", { __proto__: null, get: () => "runInAsyncScope", configurable: true });
 	try {
 		AsyncResource.prototype.runInAsyncScope = wrapped;
 	} catch {

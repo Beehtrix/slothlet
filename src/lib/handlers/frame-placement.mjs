@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T17:48:29-08:00 (1797644909)
+ *	@Last modified time: 2026-12-19T14:15:35-08:00 (1797718535)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -838,8 +838,10 @@ function* runtime_siteFrames(callSites, lean, skip = 0, stop = Infinity) {
 		const sourceURL = site.getScriptNameOrSourceURL?.() ?? null;
 		const fileName = site.getFileName?.() ?? null;
 		const location = sourceURL ?? fileName;
-		// A registry wrapper's frame stands for the built-in member it wraps: passed over as a builtin's is (MF-1).
-		const builtinWrapper = Boolean(location) && isRegistryPath(runtime_comparableLocation(location).path);
+		// A registry wrapper's frame stands for the built-in member it wraps: passed over as a builtin's is (MF-1). So does
+		// a frame of slothlet's own wrapper over a built-in member (see runtime_standsForBuiltin).
+		const locatedPath = location ? runtime_comparableLocation(location).path : null;
+		const builtinWrapper = locatedPath !== null && (isRegistryPath(locatedPath) || runtime_standsForBuiltin(site, locatedPath));
 		if (skip > 0) {
 			// A frame the walk would yield, passed over: whether a site has a location (or an eval origin) alone says that.
 			if (!builtinWrapper && (location || (site.isEval?.() && String(site.getEvalOrigin?.() ?? "")))) {
@@ -907,8 +909,36 @@ function* runtime_siteFrames(callSites, lean, skip = 0, stop = Infinity) {
  */
 function runtime_isBuiltinSite(site) {
 	const location = site.getScriptNameOrSourceURL?.() ?? site.getFileName?.();
-	if (location) return isRegistryPath(runtime_comparableLocation(location).path);
+	if (location) {
+		const path = runtime_comparableLocation(location).path;
+		return isRegistryPath(path) || runtime_standsForBuiltin(site, path);
+	}
 	return !site.isEval?.();
+}
+
+/**
+ * The name prefix of slothlet's own wrappers over a built-in member that stand for the member they wrap (the async
+ * runtime's `AsyncResource.prototype.runInAsyncScope()` wrapper and the function it enters the scope with, see
+ * `wrapScopeEntry` in `handlers/context-async`).
+ * @type {string}
+ * @private
+ */
+const AS_BUILTIN_PREFIX = "slothlet_asBuiltin";
+
+/**
+ * Whether a V8 call site is a frame of slothlet's own wrapper over a built-in member: a function of slothlet's own files
+ * whose name starts {@link AS_BUILTIN_PREFIX}. It runs for the built-in it wraps and acts for no one more than that
+ * built-in does, so its frame is passed over as a built-in's is: the frames around it read as they would around the
+ * built-in alone.
+ * @param {object} site - A V8 call site.
+ * @param {string} path - The site's comparable path.
+ * @returns {boolean} True for such a frame.
+ * @private
+ */
+function runtime_standsForBuiltin(site, path) {
+	if (!StringMethods.startsWith(path, FRAMEWORK_PREFIX)) return false;
+	const name = site.getFunctionName?.();
+	return typeof name === "string" && StringMethods.startsWith(name, AS_BUILTIN_PREFIX);
 }
 
 /**
