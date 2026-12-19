@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T08:53:28-08:00 (1797094408)
+ *	@Last modified time: 2026-12-18T23:33:41-08:00 (1797665621)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4733,7 +4733,7 @@ function runtime_fileModuleOf(leaves) {
  * const loading = createModuleLoad(slothlet, "/app/api/sync.mjs", null);
  * loading.wrapper(); // null while the file loads, then the node at `sync`
  */
-function createModuleLoad(slothlet, filePath, moduleID) {
+function createModuleLoad(slothlet, filePath, moduleID, reload = null) {
 	// The instance, weakly, until it shuts down (see releaseModuleLoads): the load outlives it wherever Node keeps the
 	// file's module, which is for as long as the process runs, so the load lets go of it then, and an instance dropped
 	// without shutting down is collected all the same.
@@ -4774,6 +4774,8 @@ function createModuleLoad(slothlet, filePath, moduleID) {
 		},
 		filePath,
 		moduleID: moduleID ?? null,
+		// The stamp this load's import was made under (a reload's), or null: tells two loads of one file apart.
+		reload: reload === null || reload === undefined ? null : String(reload),
 		// The context the instance runs in now: a reload moves it to a new ID once that ID's context is set up.
 		instanceID() {
 			const instance = ownerNow();
@@ -4919,16 +4921,18 @@ function recordInstanceBoundApi(boundApi, slothlet) {
  * imports the file from the URL its resolver gives, so a frame there names the URL and never the path the load holds.
  * @param {{slothlet: object, filePath: string, moduleID: string|null}} loading - The pending load.
  * @param {string} path - The frame's path, in comparable form.
- * @returns {boolean} True when the load is of that file.
+ * @returns {"path"|"location"|false} "path" when the path the load was started with names the file, "location" when
+ *   only a location the loader imported it from does, false when the load is of another file.
  * @private
  * @example
- * runtime_loadIsAtPath(loading, "http://app.test/api/y/item.mjs"); // true while `y/item.mjs` loads from that URL
+ * runtime_loadIsAtPath(loading, "http://app.test/api/y/item.mjs"); // "location" while `y/item.mjs` loads from that URL
  */
 function runtime_loadIsAtPath(loading, path) {
-	if (toComparablePath(loading.filePath) === path || runtime_realComparablePath(loading.filePath) === path) return true;
-	const imported = loading.slothlet?.processors?.loader?.importedLocationsFor?.(loading.filePath, loading.moduleID);
+	if (toComparablePath(loading.filePath) === path || runtime_realComparablePath(loading.filePath) === path) return "path";
+	// Exactly this load's mount: a file another mount imported is not this load's module.
+	const imported = loading.slothlet?.processors?.loader?.importedLocationsFor?.(loading.filePath, loading.moduleID, true);
 	if (!imported?.size) return false;
-	for (const location of setValues(imported)) if (toComparablePath(location) === path) return true;
+	for (const location of setValues(imported)) if (toComparablePath(location) === path) return "location";
 	return false;
 }
 
@@ -4964,14 +4968,31 @@ function loadOnStack(loads) {
 		const tag = runtime_frameInstanceTag(frame.line);
 		const mount = runtime_frameModuleTag(frame.line);
 		const sameInstance = [];
+		const atPath = [];
+		let byPathOnly = true;
 		for (const loading of setValues(loads)) {
 			const family = loading.slothlet?.instanceID;
 			if (tag && family !== tag) continue;
-			if (runtime_loadIsAtPath(loading, frame.path)) {
-				if (!mount || !loading.moduleID || loading.moduleID === mount) return loading;
+			const at = runtime_loadIsAtPath(loading, frame.path);
+			if (at) {
+				if (!mount || !loading.moduleID || loading.moduleID === mount) {
+					listPush(atPath, loading);
+					if (at === "location") byPathOnly = false;
+				}
 				continue;
 			}
 			if (tag) listPush(sameInstance, loading);
+		}
+		if (atPath.length) {
+			// A frame with no instance tag (a `blob:` or `data:` URL the resolver gave) names a location of any instance:
+			// it tells a load only when exactly one load is of it.
+			if (tag || byPathOnly || atPath.length === 1) {
+				if (atPath.length === 1) return atPath[0];
+				// Several loads of one file pending across a reload: the one whose import carries the frame's stamp.
+				const stamp = runtime_frameReloadStamp(frame.line);
+				const own = stamp === null ? [] : filterList(atPath, (loading) => loading.reload === stamp);
+				return own.length ? own[0] : atPath[0];
+			}
 		}
 		if (!sameInstance.length) return null;
 		// A helper copy loaded for one api file (`helpers: "module"`) is evaluated by that file's load.

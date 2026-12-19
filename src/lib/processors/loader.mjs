@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-11T18:00:43-08:00 (1797040843)
+ *	@Last modified time: 2026-12-18T23:34:08-08:00 (1797665648)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -688,7 +688,7 @@ export class Loader extends ComponentBase {
 		const contextManager = this.slothlet.contextManager;
 		if (typeof contextManager?.runModuleLoad !== "function")
 			return this.#loadModuleFile(filePath, instanceID, moduleID, cacheBust, copyFrom, runSeal);
-		return contextManager.runModuleLoad(createModuleLoad(this.slothlet, filePath, moduleID), () =>
+		return contextManager.runModuleLoad(createModuleLoad(this.slothlet, filePath, moduleID, cacheBust), () =>
 			this.#loadModuleFile(filePath, instanceID, moduleID, cacheBust, copyFrom, runSeal)
 		);
 	}
