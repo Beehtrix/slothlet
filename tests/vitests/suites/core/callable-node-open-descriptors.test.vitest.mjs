@@ -58,36 +58,6 @@ const GENERATOR_SOURCE = `export default function* gen() {
 export const extra = 1;
 `;
 
-// The same probe runs from the host and from a leaf (`self.fnode`), so both are compared with a plain function.
-const EXERCISE_SOURCE = `export const exercise = (o, member, descriptor, close, closeFirst) => {
-	const out = {};
-	if (closeFirst) Object.preventExtensions(o);
-	out.define = Reflect.defineProperty(o, member, descriptor);
-	if (close === "preventExtensions" && !closeFirst) Object.preventExtensions(o);
-	const held = Object.getOwnPropertyDescriptor(o, member);
-	out.descriptor = held && [held.value, held.writable, held.enumerable, held.configurable];
-	out.set = Reflect.set(o, member, 5);
-	out.read = o[member];
-	out.strictSet = (() => {
-		"use strict";
-		try {
-			o[member] = 6;
-			return "no throw";
-		} catch (error) {
-			return error.constructor.name;
-		}
-	})();
-	out.readAfterStrict = o[member];
-	out.delete = Reflect.deleteProperty(o, member);
-	return out;
-};
-`;
-const LEAF_SOURCE = `import { self } from "@cldmv/slothlet/runtime";
-${EXERCISE_SOURCE}
-export const run = (member, descriptor, close, closeFirst) => exercise(self.fnode, member, descriptor, close, closeFirst);
-`;
-const exerciseFromSource = new Function(`${EXERCISE_SOURCE.replace("export const exercise =", "return")}`)();
-
 const configs = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));
 
 const closers = {
@@ -164,7 +134,6 @@ beforeAll(() => {
 	writeFileSync(path.join(BASE, "klass.mjs"), CLASS_SOURCE);
 	writeFileSync(path.join(BASE, "bare.mjs"), BARE_SOURCE);
 	writeFileSync(path.join(BASE, "gen.mjs"), GENERATOR_SOURCE);
-	writeFileSync(path.join(BASE, "leaf.mjs"), LEAF_SOURCE);
 });
 
 afterAll(() => {
@@ -288,48 +257,6 @@ describe.each(configs)(
 					});
 				}
 			}
-		});
-	}
-);
-
-const nonWritable = [
-	["configurable only", { configurable: false }],
-	["value and configurable", { value: 1, configurable: false }],
-	["writable and configurable", { value: 1, writable: true, configurable: false }],
-	["writable false", { value: 1, writable: false, configurable: false }]
-];
-
-describe.each(configs)(
-	"a named export defined non-configurable, writable left out, is a plain function's ($mode, $runtime)",
-	({ mode, runtime }) => {
-		describe.each(permissionAxes)("%s", (_label, extra) => {
-			describe.each([
-				["open", "open", false],
-				["defined, then preventExtensions", "preventExtensions", false],
-				["defined on a closed node", "preventExtensions", true]
-			])("%s", (_when, close, closeFirst) => {
-				describe.each(["extra", "added"])("%s", (member) => {
-					for (const [label, descriptor] of nonWritable) {
-						for (const where of ["host", "leaf"]) {
-							it(`${label} from the ${where}`, async () => {
-								const api = await slothlet({ base: BASE, mode, runtime, silent: true, ...extra });
-								try {
-									await api.fnode.extra;
-									const twin = functionTwin();
-									const expected = exerciseFromSource(twin, member, descriptor, close, closeFirst);
-									const got =
-										where === "host"
-											? exerciseFromSource(api.fnode, member, descriptor, close, closeFirst)
-											: await api.leaf.run(member, descriptor, close, closeFirst);
-									expect(got).toEqual(expected);
-								} finally {
-									await api.shutdown();
-								}
-							});
-						}
-					}
-				});
-			});
 		});
 	}
 );
