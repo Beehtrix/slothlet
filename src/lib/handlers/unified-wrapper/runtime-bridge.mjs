@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-01T00:19:47-08:00 (1796113187)
+ *	@Last modified time: 2026-12-18T23:02:24-08:00 (1797663744)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -288,7 +288,7 @@ function assertFrameworkRootChange(slothlet, prop) {
  * Build a runtime's `self` (both forms) and `context`, and register them for reads made while no call runs (#726).
  * @param {object} contextManager - The runtime's context manager.
  * @param {RuntimeAccess} runtime - How the runtime reads its stores.
- * @returns {{objectSelf: object, callableSelf: Function, context: object}} The Proxies.
+ * @returns {{objectSelf: object, callableSelf: Function, makeCallable: function(): Function, context: object}} The Proxies.
  * @internal
  *
  * @example
@@ -357,20 +357,31 @@ function runtimeTraps(contextManager, runtime) {
 			const ctx = current(null);
 			if (!ctx) return undefined;
 			const desc = Reflect.getOwnPropertyDescriptor(ctx.self, prop);
-			// A function root's `prototype` is held fixed (non-configurable) by the api root, and is described so here: the
-			// target holds it fixed from the first description, as the root's own does (#1656).
-			if (prop === "prototype" && desc && "value" in desc && desc.configurable === false && desc.writable === true) {
-				if (!Reflect.getOwnPropertyDescriptor(target, prop) && Reflect.isExtensible(target)) {
+			// A root's `prototype` that is held fixed (non-configurable) by the api root is described so here: the target holds it
+			// fixed from the first description, as the root's own does (#1656). A writable one (a function's) is never read from
+			// the target. A read-only one (a class's) is held with its value, which the invariants require this to hand out, so
+			// it is held only while every reader is handed that same value: not with permissions on, where it differs per reader.
+			if (prop === "prototype" && desc && "value" in desc && desc.configurable === false) {
+				const value = selfMember(prop, desc.value);
+				const held = Reflect.getOwnPropertyDescriptor(target, prop);
+				if (
+					!held &&
+					Reflect.isExtensible(target) &&
+					(desc.writable === true || !ctx.slothlet?.handlers?.permissionManager?.isEnabled?.())
+				) {
 					Reflect.defineProperty(target, prop, {
 						__proto__: null,
-						value: undefined,
-						writable: true,
+						value: desc.writable === true ? undefined : value,
+						writable: desc.writable === true,
 						enumerable: false,
 						configurable: false
 					});
 				}
-				if (Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) {
-					return { __proto__: null, ...desc, value: selfMember(prop, desc.value) };
+				const fixed = Reflect.getOwnPropertyDescriptor(target, prop);
+				if (fixed?.configurable === false) {
+					if (fixed.writable) return { __proto__: null, ...desc, value };
+					// What the target holds read-only is handed out as it holds it.
+					return { __proto__: null, ...desc, value: fixed.value };
 				}
 			}
 			// A fixed `prototype` the target holds stays described when the root is another kind after a reload.
@@ -507,29 +518,32 @@ function runtimeTraps(contextManager, runtime) {
 		runningSelf
 	);
 
-	// The target of the callable `self`: a bound function, as the api root's own target is when its root is a function,
-	// so it is callable and constructible and has no `prototype` of its own to report.
-	const callableTarget = FunctionMethods.bind(function () {});
-
-	// `self` for an api whose root is a function (#803): a call or construction of it is one of the api root, held to the
-	// root's call rule as `self.call()` is, and it reports the root's prototype.
-	const callableSelf = delegateFront(
-		callableTarget,
-		{
-			...selfTraps,
-			apply(_, thisArg, args) {
-				return selfUse((root) => Reflect.apply(root, thisArg, args));
-			},
-			construct(_, args) {
-				return selfUse((root) => Reflect.construct(root, args));
-			},
-			getPrototypeOf() {
-				const ctx = current(null);
-				return ctx ? Reflect.getPrototypeOf(ctx.self) : Reflect.getPrototypeOf(callableTarget);
-			}
+	// The traps of the callable `self` (#803): a call or construction of it is one of the api root, held to the root's call
+	// rule as `self.call()` is, and it reports the root's prototype.
+	const callableTraps = {
+		...selfTraps,
+		apply(_, thisArg, args) {
+			return selfUse((root) => Reflect.apply(root, thisArg, args));
 		},
-		runningSelf
-	);
+		construct(_, args) {
+			return selfUse((root) => Reflect.construct(root, args));
+		},
+		getPrototypeOf(target) {
+			const ctx = current(null);
+			return ctx ? Reflect.getPrototypeOf(ctx.self) : Reflect.getPrototypeOf(target);
+		}
+	};
+
+	// A callable `self`. Its target is a bound function, as the api root's own target is when its root is a function, so it
+	// is callable and constructible and has no `prototype` of its own to report. Each instance's files are given a `self` of
+	// their own, so a `prototype` pinned on one target never reaches the `self` of another instance.
+	const makeCallable = () =>
+		delegateFront(
+			FunctionMethods.bind(function () {}),
+			callableTraps,
+			runningSelf
+		);
+	const callableSelf = makeCallable();
 
 	// The user-provided context: what `slothlet.context.run()` / `scope()` set, read in the running call's store.
 	const context = new NativeProxy(
@@ -585,7 +599,7 @@ function runtimeTraps(contextManager, runtime) {
 	MapMethods.set(RUNTIME_SELVES, contextManager, objectSelf);
 	MapMethods.set(RUNTIME_CALLABLE_SELVES, contextManager, callableSelf);
 	MapMethods.set(RUNTIME_CONTEXTS, contextManager, context);
-	return { objectSelf, callableSelf, context };
+	return { objectSelf, callableSelf, makeCallable, context };
 }
 
 /** Whether {@link RuntimeBridgeLayer} has built its class: it builds one, for the wrapper's chain. @type {boolean} */
