@@ -3045,7 +3045,13 @@ export function RulesLayer(Base) {
 					return prototype === null ? undefined : Reflect.get(prototype, prop, outer ?? own);
 				}
 				const accessor = wrapper.___implAccessor(prop);
-				if (accessor?.proxy) return wrapper.___runAccessor(() => (accessor.underlying ?? impl)[prop], undefined, [], true);
+				// A member the module's own Proxy answers is read through it (#1394). A Proxy further down the
+				// value's chain — one the module put on a class instance's prototype (#1445) — is not the node's
+				// own route: the read answers from the impl, walking the chain as plain JavaScript does.
+				if (accessor?.proxy)
+					return moduleProxyRoute(impl, prop) !== null
+						? wrapper.___runAccessor(() => (accessor.underlying ?? impl)[prop], undefined, [], true)
+						: wrapper.___runAccessor(() => impl[prop], undefined, [], true);
 				if (accessor)
 					return typeof accessor.descriptor.get === "function"
 						? // What the getter answers is the member the node holds, as a data member is: handed out as the member
@@ -3078,8 +3084,12 @@ export function RulesLayer(Base) {
 					// the same write on the value the module holds does (#1394). Run as a call of the node, the set
 					// would be refused to a writer that may not call the node — which the member writes beside the
 					// set, a definition, a removal and a prototype set, never meet: they run through the Proxy's own
-					// traps and are not checked as a call (#1394).
-					return Reflect.set(accessor.underlying ?? impl, prop, value);
+					// traps and are not checked as a call (#1394). A Proxy further down the value's chain — one the
+					// module put on a class instance's prototype (#1445) — is not the node's own route: the write
+					// goes to the impl and walks the chain as plain JavaScript does, the receiver the impl, and the
+					// Proxy's set trap answers there.
+					if (moduleProxyRoute(impl, prop) !== null) return Reflect.set(accessor.underlying ?? impl, prop, value);
+					return Reflect.set(impl, prop, value);
 				}
 				if (!accessor) return Reflect.set(impl, prop, value);
 				if (typeof accessor.descriptor.set !== "function") return false;
