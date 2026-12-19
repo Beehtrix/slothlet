@@ -103,13 +103,13 @@ describe.each(matrix)("writes onto a member of a module's Proxy node ($mode, $ru
 		expect(await api.pd.deep.l2f).toBeDefined();
 	});
 
-	it("a delete of a member the value does not hold does not run the value's delete trap", async () => {
+	it("a delete of a member the value does not hold still runs the value's delete trap, as plain JS does", async () => {
 		await load();
 		await api.pd.deep.l2d;
 
 		delete api.pd.deep.l2d.ghost;
 
-		expect(await api.pd.ctl.traps()).toBe(0);
+		expect(await api.pd.ctl.traps()).toBe(1);
 	});
 
 	it("a delete of a member the value holds reaches it, and the value's delete trap runs once", async () => {
@@ -120,5 +120,34 @@ describe.each(matrix)("writes onto a member of a module's Proxy node ($mode, $ru
 
 		expect(await api.pd.ctl.traps()).toBe(1);
 		expect(await api.pd.deep.l2d.x).toBeUndefined();
+	});
+
+	it("a delete runs the value's delete trap again for a member an earlier delete removed, as plain JS does", async () => {
+		await load();
+		await api.pd.deep.l2d;
+
+		delete api.pd.deep.l2d.x;
+		delete api.pd.deep.l2d.x;
+
+		expect(await api.pd.ctl.traps()).toBe(2);
+	});
+
+	it("a delete the value's delete trap refuses throws, as plain JS throws", async () => {
+		await load();
+		await api.pd.deep.l2r;
+
+		expect(() => {
+			delete api.pd.deep.l2r.ghost;
+		}).toThrow(TypeError);
+	});
+
+	it("a delete does not ask the value's has trap, and a member the has trap hides is deleted from the value", async () => {
+		await load();
+		await api.pd.deep.l2h;
+
+		delete api.pd.deep.l2h.vis;
+
+		expect(await api.pd.ctl.hasCount()).toBe(0);
+		expect(await api.pd.ctl.heldVis()).toBe(false);
 	});
 });

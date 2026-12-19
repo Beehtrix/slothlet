@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T18:03:27-08:00 (1797127407)
+ *	@Last modified time: 2026-12-18T18:47:51-08:00 (1797648471)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4784,10 +4784,11 @@ export function TrapsLayer(Base) {
 						// own: the removal reaches the value, as deleting the member from the value would (#746). Taken
 						// off the layer alone it would only be hidden there (see layerOver's deleteProperty), and a member
 						// the module's code adds back on the value would stay hidden from the node (#1554). A framework
-						// key is never the value's own: it hides on the layer, as the paths beside this one leave it. And
-						// a member the value does not hold is left alone, as the delete of one was before (#1554): the
-						// value's own delete trap does not run for a member that is not there.
-						if (prop in deleteFrom && !Reflect.deleteProperty(layerUnderlying(backing), prop)) return false;
+						// key is never the value's own: it hides on the layer, as the paths beside this one leave it. The
+						// value's own delete trap answers, as plain JS answers a delete through a Proxy: it runs for a
+						// member the value does not hold as well, and a trap that refuses turns the strict delete into
+						// the same TypeError. No has ask runs first: plain JS asks has for nothing on the way.
+						if (!Reflect.deleteProperty(layerUnderlying(backing), prop)) return false;
 					} else if (
 						deleteFrom &&
 						(typeof deleteFrom === "object" || typeof deleteFrom === "function") &&
