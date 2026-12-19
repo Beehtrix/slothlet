@@ -4914,6 +4914,25 @@ function recordInstanceBoundApi(boundApi, slothlet) {
 }
 
 /**
+ * Whether a pending load is of the file a frame's path names: the path the load was started with, that path's real
+ * path, or a location the loader imported the file from. A browser's loader is handed the manifest's relative path and
+ * imports the file from the URL its resolver gives, so a frame there names the URL and never the path the load holds.
+ * @param {{slothlet: object, filePath: string, moduleID: string|null}} loading - The pending load.
+ * @param {string} path - The frame's path, in comparable form.
+ * @returns {boolean} True when the load is of that file.
+ * @private
+ * @example
+ * runtime_loadIsAtPath(loading, "http://app.test/api/y/item.mjs"); // true while `y/item.mjs` loads from that URL
+ */
+function runtime_loadIsAtPath(loading, path) {
+	if (toComparablePath(loading.filePath) === path || runtime_realComparablePath(loading.filePath) === path) return true;
+	const imported = loading.slothlet?.processors?.loader?.importedLocationsFor?.(loading.filePath, loading.moduleID);
+	if (!imported?.size) return false;
+	for (const location of setValues(imported)) if (toComparablePath(location) === path) return true;
+	return false;
+}
+
+/**
  * The load a stack's innermost code belongs to, among files being loaded (#726): the code registering something
  * while its file loads, for a runtime with no async store to carry the load (the live runtime). The innermost frame
  * that is neither slothlet's nor Node's decides: a frame in a loading file is that load's; a frame of another file of
@@ -4948,7 +4967,7 @@ function loadOnStack(loads) {
 		for (const loading of setValues(loads)) {
 			const family = loading.slothlet?.instanceID;
 			if (tag && family !== tag) continue;
-			if (toComparablePath(loading.filePath) === frame.path || runtime_realComparablePath(loading.filePath) === frame.path) {
+			if (runtime_loadIsAtPath(loading, frame.path)) {
 				if (!mount || !loading.moduleID || loading.moduleID === mount) return loading;
 				continue;
 			}
