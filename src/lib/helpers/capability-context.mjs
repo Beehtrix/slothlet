@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T01:06:46-08:00 (1797671206)
+ *	@Last modified time: 2026-12-19T01:41:03-08:00 (1797673263)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -734,15 +734,18 @@ function namesHelperCopy(slothlet, filename) {
  * the loader's: the compile of a file this instance is loading now (the name it compiles under carries this instance's
  * tag and names a file the loader is loading, and that load's file has not been compiled yet; the load is then marked
  * compiled), or of this instance's own `self` module, which the vite plugin writes for a runtime import of one of the
- * instance's files (`slothlet-self:<instanceID>|…`), while the instance has a load running. A further compile of a name
- * a counted, still-running load was compiled under is that load's compile again: the shared vite server re-transforms
- * a module under load, and the runner's compile of what it sends then fires twice for one load (#1565).
+ * instance's files (`slothlet-self:<instanceID>|…`), while the instance has a load running. A load is told apart from
+ * another load of the file by the reload stamp it imports under: a compile is a load's only when the name carries that
+ * load's stamp (a name with none, a load with none). A further verified compile of a name a counted, still-running load
+ * was compiled under is that load's compile again: the shared vite server re-transforms a module under load, and the
+ * runner's compile of what it sends then fires twice for one load (#1565).
  * @param {object} slothlet - The instance.
  * @param {*} filename - The name the code is compiled under (the module's id).
+ * @param {boolean|null} runnerCompile - See {@link assertCapability}: only a verified compile (true) can be a repeat.
  * @returns {boolean} True for such a compile.
  * @private
  */
-function runnerCompilesLoad(slothlet, filename) {
+function runnerCompilesLoad(slothlet, filename, runnerCompile) {
 	if (typeof filename !== "string") return false;
 	// vite names a virtual module with a leading NUL.
 	const selfName = StringMethods.startsWith(filename, "\0") ? StringMethods.slice(filename, 1) : filename;
@@ -753,26 +756,33 @@ function runnerCompilesLoad(slothlet, filename) {
 	}
 	if (RegExpMethods.exec(/[?&]slothlet_instance=([^&#]+)/, filename)?.[1] !== String(slothlet.instanceID)) return false;
 	// One compile per load, not per file: two loads of one file at once (two reloads of the path racing, #1565) compile
-	// the file twice, and each compile is the load's own.
+	// the file twice, and each compile is the load's own. Only the loads of the mount the name tags, under the reload
+	// stamp it carries, can be this compile's: a name under another stamp, or a stamp no running load has (the repeat of
+	// a load that is over), is no running load's.
 	const loader = slothlet?.processors?.loader;
+	const stamp = RegExpMethods.exec(/[?&]_reload=([^&#]+)/, filename)?.[1] ?? null;
 	const loads =
 		typeof loader?.loadsOfFile === "function" ? loader.loadsOfFile(toComparablePath(filename), runtime_frameModuleTag(filename)) : [];
 	// A load whose compile was counted can be compiled again while it still runs: the server re-transforming the
 	// module fires the runner's compile a second time for the same name. That second compile is the loader's own
-	// too — it is verified as exactly the code the server sent for the name — so it is allowed when a counted
-	// load of the file recorded this name as its compile. It is checked first so the repeat never takes the allowance
-	// of another load of the file that has not compiled yet, which would leave that load's own compile refused.
-	for (let index = 0; index < loads.length; index++) {
-		if (WeakMapMethods.get(RUNNER_COMPILED_LOAD_NAMES, loads[index]) === filename) return true;
-	}
-	// Otherwise the first load of the file, of the mount the compile names, whose compile has not been counted yet is
-	// this compile's; loads whose compile was counted are passed over. A name no load can take stays refused.
-	for (let index = 0; index < loads.length; index++) {
-		if (!WeakSetMethods.has(RUNNER_COMPILED_LOADS, loads[index])) {
-			WeakSetMethods.add(RUNNER_COMPILED_LOADS, loads[index]);
-			WeakMapMethods.set(RUNNER_COMPILED_LOAD_NAMES, loads[index], filename);
-			return true;
+	// too when it is verified as exactly the code the server sent for the name, so a verified compile is allowed when
+	// a counted load of the file recorded this name as its compile. An unverified compile is told by nothing but its
+	// name, and code of any module can compile under that name, so it is never taken as a repeat. The check comes first
+	// so a repeat never takes the allowance of another load of the file that has not compiled yet, which would leave
+	// that load's own compile refused.
+	if (runnerCompile === true) {
+		for (let index = 0; index < loads.length; index++) {
+			if (WeakMapMethods.get(RUNNER_COMPILED_LOAD_NAMES, loads[index]) === filename) return true;
 		}
+	}
+	// Otherwise the first load of the file, of the mount and under the stamp the compile names, whose compile has not
+	// been counted yet is this compile's; loads whose compile was counted are passed over. A name no load can take stays
+	// refused.
+	for (let index = 0; index < loads.length; index++) {
+		if (loads[index].stamp !== stamp || WeakSetMethods.has(RUNNER_COMPILED_LOADS, loads[index])) continue;
+		WeakSetMethods.add(RUNNER_COMPILED_LOADS, loads[index]);
+		WeakMapMethods.set(RUNNER_COMPILED_LOAD_NAMES, loads[index], filename);
+		return true;
 	}
 	return false;
 }
@@ -873,13 +883,13 @@ function assertCapability(slothlet, name, route, moduleFile = null, filename = n
 	if (!permissionManager?.isEnabled?.()) return;
 	// vitest's module runner compiling the code its server sent for a file of this instance's that is loading now: the
 	// loader's own compile of the file, as Node's loader compiling it would be. One such compile per load.
-	if (runnerCompile === true && runnerCompilesLoad(slothlet, filename)) return;
+	if (runnerCompile === true && runnerCompilesLoad(slothlet, filename, true)) return;
 	// With no worker setup recording what vitest's server sent (vitest without the vite plugin, `server.deps.inline`
 	// only), the runner's compile of a loading file cannot be told from other code by what it compiles. The first
 	// runner-shaped compile of each load is then decided by the code making it, as below: vitest's runner is no
 	// module's code, and a module's own code compiling under the name is still its own and refused. Every later compile
 	// under the name is placed as the file's code.
-	const unverifiedRunnerCompile = runnerCompile === null && runnerCompilesLoad(slothlet, filename);
+	const unverifiedRunnerCompile = runnerCompile === null && runnerCompilesLoad(slothlet, filename, null);
 	// vitest's runner compiling a copy of one of the instance's helper files: decided by the code making it, as below
 	// (vitest's runner is no module's code). A helper is no load, so the verified compile is not answered above.
 	const runnerHelperCompile = runnerCompilesHelper(slothlet, filename, runnerCompile);

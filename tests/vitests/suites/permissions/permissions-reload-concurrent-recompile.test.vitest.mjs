@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T00:00:00-08:00 (1797667200)
+ *	@Last modified time: 2026-12-19T01:44:27-08:00 (1797673467)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -25,9 +25,9 @@
  *
  * The order is forced with the `loader.import` option and gates the test controls: the first reload's import waits
  * until the second reload's load has started, imports the file, drops vitest's module cache and imports it again (a
- * second compile under the same name), and only then lets the second reload's import go ahead. The second import is
- * made under a reload stamp of its own, as when the two reloads take different stamps, so it is a compile of its own
- * name. Fixture (written to tmp/): `d1/d2/leaf.mjs` exports `f()`, which answers `"leaf"`.
+ * second compile under the same name), and only then lets the second reload's import go ahead. The second reload starts
+ * only once the clock has moved past the first reload's stamp, so its load imports under a stamp of its own and its
+ * compile is of its own name. Fixture (written to tmp/): `d1/d2/leaf.mjs` exports `f()`, which answers `"leaf"`.
  */
 
 import path from "node:path";
@@ -59,24 +59,25 @@ function gate() {
 }
 
 /**
- * The same URL under a reload stamp of its own: the stamp one past the one it carries.
- * @param {string} url - The URL the loader imports.
- * @returns {string} The URL under the next stamp.
+ * Returns once the clock reads past a reload stamp, so a reload started now takes a stamp of its own.
+ * @param {string} url - A URL the loader imports, with its reload stamp.
+ * @returns {void}
  */
-function ownStamp(url) {
-	const parsed = new URL(url);
-	parsed.searchParams.set("_reload", String(Number(parsed.searchParams.get("_reload")) + 1));
-	return parsed.href;
+function pastStamp(url) {
+	const stamp = Number(new URL(url).searchParams.get("_reload"));
+	while (Date.now() <= stamp);
 }
 
 /**
  * An importer for the `loader.import` option that, once armed, holds the first import until the second import has
  * been asked for, compiles the first import's module twice, and then lets the second import go ahead.
- * @returns {{importer: function(string): Promise<object>, arm: function(): void, imports: string[]}} The importer.
+ * @returns {{importer: function(string): Promise<object>, arm: function(): void, firstAsked: object, imports: string[]}}
+ *   The importer.
  */
 function racingImporter() {
 	let armed = false;
 	let count = 0;
+	const firstAsked = gate();
 	const secondAsked = gate();
 	const firstRecompiled = gate();
 	const imports = [];
@@ -85,6 +86,7 @@ function racingImporter() {
 		const index = count++;
 		imports.push(url);
 		if (index === 0) {
+			firstAsked.open(url);
 			await secondAsked.promise;
 			const module = await import(url);
 			vi.resetModules();
@@ -95,11 +97,11 @@ function racingImporter() {
 		if (index === 1) {
 			secondAsked.open();
 			await firstRecompiled.promise;
-			return import(ownStamp(url));
+			return import(url);
 		}
 		return import(url);
 	};
-	return { importer, arm: () => (armed = true), imports };
+	return { importer, arm: () => (armed = true), firstAsked, imports };
 }
 
 afterAll(() => {
@@ -123,8 +125,11 @@ describe("a repeat compile of one load leaves the other concurrent load its allo
 		try {
 			expect(await call(() => api.d1.d2.leaf.f())).toBe("leaf");
 			racing.arm();
-			const answers = await Promise.all([call(() => api.slothlet.api.reload("d1.d2")), call(() => api.slothlet.api.reload("d1.d2"))]);
+			const first = call(() => api.slothlet.api.reload("d1.d2"));
+			pastStamp(await racing.firstAsked.promise);
+			const answers = await Promise.all([first, call(() => api.slothlet.api.reload("d1.d2"))]);
 			expect(racing.imports).toHaveLength(2);
+			expect(new URL(racing.imports[1]).searchParams.get("_reload")).not.toBe(new URL(racing.imports[0]).searchParams.get("_reload"));
 			expect(answers).toEqual([undefined, undefined]);
 			expect(await call(() => api.d1.d2.leaf.f())).toBe("leaf");
 		} finally {
