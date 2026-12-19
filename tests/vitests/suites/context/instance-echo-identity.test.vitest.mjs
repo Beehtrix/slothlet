@@ -417,3 +417,23 @@ describe.each(ON)(
 		});
 	}
 );
+
+describe.each(ON)(
+	"with the permission system on, an instance's method that hands its own instance on gives the caller's choice of receiver the instance > $mode / $runtime",
+	(settings) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.slothlet.shutdown();
+			api = undefined;
+		});
+
+		it("a caller no rule refuses forwards the node through a method, and the guest's leaf reads the member", async () => {
+			api = await boot(settings);
+			// The friend may read the node in full, so the method is passed the instance itself and hands that on.
+			expect(await api.friend.forward()).toBe(1);
+			// The guest, refused the member, starting the same chain still gets the node.
+			expect(await api.guest.forwardLeaf()).toBe(DENIED);
+		});
+	}
+);
