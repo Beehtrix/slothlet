@@ -7,24 +7,24 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T02:47:28-08:00 (1797418048)
+ *	@Last modified time: 2026-12-19T13:45:20-08:00 (1797716720)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
 /**
- * @fileoverview Under a deny default, adding or defining a new member on another module's node, or a new root member,
- * needs an allow rule for the caller at that path (#1552).
+ * @fileoverview Under a deny default, every write a module makes on another module's node is refused, creating a new
+ * member there or a new root member included, and an allow rule for the caller at the path grants it (#1552).
  *
  * Two modules are mounted at the root: `D` (`data/box.mjs` → `data.box`, a plain object `{ a: 1 }`) and `A`
  * (`act/probe.mjs` → `act.probe`). With `permissions: { mode: "on", policy: "deny" }` and no rules, a leaf of `A`
- * working on `self.data.box` finds writing a member that is there refused (`PERMISSION_DENIED`), while `Reflect.set`
- * of a new key, `Reflect.defineProperty` of a new key, and `Reflect.set(self, …)` of a new root member went through —
- * the new-member exemption the default policy granted without the owner grant. The exemption holds only where the
- * node the member is created on is the writer's module's own: on another module's node, and at the root, the default
- * policy refuses the write like it refuses writing a member that is there, and an allow rule for the caller at the
- * path grants it.
+ * working on `self.data.box` is refused writing a member that is there, deleting it, changing the object's prototype
+ * or extensibility, `Reflect.set` and `Reflect.defineProperty` of a new key, and `Reflect.set(self, …)` of a new root
+ * member, and the object is left as it was. `A` still creates a member on its own node. The owner grant reaches no
+ * further: it covers creating only under the writer's own paths. With the permission system off the creates go
+ * through. A rule condition that writes on `D`'s node is refused the same way, also while an `api.add` of its module
+ * is checked.
  *
  * Fixture: `api_tests/api_test_deny_new_members` — `mod-data/`, `mod-act/`, `mod-run/`, each mounted at `""`.
  */
@@ -134,25 +134,45 @@ describe.each(CONFIGS)(
 			expect((await api.data.box).a).toBe(2);
 		});
 
-		it("with the owner grant the module still creates members wherever it may write (#888)", async () => {
+		it("with the owner grant the module still creates only on its own node: the creates on the other module's node and at the root are refused", async () => {
 			const permissions = { mode: "on", policy: "deny", owner: true };
+			expect(await outcomes(permissions, ["setNew", "defineNew", "setRoot", "setOwn", "setExisting"])).toEqual({
+				setNew: "PERMISSION_DENIED",
+				defineNew: "PERMISSION_DENIED",
+				setRoot: "PERMISSION_DENIED",
+				setOwn: "done",
+				setExisting: "PERMISSION_DENIED"
+			});
+			expect(await api.act.extra).toBeUndefined();
+			await load(permissions);
+			expect(await api.act.probe("setOwn")).toBe("done");
+			expect(await api.act.extra).toBe(1);
+			await withSuppressedSlothletErrorOutput(async () => {
+				await api.act.probe("setNew");
+				await api.act.probe("defineNew");
+				await api.act.probe("setRoot");
+			});
+			const box = await api.data.box;
+			expect({ ...box }).toEqual({ a: 1 });
+			expect(await api.newroot).toBeUndefined();
+		});
+
+		it("with the permission system off the module creates the member on the other module's node and the new root member", async () => {
+			const permissions = { mode: "off" };
 			await load(permissions);
 			expect(await api.act.probe("setNew")).toBe("done");
 			expect(await api.act.probe("defineNew")).toBe("done");
 			expect(await api.act.probe("setRoot")).toBe("done");
-			expect(await api.act.probe("setOwn")).toBe("done");
 			const box = await api.data.box;
 			expect(box.z).toBe(1);
 			expect(box.d).toBe(1);
 			expect(await api.newroot).toBe(1);
-			expect(await api.act.extra).toBe(1);
-			expect(await api.act.probe("setExisting")).toBe("PERMISSION_DENIED");
 		});
 	}
 );
 
 describe.each(CONFIGS)(
-	"deny default — a rule condition firing inside a mount write check must not inherit the mount exemption — $mode / $runtime",
+	"deny default — a rule condition writing on another module's node is refused, also while an add is checked — $mode / $runtime",
 	({ mode, runtime }) => {
 		let api;
 
@@ -190,21 +210,21 @@ describe.each(CONFIGS)(
 			return api;
 		}
 
-		it("a condition the module registered fires inside an add's mount write check and must not create a member on the other module's node", async () => {
+		it("a condition the module registered runs while its add is checked and does not create a member on the other module's node", async () => {
 			await load();
 			// The add is legitimate either way: it lands on the acting module's own node.
-			const added = await withSuppressedSlothletErrorOutput(() => api.run.runner.exploit());
+			const added = await withSuppressedSlothletErrorOutput(() => api.run.runner.armThenAdd());
 			expect(added).toBe("added");
-			// The write the condition made from inside the mount write check used to go through on the
-			// inherited exemption; the default policy with no owner grant refuses it (#1552).
-			expect(await api.data.hijack).toBeUndefined();
+			// The condition's write is module code's own write on another module's node: the default policy refuses
+			// it (#1552).
+			expect(await api.data.fromCondition).toBeUndefined();
 		});
 
-		it("the same condition firing outside any mount write check is refused", async () => {
+		it("the same condition run by a plain write is refused", async () => {
 			await load();
 			expect(await api.run.runner.arm()).toBe("armed");
 			await withSuppressedSlothletErrorOutput(() => api.run.runner.plainWrite());
-			expect(await api.data.hijack).toBeUndefined();
+			expect(await api.data.fromCondition).toBeUndefined();
 			// The triggering write itself is fine: the module's own subtree, an allow rule covers it.
 			expect(await api.run.runner.marker).toBe(1);
 		});
