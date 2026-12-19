@@ -6150,7 +6150,7 @@ export class ApiManager extends ComponentBase {
 			if (recordHistory && pathsToDelete.length > 0) {
 				// A removal by moduleID that kept another module mounted below it replays by that moduleID, so a reload
 				// keeps that module too (#625); otherwise it replays as the removal of its mount root, as before.
-				// `keys` names the root members the module was mounted at, which a reload reads to tell what the removal took off.
+				// `keys` names where the module was mounted (a root member, or a dotted path for a deeper mount), which a reload reads to tell what the removal took off.
 				listPush(this.state.operationHistory, {
 					type: "remove",
 					apiPath:
