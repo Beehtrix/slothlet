@@ -3887,9 +3887,8 @@ export function TrapsLayer(Base) {
 												typeof implHeld.get === "function"
 													? (() => {
 															const node = wrapper.____slothletInternal.proxy;
-															const reader = capturedReader(wrapper);
-															// The live caller reads as itself; the captured reader stands in only when the call has no caller of its own.
-															return () => readAsReader(wrapper, prop, node[prop], capturedReader(wrapper) ?? reader);
+															// The live caller reads as itself; a call with no caller of its own is the host's.
+															return () => readAsReader(wrapper, prop, node[prop], capturedReader(wrapper));
 														})()
 													: undefined,
 											set:

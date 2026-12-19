@@ -109,6 +109,11 @@ async function probe() {
 	return attempt(() => Object.getOwnPropertyDescriptor(node, "g").get());
 }
 
+export async function stash() {
+	const node = await self.ns.holder;
+	return { getter: Object.getOwnPropertyDescriptor(node, "g").get };
+}
+
 export async function reach() {
 	const box = await self.ns.box;
 	return {
@@ -386,6 +391,48 @@ describe.each(configs)("object-valued fixed members of an assigned object ($mode
 			expect(seen.allow).toEqual({ ok: 7 });
 			expect(seen.deny.ok).toBeUndefined();
 			expect(seen.deny.threw).toBeDefined();
+		});
+	});
+
+	describe("an accessor member's getter called by the host", () => {
+		const rules = [
+			{ caller: "**", target: "capability:code", effect: "allow" },
+			{ caller: "ops.deny", target: "ns.holder.g", effect: "deny" }
+		];
+		const fresh = () => {
+			const object = {};
+			Object.defineProperty(object, "g", {
+				get: function () {
+					return 7;
+				},
+				enumerable: true
+			});
+			return object;
+		};
+		const start = async () => {
+			api = await slothlet({ base: BASE, mode, runtime, silent: true, permissions: { mode: "on", policy: "allow", rules } });
+			api.ns.holder = fresh();
+		};
+
+		it("a denied module describes first, then the host describes and reads: the host reads 7", async () => {
+			await start();
+			const denied = await api.ops.deny();
+			expect(denied.ok).toBeUndefined();
+			expect(Object.getOwnPropertyDescriptor(api.ns.holder, "g").get()).toBe(7);
+		});
+
+		it("the allowed module stashes the getter, the host calls it: 7", async () => {
+			await start();
+			const { getter } = await api.ops.stash();
+			expect(getter()).toBe(7);
+		});
+
+		it("the host describes first, a denied module calls it: refused", async () => {
+			await start();
+			expect(Object.getOwnPropertyDescriptor(api.ns.holder, "g").get()).toBe(7);
+			const denied = await api.ops.deny();
+			expect(denied.ok).toBeUndefined();
+			expect(denied.threw).toBeDefined();
 		});
 	});
 
