@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-17T22:11:54-08:00 (1797574314)
+ *	@Last modified time: 2026-12-19T11:58:59-08:00 (1797710339)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1794,14 +1794,17 @@ export class LiveContextManager {
 	 *
 	 * @param {object} store - Instance context store.
 	 * @param {Array<object>} entries - The suspended calls the running code is one of.
-	 * @returns {{currentWrapper: object|null, callerWrapper: object|null, ceiling?: object|ReadonlyArray<object>, callerCeiling?: object, tied?: boolean, unresolved?: boolean}} The identity,
+	 * @returns {{currentWrapper: object|null, callerWrapper: object|null, ceiling?: object|ReadonlyArray<object>, callerCeiling?: object, tied?: boolean, tiedCalls?: Array<{wrapper: object, ceiling?: object|null, record?: object}>, unresolved?: boolean}} The identity,
 	 *   with `tied` set, so a reader that has to pin one call of the tie knows the answer is the first candidate's only
-	 *   because the order the calls started waiting put it there (#756, #1639).
+	 *   because the order the calls started waiting put it there (#756, #1639), and with `tiedCalls`, the waiting calls
+	 *   each as the identity it answers as, for a reader that seeds a `run()` / `scope()` with the one call of the tie
+	 *   the frames place (see runtime_resumedCall).
 	 * @private
 	 */
 	#tiedIdentity(store, entries) {
 		let first = null;
 		const others = [];
+		const calls = [];
 		for (let ofIndex = 0, ofList = entries; ofIndex < ofList.length; ofIndex++) {
 			const entry = ofList[ofIndex];
 			const identity = this.#entryIdentity(entry);
@@ -1810,13 +1813,15 @@ export class LiveContextManager {
 			if (!first) first = identity;
 			else listPush(others, identity.currentWrapper, identity.ceiling ?? null);
 			listPush(others, supplierChainCeiling(identity.record));
+			listPush(calls, { wrapper: identity.currentWrapper, ceiling: identity.ceiling ?? null, record: identity.record ?? null });
 		}
 		return {
 			currentWrapper: first.currentWrapper,
 			callerWrapper: first.callerWrapper,
 			ceiling: Reflect.apply(combineCeilings, undefined, concatLists([first.ceiling ?? null], others)) ?? undefined,
 			callerCeiling: first.callerCeiling,
-			tied: true
+			tied: true,
+			tiedCalls: calls
 		};
 	}
 

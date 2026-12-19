@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T02:39:55-08:00 (1797071995)
+ *	@Last modified time: 2026-12-19T11:58:59-08:00 (1797710339)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5209,30 +5209,56 @@ function frameDefiner(running = null) {
 }
 
 /**
- * The definer of code that picked up again after an `await`, which {@link frameDefiner} does not place: its walk ends at
- * the first resumed frame. Read only for a scope the runtime holds the opening code to a tie over (#756), to seed the
- * scope with the leaf whose code the opening code is rather than with the tie's first candidate (#1639). The leaf whose
- * source range holds the innermost frame of the code's file, as the definer walk narrows it; null when the frames tell
- * nothing of the running instance's — evaluated or foreign code, a copy, or a file no leaf of the instance's stands for.
- * A helper file of the instance (a file no leaf is built from, one a leaf's file imports) is walked past outward, to the
- * first frame of a leaf's file: its code runs for the leaf whose code called it, as in the definer walk. When no such
- * frame is found, the api files importing the helper stand for it; when the leaf's file found does not import the
- * helper, the code is `{ unplaced }`.
- * With a definer come its `callers`: the leaves whose code is further out on the stack (see runtime_outerCallers), which
- * have to be allowed as well.
+ * The waiting call of a tie that the frames place (#1639): among the tie's waiting calls, the one whose leaf a frame
+ * of the resumed code's own file narrows to — the resumed job's own leaf frame, the call that picked up again and
+ * runs the code that opens the scope. Read only for a scope the runtime holds the opening code to a tie over (#756),
+ * to seed the scope with that call's identity rather than with the tie's first candidate, or with the code's definer,
+ * which the frames place on the innermost frame of the code's file — a plain same-file call the resumed job makes can
+ * be another export's, and the run would answer as that export instead of as the call that resumed (#1639). The walk
+ * reads the job's synchronous part, outward from the access: every frame of the code's file that narrows to one leaf
+ * of the instance's places the waiting call that leaf belongs to, if it is one of them. A helper file of the instance
+ * (a file no leaf is built from, one a leaf's file imports) is walked past outward, to the first frame of a leaf's
+ * file: its code runs for the leaf whose code called it, as in the definer walk. When no such frame is found, the api
+ * files importing the helper stand for the code. Frames past the job's synchronous part — the `at async` frames of
+ * the flows awaiting it — place nothing: they are not the code that resumed.
+ * @param {ReadonlyArray<{wrapper: object, ceiling?: object|null, record?: object}>|null} calls - The tie's waiting
+ *   calls, each as the identity it answers as: the leaf the call answers as, the ceiling it is held to, and the call
+ *   record it runs under when it has one.
  * @param {string|null} [running=null] - The instance whose flow is running, when something names one (see the context
  *   managers' `runningInstanceID`).
- * @returns {{wrapper: object, callers: Array<object>}|{unplaced: true}|null} The definer, or null.
+ * @returns {{wrapper: object, ceiling: object|null, record: object|null, callers: Array<object>}|null} The waiting
+ *   call the frames place — the resumed job's own — with the callers the frames place further out, at the frame that
+ *   placed it (see runtime_outerCallers), which have to be allowed as well. Null when zero or several of the waiting
+ *   calls are placed, or the frames tell nothing of the running instance's: the tie answers as it did.
  * @internal
  */
-function runtime_resumedDefiner(running = null) {
+function runtime_resumedCall(calls, running = null) {
+	if (!calls?.length) return null;
 	const frames = runtime_captureFrames(24);
 	let index = -1;
 	// The helper file of an instance the opening code runs in, while the walk looks for the leaf whose code called it.
 	let helper = null;
+	// The waiting calls the frames have placed, and the callers read at the frame that placed each.
+	const placed = [];
+	const callAt = (wrapper) =>
+		ArrayMethods.find(
+			calls,
+			(of) =>
+				of.wrapper === wrapper ||
+				(of.wrapper?.____slothlet === wrapper?.____slothlet &&
+					of.wrapper?.____slothletInternal?.apiPath === wrapper?.____slothletInternal?.apiPath)
+		);
+	const place = (wrapper, callers) => {
+		const call = callAt(wrapper);
+		if (!call || ArrayMethods.some(placed, (of) => of.wrapper === call.wrapper)) return;
+		listPush(placed, { wrapper: call.wrapper, ceiling: call.ceiling ?? null, record: call.record ?? null, callers });
+	};
 	for (const frame of framesOf(frames)) {
 		index++;
 		if (isFrameworkPath(frame.path)) continue;
+		// The job's synchronous part only: the frames past it are the flows awaiting it, which are not the code that
+		// resumed, and cannot place a waiting call's leaf.
+		if (frame.async) break;
 		if (frame.evaluated || isForeignScript(frame) || runtime_isUntaggedCopy(frame)) return null;
 		const leaves = runtime_leavesAtLocation(frame.path, frame.line, running, frame.location ?? null, frame);
 		if (leaves === null) {
@@ -5245,21 +5271,36 @@ function runtime_resumedDefiner(running = null) {
 			}
 			// The host's code, or a package's, called it: no leaf did. A helper still pending stands for the api files
 			// importing it.
-			return helper ? (runtime_leafOfHelper(helper) ?? null) : null;
+			const answer = helper ? runtime_leafOfHelper(helper) : null;
+			if (answer) place(answer.wrapper, runtime_anyInstanceChecks() ? answer.callers : []);
+			break;
 		}
 		if (helper) {
 			// The leaf's file has to import the helper, or the helper is some other module's and cannot be placed.
 			const imports = runtime_importsHelper(helper, leaves);
-			if (!imports) return runtime_checksPermissions(helper.slothlet) ? { unplaced: true } : { wrapper: leaves[0], callers: [] };
+			if (!imports) {
+				if (runtime_checksPermissions(helper.slothlet)) return null;
+				place(leaves[0], []);
+				break;
+			}
 		}
 		const narrowed = runtime_narrowToLeaf(leaves, frame, runtime_framesAfter(frames, index));
-		const callers = runtime_anyInstanceChecks()
-			? filterList(runtime_outerCallers(frames, index), (caller) => !ArrayMethods.includes(narrowed, caller))
-			: [];
-		return narrowed.length === 1 ? { wrapper: narrowed[0], callers } : null;
+		if (narrowed.length !== 1) continue;
+		const call = callAt(narrowed[0]);
+		if (!call || ArrayMethods.some(placed, (of) => of.wrapper === call.wrapper)) continue;
+		listPush(placed, {
+			wrapper: call.wrapper,
+			ceiling: call.ceiling ?? null,
+			record: call.record ?? null,
+			callers: runtime_anyInstanceChecks()
+				? filterList(runtime_outerCallers(frames, index), (caller) => !ArrayMethods.includes(narrowed, caller))
+				: []
+		});
+		// Several waiting calls placed: the frames cannot say which of them picked up, and the tie answers as it did.
+		if (placed.length > 1) return null;
 	}
 	// The frames ran out with a helper pending: its importing api files stand for the opening code.
-	return helper ? (runtime_leafOfHelper(helper) ?? null) : null;
+	return placed.length === 1 ? placed[0] : null;
 }
 
 /**
@@ -7319,7 +7360,7 @@ export function internals(consumer) {
 		forgetInstanceScripts,
 		generationRecords,
 		frameDefiner,
-		runtime_resumedDefiner,
+		runtime_resumedCall,
 		handedCallArguments,
 		pruneDeadLeafRefs,
 		dropLeafFileReferences,
@@ -7443,8 +7484,8 @@ const guarded_outerCallerCeiling = guardInternal(outerCallerCeiling, "outerCalle
 const guarded_ownReceiver = guardInternal(ownReceiver, "ownReceiver", import.meta.url);
 /** @type {typeof frameDefiner} */
 const guarded_frameDefiner = guardInternal(frameDefiner, "frameDefiner", import.meta.url);
-/** @type {typeof runtime_resumedDefiner} */
-const guarded_runtime_resumedDefiner = guardInternal(runtime_resumedDefiner, "runtime_resumedDefiner", import.meta.url);
+/** @type {typeof runtime_resumedCall} */
+const guarded_runtime_resumedCall = guardInternal(runtime_resumedCall, "runtime_resumedCall", import.meta.url);
 /** @type {typeof isLeafFileFunction} */
 const guarded_isLeafFileFunction = guardInternal(isLeafFileFunction, "isLeafFileFunction", import.meta.url);
 /** @type {typeof registerLeafFile} */
@@ -7489,7 +7530,7 @@ export {
 	guarded_outerCallerCeiling as outerCallerCeiling,
 	guarded_ownReceiver as ownReceiver,
 	guarded_frameDefiner as frameDefiner,
-	guarded_runtime_resumedDefiner as runtime_resumedDefiner,
+	guarded_runtime_resumedCall as runtime_resumedCall,
 	guarded_isLeafFileFunction as isLeafFileFunction,
 	guarded_registerLeafFile as registerLeafFile,
 	guarded_dropLeafFileReferences as dropLeafFileReferences,
