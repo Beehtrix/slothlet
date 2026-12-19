@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T13:46:16-08:00 (1797630376)
+ *	@Last modified time: 2026-12-18T23:04:58-08:00 (1797663898)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4453,7 +4453,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			// A node standing for the object a node of the run's reads stood for, at the same path (the instance replaced the
 			// member since): the same object, so the same view.
 			// The reader's own view: each reader reads through nodes of its own, so a view is never shared between readers.
-			const source = nodeSource(real);
+			// A node of a tree the run built of its own holds what the run did to it: it is never the view of another node.
+			const ownWrapper = nodeWrapperOf(real);
+			const source = ownWrapper !== null && ownWrapper !== undefined && inRunTree(ownWrapper) ? undefined : nodeSource(real);
 			const known = source === undefined ? undefined : WeakMapMethods.get(sourceViewsAt(views, key, source), readingNow());
 			if (known !== undefined) return known;
 		}
