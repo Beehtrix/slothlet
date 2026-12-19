@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T09:58:00-08:00 (1797703080)
+ *	@Last modified time: 2026-12-19T14:46:59-08:00 (1797720419)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5521,13 +5521,18 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (version !== null) {
 				const held = MapMethods.get(version.members, prop);
 				if (held === undefined) {
+					// An instance's own member the store never learned of — a raw write the module made on the instance, a
+					// constructor or a captured `this` reaching it — is what plain JavaScript answers: the member itself,
+					// never the accessor the class chain holds at the same key, as of the run's start or now. The snapshot
+					// holds nothing of the member, so the as-of-start reads below would answer from the chain instead.
+					const unawareOwn = holdsOwnMember(real, prop) && !hasOwn(nodeWrapperOf(real), prop);
 					// What the node did not hold itself it inherited from the prototypes it inherited from then: read there when
 					// that answers otherwise now, and through the node when it answers the same.
 					const inherited = inheritedAtStart(instanceNodeOf(real), version, snap, prop, true);
-					if (inherited !== undefined && !inherited.same) return inheritedRead(prop, inherited.from, receiver);
+					if (inherited !== undefined && !inherited.same && !unawareOwn) return inheritedRead(prop, inherited.from, receiver);
 					// A member the chain still answers as it did, that is an accessor there, runs its getter with the view as
 					// `this`, as plain JS reads it: what the run's setter wrote is what the getter reads (#1445).
-					if (inherited !== undefined && inherited.found) {
+					if (inherited !== undefined && inherited.found && !unawareOwn) {
 						const described = Reflect.getOwnPropertyDescriptor(inherited.from, prop);
 						if (described !== undefined && typeof described.get === "function") return inheritedRead(prop, inherited.from, receiver);
 					}

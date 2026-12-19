@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T10:01:54-08:00 (1797271314)
+ *	@Last modified time: 2026-12-19T14:46:59-08:00 (1797720419)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -169,8 +169,12 @@ function viewAccessor(node, prop) {
 		return { wrapper, get: original.get, set: original.set };
 	}
 	// A class instance's own accessor is its class's: the halves the run runs are the class's own code, with the view
-	// as `this`, so what the setter writes stays in the run and what the getter reads is what the run wrote.
+	// as `this`, so what the setter writes stays in the run and what the getter reads is what the run wrote. An own
+	// member the instance holds that the store holds nothing of — a raw write the module made on the instance, a
+	// constructor or a captured `this` reaching it — is what plain JavaScript answers instead: the member, not the
+	// class's accessor over the same name. One the store holds is answered above.
 	if (!isClassInstance(impl)) return null;
+	if (hasOwn(layerUnderlying(impl), prop)) return null;
 	const inherited = inheritedClassAccessor(impl, prop);
 	return inherited === undefined ? null : { wrapper, get: inherited.get, set: inherited.set };
 }
