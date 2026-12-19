@@ -7,14 +7,14 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T18:10:45-08:00 (1797646245)
+ *	@Last modified time: 2026-12-19T11:57:02-08:00 (1797710222)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
 /**
- * @fileoverview A class-instance folder's awaited call keeps its caller under deny rules (#1480 round 2).
+ * @fileoverview A class-instance folder's awaited call keeps its caller under deny rules (#1480).
  *
  * A folder whose same-named file's default export is a class instance keeps its caller after an `await`: the calls
  * its methods make through `self` run as the folder's own module, so a deny rule on an unrelated module does not
@@ -126,7 +126,7 @@ describe.each([
 
 /**
  * A class-instance folder under a symlinked base: the file's frames are named by the real path, and the
- * folder's node must still place them on its own calls (#1480 round 2, the symlink case).
+ * folder's node must still place them on its own calls (#1480, the symlink case).
  */
 describe("a class-instance folder under a symlinked base keeps its caller (#1480)", () => {
 	const ROOT = path.join(process.cwd(), "tmp", "instance-await-caller-deny");

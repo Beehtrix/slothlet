@@ -7,14 +7,14 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T18:10:44-08:00 (1797646244)
+ *	@Last modified time: 2026-12-19T11:57:02-08:00 (1797710222)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
 /**
- * @fileoverview Fixture (#1480 round 2): a second class-instance folder, so a deny rule aimed at one instance folder
+ * @fileoverview Fixture (#1480): a second class-instance folder, so a deny rule aimed at one instance folder
  * can be checked against another.
  */
 import { self } from "@cldmv/slothlet/runtime";
