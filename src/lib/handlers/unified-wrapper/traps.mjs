@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T17:20:48-08:00 (1797643248)
+ *	@Last modified time: 2026-12-19T06:19:00-08:00 (1797689940)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3991,7 +3991,29 @@ export function TrapsLayer(Base) {
 						}
 						// A member holding the module's code is described only to a caller that may call the node, as reading it
 						// is checked (#632).
-						if (implDescriptor !== null && redact && !asHeld && isCodeMemberWithheld(wrapper, implDescriptor, kept)) return undefined;
+						if (implDescriptor !== null && redact && !asHeld && isCodeMemberWithheld(wrapper, implDescriptor, kept)) {
+							// A function's own `prototype`, writable and not configurable, is still described to that caller, with its
+							// value withheld: the shell takes it fixed, as a description to a caller that may call the node fixes it, so
+							// the node describes it the same way whoever asked first. Reading or deleting it stays refused.
+							if (
+								prop === "prototype" &&
+								implDescriptor.configurable === false &&
+								implDescriptor.writable === true &&
+								typeof target === "function" &&
+								functionOf(wrapper.____slothletInternal.impl) !== null &&
+								Reflect.isExtensible(target) &&
+								!hasOwn(target, "prototype") &&
+								Reflect.defineProperty(target, "prototype", {
+									__proto__: null,
+									value: undefined,
+									writable: true,
+									enumerable: false,
+									configurable: false
+								})
+							)
+								return { __proto__: null, value: undefined, writable: true, enumerable: false, configurable: false };
+							return undefined;
+						}
 						// A function's own `prototype` is described as a read answers it: the prototype's handle (#667).
 						if (
 							implDescriptor !== null &&
