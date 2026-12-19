@@ -981,7 +981,7 @@ export function MaterializeLayer(Base) {
 			 * @private
 			 */
 			static _cloneImpl(value) {
-				// A node's own proxy is used as it is (#1394 round 3): the stored member fronts the node, so a read or
+				// A node's own proxy is used as it is (#1394): the stored member fronts the node, so a read or
 				// a write through it answers as the same access on the node would, the node's own traps deciding — a
 				// held node delegates to the node it holds (see the traps' delegation). Adoption skips a proxy impl
 				// (see ___adoptImplChildren), so nothing walks or empties the node it fronts, and the snapshot below
@@ -3219,7 +3219,7 @@ export function MaterializeLayer(Base) {
 						// A layer's hold keeps an adopted member: the hold is what the layer answers itself and what a
 						// later merge composes from, and taking the member out of it — a named export beside a Proxy
 						// default is not on the value under the layer — would leave the key forwarding to that value,
-						// the module's own Proxy (#1394 round 6).
+						// the module's own Proxy (#1394).
 						if (
 							descriptor.configurable &&
 							!keepImplProperties &&
@@ -3285,7 +3285,7 @@ export function MaterializeLayer(Base) {
 						// A layer's hold keeps an adopted member: the hold is what the layer answers itself and what a
 						// later merge composes from, and taking the member out of it — a named export beside a Proxy
 						// default is not on the value under the layer — would leave the key forwarding to that value,
-						// the module's own Proxy (#1394 round 6).
+						// the module's own Proxy (#1394).
 						if (
 							descriptor.configurable &&
 							!keepImplProperties &&
@@ -3306,7 +3306,7 @@ export function MaterializeLayer(Base) {
 						// A layer's hold keeps an adopted member: the hold is what the layer answers itself and what a
 						// later merge composes from, and taking the member out of it — a named export beside a Proxy
 						// default is not on the value under the layer — would leave the key forwarding to that value,
-						// the module's own Proxy (#1394 round 6).
+						// the module's own Proxy (#1394).
 						if (
 							descriptor.configurable &&
 							!keepImplProperties &&
@@ -3336,8 +3336,7 @@ export function MaterializeLayer(Base) {
 				// The adopted keys stay in the layer's own hold: the adoption above leaves them there (a key the
 				// layer holds is one it answers itself — its read, its check and its write never forward to the
 				// value under it, so a named export beside a Proxy default stays off the module's Proxy before
-				// and after the node loaded), and a later merge reads the hold to compose over it (#1394
-				// round 6).
+				// and after the node loaded), and a later merge reads the hold to compose over it (#1394).
 
 				// A child saved before the replace-mode clearing that the adopt did not put back (its key is gone, or a
 				// fresh node took its place), and one the per-key loop displaced with a fresh node, is off the node from

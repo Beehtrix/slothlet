@@ -14,10 +14,10 @@
  */
 
 /**
- * @fileoverview A full-isolation run reads back its own write through a stored node (#1394 round 6).
+ * @fileoverview A full-isolation run reads back its own write through a stored node (#1394).
  *
  * @description
- * The run's writes through a stored node land in the run's record (round 5), so its reads through the same node answer
+ * The run's writes through a stored node land in the run's record(#1394), so its reads through the same node answer
  * from there too, as plain JS answers a write it just made: a set, a new member, a definition, a removal and a
  * prototype set all read back through the view, and a module's calls read back through the stored node and through the
  * module's own object, with an api.add in the run and without. The instance stays clean beside every read: the

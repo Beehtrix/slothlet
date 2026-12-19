@@ -108,15 +108,14 @@ const enforceReadGate = (wrapper, prop, resolvedValue, kept, access) => enforceR
 
 /**
  * How many node-into-node delegations are running now, and the bound past which a chain of nodes holding
- * one another — a cycle, or a chain too deep to answer — refuses instead of recursing forever (#1394
- * round 3).
+ * one another — a cycle, or a chain too deep to answer — refuses instead of recursing forever (#1394).
  * @type {number}
  */
 let delegationDepth = 0;
 const DELEGATION_DEPTH_LIMIT = 64;
 
 /**
- * Delegate a change to the node the impl fronts (see the traps' delegation, #1394 round 3), refused past
+ * Delegate a change to the node the impl fronts (see the traps' delegation, #1394), refused past
  * the depth bound: a cycle of nodes holding one another cannot be answered.
  * @param {object} wrapper - The node making the change.
  * @param {function(): *} make - The delegated change on the fronted node.
@@ -136,7 +135,7 @@ const delegateNodeChange = (wrapper, make) => {
 };
 
 /**
- * The proxy of the node a held node's impl fronts (#1394 round 3). The impl may be the fronted node's
+ * The proxy of the node a held node's impl fronts (#1394). The impl may be the fronted node's
  * proxy or the wrapper instance itself — a `self` view of it unwraps to the instance (see
  * unwrapSelfView) — and either way the delegated change must route through the node's own traps, so it
  * targets the proxy.
@@ -152,14 +151,14 @@ const frontedProxyOf = (impl) => {
 };
 
 /**
- * Make a delegated change the node's impl asks for (see the traps' delegation, #1394 round 3), routed as the change
- * answers for (#1394 round 5):
+ * Make a delegated change the node's impl asks for (see the traps' delegation, #1394), routed as the change
+ * answers for (#1394):
  *
  * - Inside a full-isolation run with no tree of its own, the change is the run's own wherever it is made from: it
  *   goes to the run's view of the fronted node and stays in the run's record, and the instance's node never sees it.
  * - Held to the reader the change was vouched for (see `vouched` in the views layer), the delegated op runs as that
  *   reader, so the fronted node's own answers make every check the direct path makes — a set the direct path is
- *   refused, the held path is refused too, and one it is allowed, the held path is allowed (#1394 round 5).
+ *   refused, the held path is refused too, and one it is allowed, the held path is allowed (#1394).
  *
  * The change otherwise runs as it is. Past the depth bound the delegation refuses (see `delegateNodeChange`).
  * @param {object} wrapper - The node making the change.
@@ -181,7 +180,7 @@ const delegatedChangeOf = (wrapper, impl, fronted, make) => {
 		else {
 			// The live runtime only: the direct path's own check resolves the reader a module kept from the access the
 			// call carries, which the async runtime does not answer outside a call — pinning there would make the held
-			// path stricter than the direct path it fronts (#1394 round 5).
+			// path stricter than the direct path it fronts (#1394).
 			const reader = wrapper.____slothlet.config?.runtime === "live" ? viewsShared.vouchedReader() : null;
 			if (reader !== null && reader !== undefined && reader !== HOST_READER && reader !== UNATTRIBUTED_READER) pinned = reader;
 		}
@@ -4589,7 +4588,7 @@ export function TrapsLayer(Base) {
 					// changes, so none of the node's write handling below runs for it (see writeOnReceiver).
 					if (receiverIsForeign(wrapper, receiver)) return writeOnReceiver(wrapper, target, prop, value, receiver);
 					// The framework's own writes (the build, a sibling file merged onto the node) change only the node:
-					// composing never changes a module's value (#1394 round 6). Decided once, here, for every route below.
+					// composing never changes a module's value (#1394). Decided once, here, for every route below.
 					const ownWrite = wrapper.____slothlet.____buildDepth > 0 || MapMethods.has(FRAMEWORK_WRITES, wrapper);
 					// A member written can be one a front's path answers by (see `pathPlace` in run): its cache answers by it.
 					wrapper.____slothlet._bumpFrontEpoch();
@@ -4799,7 +4798,7 @@ export function TrapsLayer(Base) {
 							// A node the impl fronts is checked first and answers the question alone: the write delegates
 							// to it (see below), and the checks after it — an EventEmitter's, a class instance's — would
 							// walk the fronted node's proxy per property, whose every read runs the chain of node traps
-							// below (#1394 round 3). The fronted node's own trap does its own checks when the write
+							// below (#1394). The fronted node's own trap does its own checks when the write
 							// reaches it.
 							const isLiveIdentityWrapper =
 								resolveWrapper(liveImpl) !== null ||
@@ -4819,7 +4818,7 @@ export function TrapsLayer(Base) {
 								liveImpl !== undefined &&
 								(typeof liveImpl === "object" || typeof liveImpl === "function");
 							if (hasLiveImpl) {
-								// A node the impl fronts takes the write as itself (#1394 round 3): the fronted node's own
+								// A node the impl fronts takes the write as itself (#1394): the fronted node's own
 								// trap answers — its checks, its refusals and its routing included — and nothing lands on
 								// this node's shell. No forwarder is defined: a read or a later write through this node
 								// answers through the fronted one, as reads already do.
@@ -4863,7 +4862,7 @@ export function TrapsLayer(Base) {
 							!runTreeNode &&
 							(wrapper.____slothletInternal.deferChildAdopt ||
 								// A node the impl fronts is live the same way: an object write delegates to it, as the same
-								// write on it would (#1394 round 3). The impl may be the fronted node's proxy or the
+								// write on it would (#1394). The impl may be the fronted node's proxy or the
 								// wrapper instance itself (a `self` view unwraps to it, #625) — resolveWrapper answers
 								// for both.
 								resolveWrapper(wrapper.____slothletInternal.impl) !== null ||
@@ -4886,7 +4885,7 @@ export function TrapsLayer(Base) {
 							// reload (O15).
 							const liveImpl = wrapper.____slothletInternal.impl;
 							if (liveImpl !== null && (typeof liveImpl === "object" || typeof liveImpl === "function")) {
-								// A node the impl fronts takes the object write as itself (#1394 round 3), depth-guarded
+								// A node the impl fronts takes the object write as itself (#1394), depth-guarded
 								// as the primitive write is.
 								const fronted = frontedProxyOf(liveImpl);
 								if (fronted !== null) {
@@ -5102,7 +5101,7 @@ export function TrapsLayer(Base) {
 					) {
 						runShared.RUN_WRITE = null;
 						// A module Proxy's members are read live: the run cannot keep a change to one even when the
-						// node holds it fixed, so it is refused as takeRunWrite refuses it (#1394 round 3).
+						// node holds it fixed, so it is refused as takeRunWrite refuses it (#1394).
 						if (moduleProxyRoute(wrapper.____slothletInternal.impl, prop) !== null)
 							throw new wrapper.____SlothletError("RUN_PROXY_WRITE_REFUSED", { path: segmentsOf(wrapper.____slothletInternal.apiPath) });
 						return false;
@@ -5120,8 +5119,7 @@ export function TrapsLayer(Base) {
 					// A node of a run's tree changes its own copy of the array it fronts (see ownRunTreeArray).
 					if (inRunTree(wrapper)) ownRunTreeArray(wrapper);
 					// A node whose impl is itself a node delegates the removal to it: the node it fronts answers with its
-					// own traps — its checks and its refusals included — as the same removal on it would (#1394 round
-					// 3). The impl may be the fronted node's proxy or the wrapper instance itself (a `self` view
+					// own traps — its checks and its refusals included — as the same removal on it would (#1394). The impl may be the fronted node's proxy or the wrapper instance itself (a `self` view
 					// unwraps to it, #625); the delegation targets the node's proxy either way.
 					const deleteImpl = wrapper.____slothletInternal.impl;
 					const deleteFronted = !isFrameworkReservedKey(prop) && !inRunTree(wrapper) ? frontedProxyOf(deleteImpl) : null;
@@ -5137,7 +5135,7 @@ export function TrapsLayer(Base) {
 					if (deleteProxy !== null) {
 						const removed = Reflect.deleteProperty(deleteProxy, prop);
 						// The Proxy's answer decides (a trap returning false keeps the member): the node's records of the
-						// member clear only once the removal went through (round-3 item 7).
+						// member clear only once the removal went through (#1394).
 						if (removed) {
 							wrapper.____slothletInternal.userAssignedKeys == null
 								? undefined
@@ -5783,7 +5781,7 @@ export function TrapsLayer(Base) {
 							) {
 								runShared.RUN_WRITE = null;
 								// A module Proxy's members are read live: the run cannot keep a change to one even when
-								// the node holds it fixed, so it is refused as takeRunWrite refuses it (#1394 round 3).
+								// the node holds it fixed, so it is refused as takeRunWrite refuses it (#1394).
 								if (moduleProxyRoute(wrapper.____slothletInternal.impl, prop) !== null)
 									throw new wrapper.____SlothletError("RUN_PROXY_WRITE_REFUSED", {
 										path: segmentsOf(wrapper.____slothletInternal.apiPath)
@@ -5794,7 +5792,7 @@ export function TrapsLayer(Base) {
 							if (runSink !== null) return runSink({ op: "define", descriptor });
 							// A node whose impl is itself a node delegates the definition to it: the node it fronts answers
 							// with its own traps — its checks and its refusals included — as the same definition on it
-							// would (#1394 round 3). The impl may be the fronted node's proxy or the wrapper instance
+							// would (#1394). The impl may be the fronted node's proxy or the wrapper instance
 							// itself (a `self` view unwraps to it, #625); the delegation targets the node's proxy either
 							// way.
 							const defineImpl = wrapper.____slothletInternal.impl;
@@ -5805,7 +5803,7 @@ export function TrapsLayer(Base) {
 								);
 								// The engine checks a non-configurable definition against this proxy's target, so the
 								// shell holds it in the form the fronted node took — a sealed held node reads its
-								// members from the shell (see `sealShell`) (#1394 round 3).
+								// members from the shell (see `sealShell`) (#1394).
 								if (defined && !raw.configurable) Reflect.defineProperty(target, prop, raw);
 								return defined;
 							}
@@ -5819,7 +5817,7 @@ export function TrapsLayer(Base) {
 								// The node reported the definition, so its shell holds it in the form the Proxy took:
 								// the engine checks a non-configurable one against the target (the proxy invariants),
 								// and a sealed node reads its members from the shell once it is sealed (see
-								// `sealShell`) (#1394 round 3).
+								// `sealShell`) (#1394).
 								if (defined && !raw.configurable) Reflect.defineProperty(target, prop, raw);
 								return defined;
 							}
@@ -6003,8 +6001,7 @@ export function TrapsLayer(Base) {
 						// A full-isolation run's `self` closes its own view of the node once the change is allowed (see runWrite).
 						const runSink = takeRunWrite(wrapper, null);
 						if (runSink !== null) return runSink({ op: "close" });
-						// A node whose impl is itself a node closes the node it fronts, as closing the node would (#1394
-						// round 3): the fronted node's own trap answers — its checks and its refusals included — and this
+						// A node whose impl is itself a node closes the node it fronts, as closing the node would (#1394): the fronted node's own trap answers — its checks and its refusals included — and this
 						// node's shell seals to hold what it reports. The impl may be the fronted node's proxy or the
 						// wrapper instance itself (a `self` view unwraps to it, #625).
 						const closeImpl = wrapper.____slothletInternal.impl;
@@ -6078,8 +6075,7 @@ export function TrapsLayer(Base) {
 							return true;
 						}
 						// A node whose impl is itself a node delegates the prototype set to it: the node it fronts answers
-						// with its own traps — its checks and its refusals included — as the same set on it would (#1394
-						// round 3). The impl may be the fronted node's proxy or the wrapper instance itself (a `self`
+						// with its own traps — its checks and its refusals included — as the same set on it would (#1394). The impl may be the fronted node's proxy or the wrapper instance itself (a `self`
 						// view unwraps to it, #625); the delegation targets the node's proxy either way.
 						const protoFronted = !inRunTree(wrapper) ? frontedProxyOf(impl) : null;
 						if (protoFronted !== null) {

@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview A module whose functions store `data.box` under the run's own key and write through it, so a row can
- * drive the module-side path of a write a full run makes through a stored node (#1394 round 5).
+ * drive the module-side path of a write a full run makes through a stored node (#1394).
  * @module api_test_run_view_r5/api/mod
  */
 

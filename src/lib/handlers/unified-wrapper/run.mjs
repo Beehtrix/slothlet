@@ -306,7 +306,7 @@ function takeRunWrite(node, prop) {
 	runShared.RUN_WRITE = null;
 	const impl = node === null || node === undefined ? null : node.____slothletInternal?.impl;
 	// A write the Proxy answers is the run's to keep nothing of; a member a layer holds itself is the node's own,
-	// which the run keeps as it keeps any node write (#1394 round 3).
+	// which the run keeps as it keeps any node write (#1394).
 	if (moduleProxyRoute(impl, prop) !== null)
 		throw new node.____SlothletError("RUN_PROXY_WRITE_REFUSED", { path: segmentsOf(node.____slothletInternal.apiPath) });
 	return pending.sink;
@@ -544,7 +544,7 @@ function runWriteSinceClosed(node, prop, op, payload, sink) {
 	if (wrapper === null) return false;
 	// A node whose impl is a module's own Proxy is read live: the run cannot keep a change to it either when the node
 	// closed after the run started, so it is refused here as takeRunWrite refuses it while the node is open (#1394).
-	// A member a layer holds itself is the node's own, which the run keeps as it keeps any node write (round 3).
+	// A member a layer holds itself is the node's own, which the run keeps as it keeps any node write(#1394).
 	if (moduleProxyRoute(wrapper.____slothletInternal?.impl, prop) !== null)
 		throw new wrapper.____SlothletError("RUN_PROXY_WRITE_REFUSED", { path: segmentsOf(wrapper.____slothletInternal.apiPath) });
 	assertOwnedWrite(wrapper, prop);
@@ -657,7 +657,7 @@ function runSelfAt(slothlet, parts, standsFor = undefined) {
 /**
  * The view of the run's `self` at an api path, for a change a node a full-isolation run stored delegates to the node
  * it fronts (see {@link runSelfAt}): the change is the run's own wherever it is made from, so it goes to the run's
- * view of the fronted node and stays in the run's record, never to the instance's node (#1394 round 5). Unlike
+ * view of the fronted node and stays in the run's record, never to the instance's node (#1394). Unlike
  * {@link runSelfAt}, whoever makes the change answers here — the run's stored node is the run's own to change — while
  * the host's writes through `api` never reach this path (a host change through `api` runs as one, see
  * `HOST_CHANGE_DEPTH`). Null when no such run is answering, or its `self` reads nothing of the node's at the path.
@@ -669,7 +669,7 @@ function runSelfAt(slothlet, parts, standsFor = undefined) {
 function runStoredSelfAt(slothlet, parts) {
 	if (RUN_SELF_DELEGATION !== 0) return null;
 	// A view of a run answering is the run's own change delegating out of a node it fronts: it routes back here
-	// (see the delegation, #1394 round 5). A view of another run's answering does not answer for this one.
+	// (see the delegation, #1394). A view of another run's answering does not answer for this one.
 	const record = runningRecord(slothlet);
 	if (record === null || record.frameworkOps > 0 || slothlet.____buildDepth > 0 || HOST_CHANGE_DEPTH !== 0 || HOST_INSTANCE_CHANGE !== 0)
 		return null;
@@ -706,7 +706,7 @@ let RUN_SELF_DELEGATION = 0;
  * The view of the run's `self` at the path of the node `impl` fronts, for a read or a check a node a full-isolation
  * run stored makes through it: the run's changes through the stored node landed in the run's record of the fronted
  * node (see {@link runStoredSelfAt}), so its reads and `in` checks answer from there too, as plain JS answers a write
- * it just made (#1394 round 6). Null when `impl` fronts no node, or no such run is answering.
+ * it just made (#1394). Null when `impl` fronts no node, or no such run is answering.
  * @param {object} slothlet - The instance.
  * @param {object|Function} impl - The impl of the node making the read.
  * @returns {object|null} The run's `self` view at the fronted node's path, or null.

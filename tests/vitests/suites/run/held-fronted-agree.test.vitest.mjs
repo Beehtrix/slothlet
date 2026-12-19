@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview A kept held handle answers as the same kept direct handle, and an explicit write deny at the fronted
- * path refuses every route (#1394 round 5).
+ * path refuses every route (#1394).
  *
  * @description
  * A module grabs a handle to the node it fronts (`held`, which fronts `m.def`, the module's own Proxy) and a handle to
@@ -45,9 +45,8 @@ const OPS = ["setOld", "setNew", "defNew", "defOld", "del", "proto", "pe"];
 
 /**
  * The op the fronted path's own answers refuse through the traps, as the direct handle is: a preventExtensions is
- * refused after its trap ran (the round-5 review's LOW 5, its own issue). A set, a definition, a removal and a
- * prototype set on the module's own Proxy are allowed through the traps under any policy (the round-5 ruling), so
- * only an explicit deny at the fronted path refuses them.
+ * refused after its trap ran. A set, a definition, a removal and a prototype set on the module's own Proxy are
+ * allowed through the traps under any policy, so only an explicit deny at the fronted path refuses them.
  * @type {string[]}
  */
 const REFUSED_OPS = ["pe"];

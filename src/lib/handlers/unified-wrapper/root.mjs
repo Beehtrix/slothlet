@@ -720,7 +720,7 @@ function rootTakesKey(target, prop) {
  * The node the api root holds in place of an object or function the host assigns or defines on it, as one assigned
  * through `self` (see ApiManager#setOwnedProperty) and one assigned on any node (wrap-on-set) is held: read, listed
  * and serialized at the member's name, written only by who owns it, called only by who may call it. A node of the
- * api's own written here (a proxy of it, `api.held = api.m.def`) is held as a node fronting it (#1394 round 3):
+ * api's own written here (a proxy of it, `api.held = api.m.def`) is held as a node fronting it (#1394):
  * reads and writes through the member are the fronted node's own, its traps deciding, and the member is a node of
  * its own, not the node it fronts. `null` for a value held as it is: a primitive, a built-in data object, a foreign
  * proxy, a node itself, a framework key, and any assignment the framework makes itself or during a build.
@@ -737,7 +737,7 @@ function rootMemberNode(slothlet, prop, value) {
 	if (typeof prop !== "string" || SetMethods.has(SELF_FRAMEWORK_ROOTS, prop) || isFrameworkReservedKey(prop)) return null;
 	if (slothlet.____buildDepth > 0 || MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi)) return null;
 	if (value === null || (typeof value !== "object" && typeof value !== "function")) return null;
-	// A node's own proxy (a slothlet wrapper's) is held as a node fronting it (#1394 round 3). Any other proxy, and
+	// A node's own proxy (a slothlet wrapper's) is held as a node fronting it (#1394). Any other proxy, and
 	// a value held as it is (a built-in data object, a node itself), is not held as a node.
 	if (!(util.types.isProxy(value) && resolveWrapper(value) !== null)) {
 		if (util.types.isProxy(value) || resolveWrapper(value) !== null || UnifiedWrapper._staysValue(value)) return null;
@@ -1029,7 +1029,7 @@ function rootDefine(slothlet, target, prop, descriptor) {
 		const writable = "writable" in descriptor ? descriptor.writable : current && "value" in current ? current.writable : false;
 		if (!configurable && !writable) refuseFixedObjectDefinition(slothlet, "", prop, descriptor.value);
 		// A node's proxy a definition hands in that was made for this very path is the member's own node: held as
-		// it is. A node's proxy of another path is held as a node fronting it (#1394 round 3).
+		// it is. A node's proxy of another path is held as a node fronting it (#1394).
 		const arriving = resolveWrapper(descriptor.value);
 		const own = arriving !== null && typeof prop === "string" && arriving.____slothletInternal.apiPath === prop;
 		const node = (configurable || writable) && !own ? rootMemberNode(slothlet, prop, descriptor.value) : null;
@@ -1101,11 +1101,11 @@ function rootAssign(slothlet, target, prop, value) {
 	if (isFrameworkMemberName(prop)) return true;
 	if (!rootTakesKey(target, prop)) return false;
 	// A view a write stores stands for its node — a captured view, permission-gated or not, included
-	// (#625, #1394 round 3): the member fronts the node, its own traps deciding.
+	// (#625, #1394): the member fronts the node, its own traps deciding.
 	value = unwrapStoredView(value);
 	// A node's proxy a write hands in that was made for this very path (the api manager stores a member it
 	// just wrapped through this trap) is the member's own node: stored as it is. A node's proxy of another
-	// path (`api.held = api.m.def`) is held as a node fronting it (#1394 round 3).
+	// path (`api.held = api.m.def`) is held as a node fronting it (#1394).
 	const arriving = resolveWrapper(value);
 	const own = arriving !== null && typeof prop === "string" && arriving.____slothletInternal.apiPath === prop;
 	const stored = own ? value : (rootMemberNode(slothlet, prop, value) ?? value);

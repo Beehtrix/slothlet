@@ -170,7 +170,7 @@ describe.each(
 		});
 
 		// A key the module deleted is still the Proxy's to answer: a write below it goes through the Proxy's traps, never
-		// onto the layer the build put over it (#1394 round 2).
+		// onto the layer the build put over it (#1394).
 		it("O5: after the api deletes a member, a module's write through self still reaches the Proxy's traps", async () => {
 			const api = await boot();
 			expect(await outcome(() => (delete api.m.def.n, "made"))).toBe(`made / ${JSON.stringify({ b: 0, v: 0 })} / deleteProperty`);

@@ -14,7 +14,7 @@
  */
 
 /**
- * @fileoverview A module a run adds beside the stored-node rows, so the rows cover an api.add in the run (#1394 round 6).
+ * @fileoverview A module a run adds beside the stored-node rows, so the rows cover an api.add in the run (#1394).
  * @module api_test_run_view_r5/extra/mod2
  */
 

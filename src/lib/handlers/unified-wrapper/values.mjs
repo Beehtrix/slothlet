@@ -1921,7 +1921,7 @@ function moduleProxyRoute(impl, prop, depth = 0) {
 		}
 		// A node the impl fronts is what its reads and writes reach (see the delegation in the wrapper's
 		// traps), so the route looks through it too: a node holding a node holding the module's Proxy
-		// routes to the Proxy, and a member the fronted node holds itself stays off it (#1394 round 3).
+		// routes to the Proxy, and a member the fronted node holds itself stays off it (#1394).
 		// The node may be its proxy (the registry holds it) or the wrapper instance itself (a view `self`
 		// unwrapped to, #625). The depth bound keeps a cycle of nodes holding one another from walking
 		// forever.
@@ -3992,8 +3992,7 @@ export function ValuesLayer(Base) {
 					if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
 					// A node whose impl fronts another node answers `in` through the run's view of that node when a
 					// full-isolation run is answering: the run's additions and removals through the stored node landed
-					// in the run's record of it (see runStoredSelfAt), so its checks answer from there too (#1394
-					// round 6). Inside the delegated walk the run's own views answer plainly (see runSelfDelegated).
+					// in the run's record of it (see runStoredSelfAt), so its checks answer from there too (#1394). Inside the delegated walk the run's own views answer plainly (see runSelfDelegated).
 					const runView = runStoredViewFor(wrapper.____slothlet, impl);
 					if (runView !== null) return runSelfDelegated(() => prop in runView);
 					return prop in impl;

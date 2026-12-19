@@ -157,8 +157,8 @@ function viewAccessor(node, prop) {
 	if (wrapper === null || isFrameworkReservedKey(prop)) return null;
 	// A module's own Proxy — or a stand-in for one, behind a composition layer or not — answers every member with its
 	// traps (see ___implAccessor): nothing of the class's is the run's to run, and the node routes through the Proxy,
-	// its reads and writes alike (#1394). A member a layer holds itself is the node's own (see moduleProxyRoute), so
-	// its accessor answers as on next (#1394 round 3).
+	// its reads and writes alike (#1394). A member a layer holds itself is the node's own (see moduleProxyRoute),
+	// so the layer answers its accessor itself and a read of it never enters the Proxy (#1394).
 	const impl = wrapper.____slothletInternal?.impl;
 	if (moduleProxyRoute(impl, prop) !== null) return null;
 	const held = Reflect.getOwnPropertyDescriptor(wrapper, prop);

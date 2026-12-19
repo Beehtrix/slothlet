@@ -134,7 +134,7 @@ describe.each(
 		// itself (setOwnedProperty wraps the unwrapped view's node), and every write-shaped change through it
 		// delegates to the node it fronts — the fronted node's own traps answer, its checks and refusals
 		// included — so a write through held lands exactly where the same write through m.def lands, and
-		// nothing lands on held's own shell (#1394 round 3, ruled).
+		// nothing lands on held's own shell (#1394).
 		it("C3: outside a run a write to the Proxy the module held reaches the Proxy's traps", async () => {
 			const api = await boot();
 			await api.m.wr.hold();
@@ -157,7 +157,7 @@ describe.each(
 			).toBe(`made / ${JSON.stringify({ n: 14, b: 0, v: 0 })} / setPrototypeOf`);
 			expect(api.held.p).toBe(1);
 			expect(globalThis.PXT.def.p).toBe(1);
-			// Identity stays as it is: the held node is its own node fronting the m.def one (ruled, #1394 round 3).
+			// Identity stays as it is: the held node is its own node fronting the m.def one (#1394).
 			expect(api.held).not.toBe(api.m.def);
 		});
 
@@ -235,7 +235,7 @@ describe.each(
 		// A chain of nodes each fronting the previous is answered down to the node that holds the member; past
 		// the depth bound it refuses rather than recursing forever. A true cycle (a node fronting a node that
 		// fronts it) cannot be built by self-writes — every write makes a fresh node — so the row drives the
-		// guard with a chain deeper than the bound (#1394 round 3).
+		// guard with a chain deeper than the bound (#1394).
 		it("C9: a chain of nodes fronting nodes answers shallow and refuses past the depth bound", async () => {
 			const api = await boot();
 			await api.m.wr;

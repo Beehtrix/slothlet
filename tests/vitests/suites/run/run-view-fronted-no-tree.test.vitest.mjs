@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview A write a full-isolation run makes through a stored node stays in the run with no tree of its own
- * (#1394 round 5).
+ * (#1394).
  *
  * @description
  * A full-isolation run that adds no module of its own has no tree, so the node it stores under its own key fronts the
@@ -25,8 +25,8 @@
  * extensible and as prototyped as it started.
  *
  * A write to a member OF the stored node (the stored object's own member, not the node's) stays in the run too, once
- * the member read routes through the run's record of the node the stored one fronts (round 6; the round-5 review's
- * LOW 6, #1567). Every other change through the stored node stays in the run.
+ * the member read routes through the run's record of the node the stored one fronts (#1567). Every other change
+ * through the stored node stays in the run.
  *
  * Fixture: `api_tests/api_test_run_view_r5` — `data.box` the plain object (nested `inner` included) whose raw
  * reference the test reads back, and `mod` whose functions store `data.box` under the run's key and write through it.
@@ -84,8 +84,8 @@ describe.each(CONFIGS)(
 		});
 
 		// A write through a member of the stored node reaches the member the run's record holds: the member read
-		// routes through the run's view of the node the stored one fronts (round 6), so the write lands there too
-		// (the round-5 review's LOW 6, #1567).
+		// routes through the run's view of the node the stored one fronts (#1394), so the write lands there
+		// too (#1567).
 		it("a set through a member of the stored node stays in the run", async () => {
 			const api = await bootAndRun((view) => {
 				view.x = view.data.box;
@@ -113,9 +113,8 @@ describe.each(CONFIGS)(
 			expect(api.x).toBeUndefined();
 		});
 
-		// The write reaches the instance through the stored node's own member, with the node stored or not, on next
-		// too (the round-5 review's LOW 6): pinned as failing until its own fix.
-		// #1567
+		// The write reaches the instance through the stored node's own member, with the node stored or not
+		// (#1567): pinned failing until that fix.
 		it("a removal through a member of the stored node stays in the run", async () => {
 			const api = await bootAndRun((view) => {
 				view.x = view.data.box;
@@ -162,9 +161,8 @@ describe.each(CONFIGS)(
 			expect(api.x).toBeUndefined();
 		});
 
-		// The write reaches the instance through the stored node's own member, with the node stored or not, on next
-		// too (the round-5 review's LOW 6): pinned as failing until its own fix.
-		// #1567
+		// The write reaches the instance through the stored node's own member, with the node stored or not
+		// (#1567): pinned failing until that fix.
 		it("a module call that stores and a later one that writes a member stay in the run", async () => {
 			const api = await bootAndRun(async (view) => {
 				await view.mod.store();
@@ -203,9 +201,8 @@ describe.each(CONFIGS)(
 			expect(api.x).toBeUndefined();
 		});
 
-		// The write reaches the instance through the stored node's own member, with the node stored or not, on next
-		// too (the round-5 review's LOW 6): pinned as failing until its own fix.
-		// #1567
+		// The write reaches the instance through the stored node's own member, with the node stored or not
+		// (#1567): pinned failing until that fix.
 		it("a nested run storing and writing stays in the run", async () => {
 			const api = await bootAndRun(async (view, instance) => {
 				await instance.slothlet.context.run.self({}, (inner) => {

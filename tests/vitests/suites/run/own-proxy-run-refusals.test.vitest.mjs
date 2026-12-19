@@ -140,7 +140,7 @@ describe.each(CONFIGS)("a run cannot keep a copy of a module's own Proxy ($mode,
 		}));
 
 	// With the permission system on, the run's view answers through the composition layer the build put over the node,
-	// and the refusal must see the module's own Proxy behind it all the same (#1394 round 2).
+	// and the refusal must see the module's own Proxy behind it all the same (#1394).
 	it("R7: with permissions on, a full run's view's set, definition, removal and prototype set are refused too", async () =>
 		withRun(
 			false,

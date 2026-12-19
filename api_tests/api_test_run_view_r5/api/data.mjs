@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview A plain object a full-isolation run may store under its own key and write through, with a nested
- * member for the writes that reach a member of the stored node, held where the test reads it raw (#1394 round 5).
+ * member for the writes that reach a member of the stored node, held where the test reads it raw (#1394).
  * @module api_test_run_view_r5/api/data
  */
 

@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview A write through a kept held handle and a write through a node stored in a full run are refused where
- * they land (#1394 round 4).
+ * they land (#1394).
  *
  * @description
  * F1: a module kept the held handle (`grabHeld()` takes `self.held` while the module runs) and the host calls the
@@ -118,7 +118,7 @@ describe.each(CONFIGS)(
 			// A member that does not exist yet takes over nothing, so the fronted node's own write rules allow it —
 			// as the same definition by the module executing would be. It lands on the module's object through the
 			// fronted node's traps (its Proxy is asked), as any write through held lands where the same write through
-			// the fronted node lands (#1394 round 3).
+			// the fronted node lands (#1394).
 			expect(got).toBe(`made / ${JSON.stringify({ n: 0, b: 0, v: 0, dn: 42 })} / defineProperty`);
 			expect(api.held.dn).toBe(42);
 		});
