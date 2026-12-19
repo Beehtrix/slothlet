@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-30T23:49:02-08:00 (1796111342)
+ *	@Last modified time: 2026-12-19T15:00:13-08:00 (1797721213)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -37,7 +37,7 @@
  */
 
 import { pinScopeToCurrentCaller } from "#helpers/caller-pinning";
-import { openLayer, closeLayer, holdsValue, markLayer } from "#helpers/boundary-patch-layers";
+import { openLayer, closeLayer, holdsValue, isOwnActiveLayer, markLayer } from "#helpers/boundary-patch-layers";
 import {
 	concatLists,
 	FunctionMethods,
@@ -179,6 +179,24 @@ const SYNC_BUILTIN_ESM_EXPORTS = runtime_builtin("node:module")?.syncBuiltinESME
 const NODE_RUN_IN_ASYNC_SCOPE = ASYNC_HOOKS?.AsyncResource?.prototype?.runInAsyncScope;
 
 /**
+ * The `runInAsyncScope()` a resource of the patched class calls through: the one in place on Node's class while it is
+ * slothlet's own wrapper there (the async runtime's, see `wrapScopeEntry` in `handlers/context-async`), so a process
+ * that runs instances of both runtimes tells an entry of such a resource on the async runtime as it tells one of Node's
+ * class; otherwise the method taken before (see `belowRun` in {@link enableAsyncResourcePatching}). Read from the
+ * prototype's own descriptor, so a getter someone put there is never run, and code that put any other method there is
+ * never handed a pinned runner.
+ * @param {object} prototype - Node's class's prototype.
+ * @param {Function} taken - The method taken before.
+ * @returns {Function} The method to call.
+ * @private
+ */
+function runtime_scopeRunner(prototype, taken) {
+	const descriptor = Reflect.getOwnPropertyDescriptor(prototype, "runInAsyncScope");
+	const installed = descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
+	return isOwnActiveLayer(installed) ? installed : taken;
+}
+
+/**
  * Install a wrapper over `host[name]` and remember it for removal.
  * @param {object} host - The object carrying the function.
  * @param {string} name - Its key.
@@ -264,6 +282,8 @@ function enableAsyncResourcePatching() {
 		// it is now: called through this reference, so code that replaces the method on the class's prototype later is
 		// never handed a pinned runner.
 		const belowRun = Below === Original && NODE_RUN_IN_ASYNC_SCOPE ? NODE_RUN_IN_ASYNC_SCOPE : Below.prototype.runInAsyncScope;
+		// Node's own class: slothlet's own wrapper there, while one is in place, is called through (see runtime_scopeRunner).
+		const nodePrototype = Below === Original ? Below.prototype : null;
 		/**
 		 * `AsyncResource`, remembering the caller that made each resource.
 		 */
@@ -289,8 +309,9 @@ function enableAsyncResourcePatching() {
 				// While the patches are on, whichever layer of them is in place: a restart takes them off and puts a new layer
 				// on, and a resource made before it keeps the caller that made it, as a snapshot made then does.
 				const pinned = isPatchingEnabled ? WeakMapMethods.get(RESOURCE_PINS, this) : undefined;
-				if (!pinned || typeof fn !== "function") return Reflect.apply(belowRun, this, concatLists([fn, thisArg], args));
-				return runtime_armed(fn, () => Reflect.apply(belowRun, this, [pinned, undefined, fn, thisArg, args]));
+				const run = nodePrototype === null ? belowRun : runtime_scopeRunner(nodePrototype, belowRun);
+				if (!pinned || typeof fn !== "function") return Reflect.apply(run, this, concatLists([fn, thisArg], args));
+				return runtime_armed(fn, () => Reflect.apply(run, this, [pinned, undefined, fn, thisArg, args]));
 			}
 
 			/**
