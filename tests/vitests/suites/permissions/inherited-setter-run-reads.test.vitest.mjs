@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T06:30:08-08:00 (1797258608)
+ *	@Last modified time: 2026-12-18T20:38:19-08:00 (1797655099)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -40,6 +40,7 @@ import { resolve } from "node:path";
 import slothlet from "@cldmv/slothlet";
 
 const FIXTURE = resolve("api_tests/api_test_inherited_setter_run_reads");
+const EXTRA = resolve("api_tests/api_test_inherited_setter_run_reads/extra");
 const DENIED = "PERMISSION_DENIED";
 
 const matrix = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));
@@ -326,6 +327,157 @@ describe.each(matrix)("an inherited accessor in a run answers as plain JavaScrip
 				[["shadow"], "sx", "read", "store"]
 			]
 		);
+		expect(assigned.code).toBe("ok");
+		expect(store.after).toBe(5);
+	});
+
+	/**
+	 * Run `outer` in the outermost run and `inner` in the run nested inside it, the shape choosing how deep the runs
+	 * go: "full>full" opens the inner one as a second full run the host opens, and "three deep" opens a third inside
+	 * that, with `inner` in the innermost one.
+	 * @param {"full>full"|"three deep"} shape - The shape.
+	 * @param {Array<Array<string>>} outer - The `[path, member, route]` steps made in the outermost run.
+	 * @param {Array<Array<string>>} inner - The steps made in the innermost run.
+	 * @returns {Promise<Array<object>>} What the innermost steps answered.
+	 */
+	const deepRuns = async (shape, outer, inner) => {
+		await boot();
+		try {
+			const outerSteps = async () => {
+				for (const step of outer) await api.act.act(...step);
+			};
+			const innerSteps = async () => {
+				const answers = [];
+				for (const step of inner) answers.push(await api.act.act(...step));
+				return answers;
+			};
+			const full = (fn) => api.slothlet.context.scope({ context: {}, isolation: "full", fn });
+			const out =
+				shape === "full>full"
+					? await full(async () => {
+							await outerSteps();
+							return full(innerSteps);
+						})
+					: await full(async () => {
+							await outerSteps();
+							return full(async () => full(innerSteps));
+						});
+			return out.map((line) => JSON.parse(line));
+		} finally {
+			await api.slothlet.shutdown();
+			api = undefined;
+		}
+	};
+
+	it.each(["full>full", "three deep"])("a getter that answers the instance itself answers it in %s runs too", async (shape) => {
+		const [same, wrote, read] = await deepRuns(
+			shape,
+			[[["me"], "me", "read", "store"]],
+			[
+				[["me"], "me", "same"],
+				[["me"], "me", "writeThrough"],
+				[["me"], "me", "read", "store"]
+			]
+		);
+		expect(same.code).toBe("ok");
+		expect(wrote.code).toBe("ok");
+		expect(read.after).toBe(9);
+	});
+
+	it.each(["full>full", "three deep"])(
+		"an own member deleted in front of a class setter hands a later write to it in %s runs too",
+		async (shape) => {
+			const [defined, deleted, assigned, read, store] = await deepRuns(
+				shape,
+				[[["shadow"], "sx", "read", "sx"]],
+				[
+					[["shadow"], "sx", "defineData"],
+					[["shadow"], "sx", "delete"],
+					[["shadow"], "sx", "assign"],
+					[["shadow"], "sx", "read", "sx"],
+					[["shadow"], "sx", "read", "store"]
+				]
+			);
+			expect([defined.code, deleted.code, assigned.code]).toEqual(["ok", "ok", "ok"]);
+			expect(read.after).toBe(5);
+			expect(store.after).toBe(5);
+		}
+	);
+
+	it.each(["full>full", "three deep"])(
+		"a prototype the outer run gave the node takes the inner run's write in %s runs too",
+		async (shape) => {
+			const [assigned, given] = await deepRuns(
+				shape,
+				[[["inst"], "sx", "given"]],
+				[
+					[["inst"], "sx", "assign"],
+					[["inst"], "sx", "read", "viaGiven"]
+				]
+			);
+			expect(assigned.code).toBe("ok");
+			expect(given.after).toBe(5);
+		}
+	);
+
+	it.each(["full>full", "three deep"])(
+		"a member the outer run deleted in front of a class setter hands the inner run's write to the setter in %s runs too",
+		async (shape) => {
+			const [assigned, store] = await deepRuns(
+				shape,
+				[
+					[["shadow"], "sx", "defineData"],
+					[["shadow"], "sx", "delete"]
+				],
+				[
+					[["shadow"], "sx", "assign"],
+					[["shadow"], "sx", "read", "store"]
+				]
+			);
+			expect(assigned.code).toBe("ok");
+			expect(store.after).toBe(5);
+		}
+	);
+
+	/**
+	 * Run the steps in a full run the host opens that first mounts a module, so the run has a tree of its own.
+	 * @param {function(): Promise<Array<string>>} fn - The steps, answered with one JSON line each.
+	 * @returns {Promise<Array<object>>} What the steps answered.
+	 */
+	const fullWithExtra = async (fn) => {
+		await boot();
+		try {
+			const out = await api.slothlet.context.scope({
+				context: {},
+				isolation: "full",
+				fn: async () => {
+					await api.slothlet.api.add("extra", EXTRA, { id: "extra" });
+					return fn();
+				}
+			});
+			return out.map((line) => JSON.parse(line));
+		} finally {
+			await api.slothlet.shutdown();
+			api = undefined;
+		}
+	};
+
+	it("a module the host adds inside a full run keeps the inherited setter's write and its read in agreement", async () => {
+		const [assigned, read] = await fullWithExtra(async () => [
+			await who.leaf(api).act(["inst"], "sx", "assign"),
+			await who.leaf(api).act(["inst"], "sx", "read", "sx")
+		]);
+		expect(assigned.code).toBe("ok");
+		expect(read.after).toBe(5);
+	});
+
+	// The run's tree copy does not carry the node's prototype chain, so the setter's write and the store member read
+	// disagree once the run has a tree of its own (#1610) — red here and on next until that fix lands.
+	it.fails("a module the host adds inside a full run leaves the store the setter wrote (#1610)", async () => {
+		const [assigned, store] = await fullWithExtra(async () => [
+			await who.leaf(api).act(["inst"], "sx", "assign"),
+			await who.leaf(api).act(["inst"], "sx", "read", "store")
+		]);
 		expect(assigned.code).toBe("ok");
 		expect(store.after).toBe(5);
 	});
