@@ -4649,6 +4649,19 @@ export function TrapsLayer(Base) {
 					return true;
 				};
 
+				// A class's own `prototype` is read-only and not configurable, and a definition of a node that would make it
+				// configurable or enumerable, an accessor, writable or another value is refused, as a class refuses it (#1652).
+				const refusesClassPrototype = (prop, descriptor) => {
+					if (prop !== "prototype") return false;
+					const fn = functionOf(wrapper.____slothletInternal.impl);
+					if (fn === null) return false;
+					const base = isCompositionLayer(fn) && layerForwards(fn, prop) ? layerUnderlying(fn) : fn;
+					const held = Objects.getOwnPropertyDescriptor(base, prop);
+					if (held === undefined || held.configurable || !("value" in held) || held.writable) return false;
+					if (descriptor.configurable === true || descriptor.enumerable === true || "get" in descriptor || "set" in descriptor) return true;
+					return descriptor.writable === true || ("value" in descriptor && !Objects.is(descriptor.value, held.value));
+				};
+
 				// A function's own `prototype` is fixed on the shell when the node first describes it (see the description trap), so a
 				// definition or removal of it made before any description is decided as it is after: the description runs first, for
 				// the node's own sake, and the engine's check then finds the member fixed.
@@ -5339,6 +5352,7 @@ export function TrapsLayer(Base) {
 							// and never a framework-reserved key (the built-in write rules).
 							assertOwnedWrite(wrapper, prop);
 							fixPrototypeFirst(target, prop);
+							if (refusesClassPrototype(prop, descriptor)) return false;
 							// A view `self` handed out stands for its node: the node is what is defined (#625).
 							if ("value" in descriptor) descriptor = { __proto__: null, ...descriptor, value: unwrapSelfView(descriptor.value) };
 							// An object defined after the api was built is data, as one assigned is (#826).
