@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T02:39:55-08:00 (1797071995)
+ *	@Last modified time: 2026-12-18T17:48:29-08:00 (1797644909)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2771,7 +2771,15 @@ function resolveSupplier(record, capture = null) {
 					return AUTHORED;
 				return fallback;
 			}
-			const { matches } = placement;
+			// Several calls of the chain entered through the frame's own file (a runner that handed code to another of its own
+			// exports, which reached it again): the source says which export holds the frame, or its helper's caller, and
+			// that call is the one the code runs in (#1646). Code in no export's range keeps every call.
+			const matches =
+				placement.byFile && placement.matches.length > 1
+					? runtime_narrowMatches(placement.matches, frame, range, index)
+					: placement.matches;
+			// Frames cut short before the export that holds the frame cannot say which call it runs in: read a longer capture.
+			if (matches.length > 1 && placement.byFile && !complete) return undefined;
 			// Placed by its plain path alone (a module's folder, a CommonJS file): it is that file's code only when it runs
 			// the file's own source (#597).
 			if (placement.unverified && !runtime_runsFileSource(frame) && !runtime_runsRunnerTransform(frame)) return fallback;
@@ -4642,6 +4650,33 @@ function runtime_narrowToLeaf(leaves, frame, outer = []) {
 	}
 	if (best) return [best];
 	return runtime_fileModuleOf(leaves);
+}
+
+/**
+ * The call of a chain a frame of a file several of its calls entered through runs in (#1646): the calls' leaves are
+ * narrowed by the source ranges of their exports, as the leaves of a file are for a frame outside the chain (see
+ * {@link runtime_narrowToLeaf}). One leaf holding the frame, or the frame's helper's caller, is the one call it runs in;
+ * code outside every export's range, or a file whose source cannot be read, leaves every call.
+ * @param {Array<object>} matches - The chain's calls placed on the frame's file.
+ * @param {object} frame - The frame.
+ * @param {Iterable<object>|string} range - The frames of the call, innermost first.
+ * @param {number} index - Where the frame is in the range.
+ * @returns {Array<object>} The one call, or every call.
+ * @private
+ */
+function runtime_narrowMatches(matches, frame, range, index) {
+	if (typeof range === "string") return matches;
+	const wrappers = mapList(matches, (match) => match.currentWrapper);
+	// Slothlet's own frames between the frame and the export that called it (a `run()` / `scope()` callback is entered
+	// through them) are not another file's code: the walk looks past them.
+	const outer = [];
+	for (const further of framesOf(runtime_framesAfter(range, index))) {
+		if (!isFrameworkPath(further.path)) listPush(outer, further);
+	}
+	const narrowed = runtime_narrowToLeaf(wrappers, frame, outer);
+	if (narrowed.length !== 1) return matches;
+	const found = keepAll(matches, (match) => match.currentWrapper === narrowed[0]);
+	return found.length === 1 ? found : matches;
 }
 
 /**
