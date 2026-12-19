@@ -5489,10 +5489,20 @@ export function TrapsLayer(Base) {
 									? wrapper.____slothletInternal.impl
 									: null;
 							const instanceDescriptor = "value" in raw ? raw : descriptor;
+							// The member as the node describes it now, which is what a definition that leaves `writable` out keeps: a
+							// named export of a function node is held by its function's layer, not by the node (#1645).
+							const heldMember = getOwnPropertyDescriptorTrap(target, prop, false);
+							const wasData = heldMember !== undefined && "value" in heldMember;
+							const wasWritable = wasData && heldMember.writable === true;
+							// The node's own store keeps every member read-only, so a member that stays writable says so on it too.
+							const isAccessor = "get" in descriptor || "set" in descriptor;
+							const staysWritable = !isAccessor && ("writable" in descriptor ? descriptor.writable === true : wasWritable);
+							const ownDescriptor =
+								staysWritable && !("writable" in descriptor) ? { __proto__: null, ...descriptor, writable: true } : descriptor;
 							// All are checked before any changes, so a refusal by one leaves the others as they were.
 							if (
 								(bindsTarget && !canDefine(target, prop, shellDescriptor)) ||
-								!canDefine(wrapper, prop, descriptor) ||
+								!canDefine(wrapper, prop, ownDescriptor) ||
 								(moduleObject !== null && !canDefine(moduleObject, prop, raw)) ||
 								(instance !== null && !canDefine(instance, prop, instanceDescriptor))
 							)
@@ -5502,10 +5512,8 @@ export function TrapsLayer(Base) {
 							if (moduleObject !== null && typeof prop === "string") SetMethods.add(moduleObjectKeys(moduleObject), prop);
 							// Whether the member takes a write once defined, as the same definition leaves it on an object (#749): the
 							// node's own store keeps every member read-only, so what was asked for is remembered beside it.
-							const wasData = hasOwn(wrapper, prop) && "value" in Reflect.getOwnPropertyDescriptor(wrapper, prop);
-							const wasWritable = wasData && reportsWritable(wrapper, prop);
 							if (bindsTarget) Reflect.defineProperty(target, prop, shellDescriptor);
-							if (!Reflect.defineProperty(wrapper, prop, descriptor)) return false;
+							if (!Reflect.defineProperty(wrapper, prop, ownDescriptor)) return false;
 							// A deletion of the member queued for the load is behind this definition, which lands
 							// at once: the member ends as the defined one, as on the plain object (#653), and — a
 							// deletion having come before it — lists where the definition put it (#1249 review).
@@ -5513,8 +5521,6 @@ export function TrapsLayer(Base) {
 								SetMethods.add((internal.writtenAfterDelete ??= new Set()), prop);
 								wrapper.___dropQueuedChange("deleteProperty", prop);
 							}
-							const isAccessor = "get" in descriptor || "set" in descriptor;
-							const staysWritable = !isAccessor && ("writable" in descriptor ? descriptor.writable === true : wasWritable);
 							if (isAccessor || staysWritable) {
 								if (internal.readOnlyKeys) SetMethods.delete(internal.readOnlyKeys, prop);
 							} else SetMethods.add((internal.readOnlyKeys ??= new Set()), prop);
