@@ -22,11 +22,11 @@ const instances = [];
 afterEach(async () => {
 	while (instances.length) {
 		const api = instances.pop();
-		await Promise.race([api.shutdown().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
+		await api.shutdown();
 	}
 });
 
-// #1647: the run's view handed to a module leaf does not rescue the subfolder await.
+// #1647: a module leaf awaiting the subfolder through the run's view settles.
 it("a module leaf awaiting view.o.deep inside a full-isolation scope settles", async () => {
 	const api = await slothlet({ base: BASE, mode: "lazy", runtime: "async", silent: true, permissions: { mode: "on", policy: "allow" } });
 	instances.push(api);

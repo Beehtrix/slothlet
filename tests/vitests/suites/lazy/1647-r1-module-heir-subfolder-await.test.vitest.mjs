@@ -22,7 +22,7 @@ const instances = [];
 afterEach(async () => {
 	while (instances.length) {
 		const api = instances.pop();
-		await Promise.race([api.shutdown().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
+		await api.shutdown();
 	}
 });
 
