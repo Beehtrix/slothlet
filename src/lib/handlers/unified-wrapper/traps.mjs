@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T18:03:27-08:00 (1797127407)
+ *	@Last modified time: 2026-12-18T16:11:47-08:00 (1797639107)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3943,7 +3943,17 @@ export function TrapsLayer(Base) {
 						wrapper.____slothletInternal.impl &&
 						(typeof wrapper.____slothletInternal.impl === "object" || typeof wrapper.____slothletInternal.impl === "function")
 					) {
-						const implDescriptor = onImpl(wrapper, (impl) => (prop in impl ? Objects.getOwnPropertyDescriptor(impl, prop) : null));
+						let implDescriptor = onImpl(wrapper, (impl) => (prop in impl ? Objects.getOwnPropertyDescriptor(impl, prop) : null));
+						// A layer reports every member it forwards configurable, as it must; a function's own `prototype`, which the
+						// function holds writable and not configurable, is described as the function holds it (#1644).
+						if (implDescriptor !== null && prop === "prototype" && implDescriptor.configurable && "value" in implDescriptor) {
+							const layered = wrapper.____slothletInternal.impl;
+							if (typeof layered === "function" && isCompositionLayer(layered) && layerForwards(layered, prop)) {
+								const held = Objects.getOwnPropertyDescriptor(layerUnderlying(layered), prop);
+								if (held !== undefined && "value" in held && held.writable && !held.configurable)
+									implDescriptor = { __proto__: null, ...implDescriptor, configurable: false };
+							}
+						}
 						// A member holding the module's code is described only to a caller that may call the node, as reading it
 						// is checked (#632).
 						if (implDescriptor !== null && redact && !asHeld && isCodeMemberWithheld(wrapper, implDescriptor, kept)) return undefined;
