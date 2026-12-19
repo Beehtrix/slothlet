@@ -69,6 +69,7 @@ import {
 	StringMethods,
 	Symbol,
 	TypeError,
+	WeakMap,
 	WeakMapMethods,
 	WeakSet,
 	WeakSetMethods,
@@ -1555,6 +1556,9 @@ function adoptDefinedAccessor(wrapper, descriptor) {
 	return result;
 }
 
+// The function each closed callable shell last took its `length` and `name` from, so a reload that swaps it is noticed (#1634).
+const CLOSED_SHELL_IMPL = new WeakMap();
+
 /**
  * The getters a node holding a class instance keeps for a member written through it, which only read the member off the
  * instance (see the set trap): the member is the instance's, and is described as the instance holds it (#971).
@@ -2281,7 +2285,26 @@ export function TrapsLayer(Base) {
 						typeof target === "function" &&
 						!Reflect.isExtensible(target)
 					) {
-						const closedKey = Reflect.getOwnPropertyDescriptor(target, prop);
+						let closedKey = Reflect.getOwnPropertyDescriptor(target, prop);
+						// A node closed with preventExtensions holds them configurable: a reload that swapped the function since
+						// the node was closed refreshes them from the new one, as a seal or freeze cannot (#1634).
+						if (
+							closedKey !== undefined &&
+							closedKey.configurable === true &&
+							"value" in closedKey &&
+							WeakMapMethods.get(CLOSED_SHELL_IMPL, target) !== wrapperInternal.impl
+						) {
+							WeakMapMethods.set(CLOSED_SHELL_IMPL, target, wrapperInternal.impl);
+							const keysToRefresh = ["length", "name"];
+							for (let at = 0; at < keysToRefresh.length; at++) {
+								const key = keysToRefresh[at];
+								const held = Reflect.getOwnPropertyDescriptor(target, key);
+								if (held !== undefined && held.configurable === true && "value" in held && held.writable === false) {
+									Reflect.defineProperty(target, key, { __proto__: null, ...held, value: shellValue(wrapper, key) });
+								}
+							}
+							closedKey = Reflect.getOwnPropertyDescriptor(target, prop);
+						}
 						if (closedKey !== undefined && "value" in closedKey) return closedKey.value;
 					}
 					if (prop === "length" && !memberShadowsWrapperProp) {
@@ -5166,6 +5189,7 @@ export function TrapsLayer(Base) {
 							);
 						}
 					}
+					if (typeof target === "function") WeakMapMethods.set(CLOSED_SHELL_IMPL, target, wrapper.____slothletInternal.impl);
 					return Reflect.preventExtensions(target);
 				};
 
