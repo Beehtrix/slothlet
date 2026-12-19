@@ -4597,21 +4597,17 @@ export function TrapsLayer(Base) {
 							!("value" in ownAccessor) &&
 							originalAccessor(ownAccessor).set === ownAccessor.set &&
 							originalAccessor(ownAccessor).get === ownAccessor.get;
-						if (ownAccessor && !("value" in ownAccessor) && !forwardsToShared) {
+						// A full-isolation run's `self` writing a member a framework forward keeps to a live impl member (a
+						// class-instance member the host wrote, #589): the forward would land the write on the impl itself.
+						// It is kept in the run's record instead, as a write to a data member is (#1625) — the checks and the
+						// record are the shared ones below, so the accessor's setter does not run for the write.
+						const isFrameworkForward =
+							ownAccessor !== undefined &&
+							!("value" in ownAccessor) &&
+							(WeakSetMethods.has(INSTANCE_FORWARDERS, ownAccessor.get) || WeakSetMethods.has(LIVE_FORWARDERS, ownAccessor.get));
+						const forwardRunSink = isFrameworkForward ? takeRunWrite(wrapper, prop) : null;
+						if (ownAccessor && !("value" in ownAccessor) && !forwardsToShared && forwardRunSink === null) {
 							if (!ownAccessor.set) return false;
-							// A full-isolation run's `self` writing a member a framework forward keeps to a live impl member (a
-							// class-instance member the host wrote, #589): the forward would land the write on the impl itself.
-							// It is kept in the run's record instead, as a write to a data member is (#1625).
-							if (WeakSetMethods.has(INSTANCE_FORWARDERS, ownAccessor.get) || WeakSetMethods.has(LIVE_FORWARDERS, ownAccessor.get)) {
-								const forwardRunSink = takeRunWrite(wrapper, prop);
-								if (forwardRunSink !== null) {
-									if (!reportsWritable(wrapper, prop)) return false;
-									const forwardModuleObject = moduleObjectOf(wrapper, prop);
-									if (forwardModuleObject !== null && !hasOwn(forwardModuleObject, prop) && !Reflect.isExtensible(forwardModuleObject))
-										return false;
-									return forwardRunSink({ op: "set", value: wrapper.___wrapOnSet(prop, value) });
-								}
-							}
 							landed();
 							FunctionMethods.call(ownAccessor.set, wrapper.____slothletInternal.proxy ?? wrapper, value);
 							return true;
@@ -4620,7 +4616,7 @@ export function TrapsLayer(Base) {
 						// runWrite): every check above has passed, so the write is stored as the node would store it, in
 						// the run's own record instead of on the node. A member the node reports read-only, or a new key the
 						// module's object cannot take, refuses it as it would here.
-						const runSink = takeRunWrite(wrapper, prop);
+						const runSink = forwardRunSink ?? takeRunWrite(wrapper, prop);
 						if (runSink !== null) {
 							if (!reportsWritable(wrapper, prop)) return false;
 							const runModuleObject = moduleObjectOf(wrapper, prop);
