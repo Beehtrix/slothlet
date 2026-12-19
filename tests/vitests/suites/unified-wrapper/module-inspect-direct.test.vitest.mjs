@@ -70,6 +70,11 @@ describe.each(matrix)("a module's own call of a value's inspect hook ($mode, $ru
 		expect(await api.guest.call.shown(`x.${name}`)).toBe(util.inspect(twins[name]));
 	});
 
+	it("a class instance whose hook answers itself is named by its class, as plain JS prints it", async () => {
+		await load();
+		expect(await api.guest.call.shown("x.guard")).toBe(util.inspect(twins.guard));
+	});
+
 	it("a plain object's hook runs once, on the node, and prints what plain JS prints", async () => {
 		await load();
 		globalThis.__inspectDirect.runs = 0;
@@ -77,5 +82,52 @@ describe.each(matrix)("a module's own call of a value's inspect hook ($mode, $ru
 		expect(globalThis.__inspectDirect.runs).toBe(1);
 		expect(globalThis.__inspectDirect.thisIsProxy).toBe(true);
 		expect(text).toBe(util.inspect(twins.plain));
+	});
+});
+
+const denyMember = (target) => ({ mode: "on", policy: "allow", rules: [{ caller: "guest.**", target, effect: "deny" }] });
+const MEMBER_DENY = { url: "v.x.url.href", subUrl: "v.x.subUrl.href", emptyUrl: "v.x.emptyUrl.href", headers: "v.x.headers.get" };
+
+describe.each(matrix)("a member the reader is refused is never printed ($mode, $runtime)", ({ mode, runtime }) => {
+	const loadDenied = async (name) => {
+		api = await slothlet({ base: FIXTURE, mode, runtime, silent: true, permissions: denyMember(MEMBER_DENY[name]) });
+	};
+
+	it.each(Object.keys(MEMBER_DENY))("%s: the print, and a direct hook call at depth 2 and -1", async (name) => {
+		await loadDenied(name);
+		const prints = [
+			await api.guest.call.shown(`x.${name}`),
+			await api.guest.call.directText(`x.${name}`, 2),
+			await api.guest.call.directText(`x.${name}`, -1)
+		];
+		const plainDirect = (depth) => {
+			const answer = twins[name][util.inspect.custom](depth, {}, util.inspect);
+			return typeof answer === "string" ? answer : util.inspect(answer);
+		};
+		if (name === "headers") {
+			// Nothing of a headers' print is refused by a deny on a method: it prints as plain JS does.
+			expect(prints[0]).toBe(util.inspect(twins.headers));
+			expect(prints[1]).toBe(plainDirect(2));
+			expect(prints[2]).toBe(plainDirect(-1));
+			return;
+		}
+		for (const text of prints) {
+			expect(text).not.toContain("href");
+			expect(text).not.toContain(`${twins[name].origin}${twins[name].pathname}`);
+			expect(text).toContain("origin");
+		}
+	});
+});
+
+describe.each(matrix)("a node printed in a full-isolation run shows what plain JS prints ($mode, $runtime)", ({ mode, runtime }) => {
+	it.each(["guard", "subUrl", "url", "headers", "emptyUrl", "protoUrl", "plain"])("%s", async (name) => {
+		api = await slothlet({ base: FIXTURE, mode, runtime, silent: true, permissions: OPEN });
+		let plain;
+		try {
+			plain = util.inspect(twins[name]);
+		} catch {
+			plain = "throws";
+		}
+		expect(await api.guest.call.shownInRun(`x.${name}`)).toBe(plain);
 	});
 });

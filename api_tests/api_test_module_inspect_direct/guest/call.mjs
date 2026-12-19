@@ -45,3 +45,30 @@ export const shown = async (path) => {
 	for (const key of path.split(".")) node = await node[key];
 	return String(util.inspect(node));
 };
+
+/**
+ * Call the hook of the node at `path` by hand and print what came back, as a module does.
+ * @param {string} path - Dotted path below `self.v`.
+ * @param {number} depth - The depth the hook is asked at.
+ * @returns {Promise<string>} What the hook answered, printed.
+ */
+export const directText = async (path, depth) => {
+	let node = self.v;
+	for (const key of path.split(".")) node = await node[key];
+	const result = node[util.inspect.custom](depth, {}, util.inspect);
+	return typeof result === "string" ? result : String(util.inspect(result));
+};
+
+/**
+ * Print the node at `path` inside a full-isolation run this module opens, as the run's reader sees it.
+ * @param {string} path - Dotted path below `self.v`.
+ * @returns {Promise<string>} What it prints, or `"throws"`.
+ */
+export const shownInRun = async (path) =>
+	self.slothlet.context.run.self({ isolation: "full" }, async () => {
+		try {
+			return await shown(path);
+		} catch {
+			return "throws";
+		}
+	});

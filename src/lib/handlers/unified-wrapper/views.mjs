@@ -3506,15 +3506,20 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 		// walk holds the accessors it may read as the values they answer, as plain JS's print of the built-in shows
 		// them, and holds none of the prototype's methods, which that print does not show (#1400).
 		const childProto = proto;
-		const engineValue =
-			impl !== null &&
-			typeof impl === "object" &&
-			!util.types.isProxy(impl) &&
-			(dataKind(impl) !== null || (childProto !== null && childProto !== Objects.prototype && isIntrinsic(childProto)));
-		if (childProto !== null && childProto !== Objects.prototype) {
-			for (let k = 0, protoKeys = Reflect.ownKeys(childProto); k < protoKeys.length; k++) {
+		// A value with the realm's prototype anywhere in its chain is one (a subclass of `URL` is), and its accessors
+		// are the ones on the realm's prototypes up that chain, where the subclass's own prototype holds none of them.
+		let engineChain = false;
+		for (let link = childProto; !engineChain && link !== null && link !== Objects.prototype; link = Reflect.getPrototypeOf(link))
+			engineChain = isIntrinsic(link);
+		const engineValue = impl !== null && typeof impl === "object" && !util.types.isProxy(impl) && (dataKind(impl) !== null || engineChain);
+		for (let link = childProto; link !== null && link !== Objects.prototype; link = Reflect.getPrototypeOf(link)) {
+			// A plain class shows what its own prototype holds, as before; an engine value reads the accessors up the
+			// chain, where the engine's own prototype is, and none of the module's own classes' beyond the first.
+			if (!engineValue && link !== childProto) break;
+			if (engineValue && link !== childProto && !isIntrinsic(link)) continue;
+			for (let k = 0, protoKeys = Reflect.ownKeys(link); k < protoKeys.length; k++) {
 				const key = protoKeys[k];
-				const protoDescriptor = Objects.getOwnPropertyDescriptor(childProto, key);
+				const protoDescriptor = Objects.getOwnPropertyDescriptor(link, key);
 				if (typeof key === "symbol" || !protoDescriptor?.enumerable) continue;
 				if (hasOwn(out, key)) continue;
 				if (!engineValue) {
