@@ -543,6 +543,26 @@ function liveReceiver(thisArg, methodNode) {
 }
 
 /**
+ * The arguments of a method that runs on a class instance, with each node that fronts that same instance (its own echo
+ * node, say) replaced by the instance, as a call in plain JS hands it over. The list is copied only when one is replaced.
+ * @param {Array<*>} args - The arguments.
+ * @param {*} receiver - What the method runs on.
+ * @returns {Array<*>} The arguments the method gets.
+ * @private
+ */
+function instanceForOwnNode(args, receiver) {
+	let out = args;
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index];
+		if (arg === null || (typeof arg !== "object" && typeof arg !== "function")) continue;
+		if (resolveWrapper(unwrapSelfView(arg))?.____slothletInternal?.impl !== receiver) continue;
+		if (out === args) out = listCopy(args);
+		out[index] = receiver;
+	}
+	return out;
+}
+
+/**
  * Run a hooked call whose path has around hooks.
  *
  * @param {object} wrapper - The UnifiedWrapper being invoked.
@@ -2928,6 +2948,9 @@ export function TrapsLayer(Base) {
 					// read and write the instance's own state through `this`, so it gets the instance too (#590).
 					// An ordinary `thisArg`, or one not one of our wrappers, passes through unchanged.
 					const effectiveThisArg = liveReceiver(thisArg, wrapper);
+					// A node of the instance the method runs on, handed to it as an argument, is the instance itself, as it is in plain
+					// JS: the method reads its `#private` fields off it.
+					if (effectiveThisArg !== thisArg) args = instanceForOwnNode(args, effectiveThisArg);
 
 					// Permission enforcement: check before hooks or function execution.
 					// Only applies to inter-module calls (caller context exists); external calls

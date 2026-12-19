@@ -40,7 +40,6 @@ import slothlet from "@cldmv/slothlet";
 
 const FIXTURE = resolve("api_tests/api_test_instance_echo_identity/mod");
 const DENIED = "PERMISSION_DENIED";
-const PRIVATE = "Cannot read private member #secret from an object whose class did not declare it";
 
 const DENY_STORE = [{ caller: "guest.**", target: "box.store", effect: "deny" }];
 const MATRIX = [];
@@ -221,11 +220,11 @@ describe.each(OFF)(
 			expect(box.peek(box.who())).toBe(42);
 		});
 
-		it("the getter's echo is the node, whose private field no read through it reaches", async () => {
+		it("a method given the instance's own echo node reads the instance's private field", async () => {
 			api = await boot(settings);
 			const box = await api.box;
-			// The getter answers the node (#1448): a `#private` read needs the instance itself, as on the live runtime.
-			expect(() => box.peek(box.me)).toThrow(PRIVATE);
+			// The node handed to a method of its own instance reaches the instance, as the instance does in plain JS.
+			expect(box.peek(box.me)).toBe(42);
 		});
 
 		it("a method read through the getter's echo reads its own private field", async () => {
@@ -372,3 +371,22 @@ describe.each(MATRIX)("a run reads its own instance as the run holds it > $mode 
 		});
 	});
 });
+
+describe.each(ON)(
+	"with the permission system on, a method given its own instance's echo node reads the private field > $mode / $runtime",
+	(settings) => {
+		let api;
+
+		afterEach(async () => {
+			await api?.slothlet.shutdown();
+			api = undefined;
+		});
+
+		it("answers the private field the host may read", async () => {
+			api = await boot(settings);
+			const box = await api.box;
+			expect(box.peek(box.me)).toBe(42);
+			expect(box.peek(box.who())).toBe(42);
+		});
+	}
+);
