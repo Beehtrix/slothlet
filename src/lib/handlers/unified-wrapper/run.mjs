@@ -6272,7 +6272,13 @@ function makeRunSelf(slothlet, parentSelf, record) {
 										shell,
 										prop,
 										"value" in desc
-											? { __proto__: null, value: readMember(prop, view), writable: desc.writable, enumerable: desc.enumerable, configurable: false }
+											? {
+													__proto__: null,
+													value: readMember(prop, view),
+													writable: desc.writable,
+													enumerable: desc.enumerable,
+													configurable: false
+												}
 											: { __proto__: null, get: desc.get, set: desc.set, enumerable: desc.enumerable, configurable: false }
 									);
 								}
