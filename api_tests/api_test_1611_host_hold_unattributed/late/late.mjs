@@ -7,14 +7,14 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T20:22:48-08:00 (1797654168)
+ *	@Last modified time: 2026-12-19T11:52:23-08:00 (1797709943)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
 /**
- * @fileoverview Fixture (#1611 round 3): a module added while a host-started flow runs, whose top level makes a
+ * @fileoverview Fixture (#1480): a module added while a host-started flow runs, whose top level makes a
  * promise that calls another module's leaf once it resumes.
  */
 import { self } from "@cldmv/slothlet/runtime";
