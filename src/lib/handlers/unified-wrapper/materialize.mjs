@@ -2429,7 +2429,7 @@ export function MaterializeLayer(Base) {
 			 * when the node no longer holds it, or undefined when there is nothing to keep for it here. An array node's
 			 * element or `length` is its array's. A node below (a module's) carries its own writes. An accessor definition
 			 * code made at runtime is kept as the node holds it — its `get` and `set`, `enumerable` and `configurable`
-			 * (#1385); an accessor the module's file has is not a change and is never noted, so only a runtime definition
+			 * (#1385); an accessor the module's file has is noted and unnoted at the capture, never kept, so only a runtime definition
 			 * reaches here as one. A member the module's value holds is left to the module.
 			 * @param {string|symbol} key - The member.
 			 * @returns {PropertyDescriptor|null|undefined} What to keep.
