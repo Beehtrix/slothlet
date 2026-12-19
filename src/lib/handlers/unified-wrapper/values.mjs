@@ -32,7 +32,7 @@
 import { isNode, util, EventEmitter, inheritsFrom } from "#helpers/platform";
 import { treeBorrow } from "#helpers/tree-borrow";
 import { internals as builtinsJoinInternals } from "#helpers/builtins-join";
-import { isCompositionLayer, layerHeldKeys, layerMethodOriginal, layerUnderlying } from "#helpers/composition";
+import { isCompositionLayer, layerForwards, layerHeldKeys, layerMethodOriginal, layerUnderlying } from "#helpers/composition";
 import { SlothletError } from "#errors";
 import { isFrameworkReservedKey } from "#helpers/reserved-keys";
 import { runtime_isWrappedClassInstance } from "#helpers/class-instance-wrapper";
@@ -172,7 +172,9 @@ let trustedRootOwn,
 	resolveWrapper,
 	snapshotBarrier,
 	definesOnInstance,
-	liveReceiver;
+	liveReceiver,
+	runStoredViewFor,
+	runSelfDelegated;
 /** The proxy registry's accessors (see `Values.#proxyRegistry`), set when the class is defined. */
 let registeredWrapper, isRegisteredProxy, registerProxy;
 let isClassInstance;
@@ -1890,6 +1892,49 @@ function isModuleProxy(value) {
 	if (isSlothletValue(value) || isFrameworkInternal(value)) return false;
 	if (isCompositionLayer(value)) return isModuleProxy(layerUnderlying(value));
 	return true;
+}
+
+/**
+ * The module's own Proxy a node's impl fronts, past every composition layer the build put over it, when a change to
+ * `prop` through the node is the Proxy's to answer (#1394): the Proxy, or the stand-in the module's Proxy is handed
+ * out as, when the impl fronts one and no layer on the way holds `prop` itself — a named export beside a Proxy
+ * default is the node's own member, which the layer answers as on any node — and null for any other impl. `prop`
+ * null asks for a change to the node itself (its prototype, its seal), which the Proxy answers whenever the node
+ * fronts one. A change routed here goes through the Proxy's traps, so a key the module deleted still reaches it and
+ * a trap's answer is honoured; a key a layer holds never does, so sealing or freezing the node takes the layer's
+ * members as its own, as on the node (#1445's accessors included).
+ * @param {*} impl - The node's impl.
+ * @param {string|symbol|null} prop - The member a change is about, or null for a change to the node itself.
+ * @returns {object|Function|null} The Proxy the change goes to, or null.
+ * @private
+ *
+ * @example
+ * moduleProxyRoute(moduleProxyOver({ n: 0 }), "n"); // the Proxy
+ * moduleProxyRoute(layerOver(moduleProxyOver({ n: 0 }), { own: 1 }), "own"); // null: the layer's own member
+ */
+function moduleProxyRoute(impl, prop, depth = 0) {
+	let at = impl;
+	for (;;) {
+		while (isCompositionLayer(at)) {
+			if (prop !== null && prop !== undefined && !layerForwards(at, prop)) return null;
+			at = layerUnderlying(at);
+		}
+		// A node the impl fronts is what its reads and writes reach (see the delegation in the wrapper's
+		// traps), so the route looks through it too: a node holding a node holding the module's Proxy
+		// routes to the Proxy, and a member the fronted node holds itself stays off it (#1394 round 3).
+		// The node may be its proxy (the registry holds it) or the wrapper instance itself (a view `self`
+		// unwrapped to, #625). The depth bound keeps a cycle of nodes holding one another from walking
+		// forever.
+		if (depth <= 64 && at !== null && at !== undefined) {
+			const fronted = util.types.isProxy(at) ? registeredWrapper(at) : isSlothletValue(at) ? at : null;
+			if (fronted !== null && fronted !== undefined && fronted.____slothletInternal) {
+				at = fronted.____slothletInternal.impl;
+				depth++;
+				continue;
+			}
+		}
+		return isModuleProxy(at) || isModuleStandIn(at) ? at : null;
+	}
 }
 
 /**
@@ -3712,6 +3757,7 @@ export function ValuesLayer(Base) {
 					slothletValue: isSlothletValue,
 					moduleStandIn: isModuleStandIn,
 					moduleProxy: isModuleProxy,
+					moduleProxyRoute,
 					builtinFunction: isBuiltinFunction,
 					slotObject: isSlotObject,
 					nativeIterator: isNativeIterator,
@@ -3763,6 +3809,8 @@ export function ValuesLayer(Base) {
 					liveReceiver = methods.traps.liveReceiver;
 					isClassInstance = methods.is.classInstance;
 					snapshotBarrier = methods.run.snapshotBarrier;
+					runStoredViewFor = methods.run.runStoredViewFor;
+					runSelfDelegated = methods.run.runSelfDelegated;
 					realClass = registered;
 					moduleKey = methods.module.key;
 					moduleObjectOf = methods.module.objectOf;
@@ -3942,6 +3990,12 @@ export function ValuesLayer(Base) {
 					// An unloaded node (a lazy folder's) holds no value yet and a primitive holds no members: neither
 					// answers `in` (a primitive's read throws), so both answer no, as the has trap's guard does (#1377).
 					if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
+					// A node whose impl fronts another node answers `in` through the run's view of that node when a
+					// full-isolation run is answering: the run's additions and removals through the stored node landed
+					// in the run's record of it (see runStoredSelfAt), so its checks answer from there too (#1394
+					// round 6). Inside the delegated walk the run's own views answer plainly (see runSelfDelegated).
+					const runView = runStoredViewFor(wrapper.____slothlet, impl);
+					if (runView !== null) return runSelfDelegated(() => prop in runView);
 					return prop in impl;
 				}
 				return prototype !== null && Reflect.has(prototype, prop);
