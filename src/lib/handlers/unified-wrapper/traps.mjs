@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T22:42:06-08:00 (1797662526)
+ *	@Last modified time: 2026-12-18T23:21:06-08:00 (1797664866)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3858,14 +3858,15 @@ export function TrapsLayer(Base) {
 					) {
 						const implHeld = Reflect.getOwnPropertyDescriptor(liveHeld, prop);
 						const shellHeld = implHeld === undefined || implHeld.configurable ? undefined : Reflect.getOwnPropertyDescriptor(target, prop);
-						// While the permission system is on, an object or a function the node holds fixed stays virtualized: the shell would
-						// hold it for every reader, whatever the rules say of the member (see rules.mjs shellValue).
+						// An object or a function the node holds fixed stays virtualized in every mode but "disabled": the shell would hold it
+						// for every reader, whatever the rules say of the member, and a mode switched on later could not take it back off
+						// (see rules.mjs shellValue).
 						const objectHeld =
 							implHeld !== undefined &&
 							"value" in implHeld &&
 							implHeld.value !== null &&
 							(typeof implHeld.value === "object" || typeof implHeld.value === "function") &&
-							wrapper.____slothlet?.handlers?.permissionManager?.isEnabled?.() === true;
+							wrapper.____slothlet?.handlers?.permissionManager?.mode?.() !== "disabled";
 						if (!objectHeld && implHeld !== undefined && !implHeld.configurable && (shellHeld === undefined || shellHeld.configurable)) {
 							Reflect.defineProperty(
 								target,
@@ -3881,17 +3882,24 @@ export function TrapsLayer(Base) {
 									: {
 											__proto__: null,
 											// The node's own accessor, which reads the member as the object does; the object's getter is never handed out.
+											// Both go through the node, which runs the object's accessor on the object (a private field it reads is the
+											// object's), the reader's identity attached to the getter as the array branch above attaches it.
 											get:
 												typeof implHeld.get === "function"
-													? function () {
-															return Reflect.apply(implHeld.get, this, []);
-														}
+													? (() => {
+															const node = wrapper.____slothletInternal.proxy;
+															const reader = capturedReader(wrapper);
+															return () => readAsReader(wrapper, prop, node[prop], reader);
+														})()
 													: undefined,
 											set:
 												typeof implHeld.set === "function"
-													? function (value) {
-															Reflect.apply(implHeld.set, this, [value]);
-														}
+													? (() => {
+															const node = wrapper.____slothletInternal.proxy;
+															return (value) => {
+																node[prop] = value;
+															};
+														})()
 													: undefined,
 											enumerable: implHeld.enumerable,
 											configurable: false

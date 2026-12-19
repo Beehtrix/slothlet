@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T22:42:06-08:00 (1797662526)
+ *	@Last modified time: 2026-12-18T23:21:06-08:00 (1797664866)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -81,8 +81,7 @@ import {
 	listUnshift,
 	String,
 	StringMethods,
-	splitText,
-	TypeError
+	splitText
 } from "#helpers/intrinsics";
 import {
 	beforeChange,
@@ -5497,25 +5496,34 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				);
 			}
 			// A member the node holds writable and non-configurable, fixed read-only by the run: the run keeps the definition, and the
-			// node's shell (the host's) stays as it is, so the node's answer cannot satisfy the proxy's invariants for it.
+			// node's shell (the host's) stays as it is, so the node is handed a definition its engine accepts (the member's other
+			// attributes as they are) and the run's record and the view's shell take the read-only form.
 			if (op === "define" && !atInstanceRoot && payload !== null && typeof payload === "object" && payload.writable === false) {
-				let kept = false;
-				return runWrite(
-					node,
-					prop,
-					(made) => {
-						kept = sink(made) === true;
-						return kept;
-					},
-					() => {
-						try {
-							return apply(real);
-						} catch (error) {
-							if (kept && error instanceof TypeError) return true;
-							throw error;
-						}
+				const heldNow = Reflect.getOwnPropertyDescriptor(real, prop);
+				if (heldNow !== undefined && !heldNow.configurable && "value" in heldNow && heldNow.writable === true) {
+					const asked = { __proto__: null, ...payload };
+					delete asked.writable;
+					const done = runWrite(
+						node,
+						prop,
+						(made) => sink(made.op === "define" ? { ...made, descriptor: { __proto__: null, ...made.descriptor, writable: false } } : made),
+						() => Reflect.defineProperty(real, prop, asked)
+					);
+					if (done) {
+						const have = Reflect.getOwnPropertyDescriptor(shell, prop);
+						if (have === undefined || have.configurable)
+							Reflect.defineProperty(shell, prop, {
+								__proto__: null,
+								value: readMember(prop, view),
+								writable: false,
+								enumerable: "enumerable" in payload ? payload.enumerable === true : heldNow.enumerable,
+								configurable: false
+							});
+						else if (have.writable === true && "value" in have)
+							Reflect.defineProperty(shell, prop, { __proto__: null, ...have, writable: false });
 					}
-				);
+					return done;
+				}
 			}
 			return runWrite(node, prop, sink, () => apply(real));
 		};
@@ -6291,12 +6299,13 @@ function makeRunSelf(slothlet, parentSelf, record) {
 								!desc.configurable &&
 								!forked() &&
 								Reflect.isExtensible(shell) &&
-								// An object or function the node holds fixed stays virtualized while the permission system is on.
+								// An object or function the node holds fixed stays virtualized in every mode but "disabled" (a mode switched on later
+								// could not take it back off the shell).
 								!(
 									"value" in desc &&
 									desc.value !== null &&
 									(typeof desc.value === "object" || typeof desc.value === "function") &&
-									slothlet.handlers?.permissionManager?.isEnabled?.() === true
+									slothlet.handlers?.permissionManager?.mode?.() !== "disabled"
 								)
 							) {
 								const present = Reflect.getOwnPropertyDescriptor(shell, prop);
