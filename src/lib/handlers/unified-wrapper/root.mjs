@@ -25,7 +25,7 @@ import { util } from "#helpers/platform";
 import { treeBorrow } from "#helpers/tree-borrow";
 import { internals as builtinsJoinInternals } from "#helpers/builtins-join";
 import { internals as brandRecordInternals } from "#handlers/unified-wrapper/brand-record";
-import { isCompositionLayer, layerMethodOriginal, layerUnderlying } from "#helpers/composition";
+import { isCompositionLayer, layerForwards, layerMethodOriginal, layerUnderlying } from "#helpers/composition";
 import { isFrameworkMemberName, isFrameworkReservedKey } from "#helpers/reserved-keys";
 import {
 	listPush,
@@ -865,6 +865,7 @@ function rootClose(slothlet, target, isCallable, prototype, api = slothlet.api) 
 	// The root holds slothlet's namespace and root functions, which closing it would pin with it: module code may not
 	// change them (the built-in write rules), so it may not close the root. Refused before anything closes.
 	for (const name of setValues(SELF_FRAMEWORK_ROOTS)) if (hasOwn(api, name)) assertRootChange(slothlet, name);
+	if (isCallable) fixRootPrototype(slothlet, target, "prototype");
 	// A function root's api is a layer over its module's function, kept open so the function is not changed: the target
 	// alone closes then, and from then on holds the keys the root has (see rootTakesKey).
 	if (!Reflect.preventExtensions(api) && !isCompositionLayer(api)) return false;
@@ -877,6 +878,44 @@ function rootClose(slothlet, target, isCallable, prototype, api = slothlet.api) 
 		Reflect.defineProperty(target, key, rootShellDescriptor(Reflect.getOwnPropertyDescriptor(api, key), slothlet, key));
 	}
 	return Reflect.preventExtensions(target);
+}
+
+/**
+ * Fix a function root's own `prototype` on the root's target, as a function holds it: writable, and neither enumerable nor
+ * configurable. The api the root fronts is a layer that reports every member configurable, so the root answers a
+ * description, a removal or a definition of it from the target, which holds it fixed from the first of them (#1652).
+ * @param {object} slothlet - The instance.
+ * @param {object|Function} target - The root proxy's target.
+ * @param {string|symbol} prop - The member's key.
+ * @returns {void}
+ * @private
+ */
+function fixRootPrototype(slothlet, target, prop) {
+	if (prop !== "prototype" || typeof target !== "function" || !Reflect.isExtensible(target) || hasOwn(target, prop)) return;
+	const api = slothlet.api;
+	if (!isCompositionLayer(api) || !layerForwards(api, prop)) return;
+	const held = Reflect.getOwnPropertyDescriptor(layerUnderlying(api), prop);
+	if (held === undefined || !("value" in held) || held.writable !== true || held.configurable !== false) return;
+	// The target's own value is never read: the member is described and read through the root, as the invariants allow
+	// for a writable member.
+	Reflect.defineProperty(target, prop, { __proto__: null, value: undefined, writable: true, enumerable: false, configurable: false });
+}
+
+/**
+ * Whether the target holds the root function's `prototype` fixed and refuses a definition that would change what is fixed:
+ * made configurable or enumerable, made an accessor, or changed once read-only (#1652).
+ * @param {object|Function} target - The root proxy's target.
+ * @param {PropertyDescriptor} descriptor - The definition.
+ * @param {*} current - The value the root holds now.
+ * @returns {boolean} Whether the definition is refused.
+ * @private
+ */
+function refusesFixedPrototype(target, descriptor, current) {
+	const fixed = Reflect.getOwnPropertyDescriptor(target, "prototype");
+	if (fixed === undefined || fixed.configurable) return false;
+	if (descriptor.configurable === true || descriptor.enumerable === true || "get" in descriptor || "set" in descriptor) return true;
+	if (fixed.writable) return false;
+	return descriptor.writable === true || ("value" in descriptor && !Objects.is(descriptor.value, current));
 }
 
 /**
@@ -894,9 +933,13 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	// A member defined can be one a front's path answers by (see `pathPlace` in run): its cache answers by it.
 	slothlet._bumpFrontEpoch();
 	const api = slothlet.api;
+	fixRootPrototype(slothlet, target, prop);
 	// A definition that changes nothing (freezing a root already frozen) is no write, as on a node (#667).
 	if (!Reflect.isExtensible(target) && isUnchangingDefinition(target, prop, descriptor)) return true;
 	assertRootChange(slothlet, prop);
+	// The root function's own `prototype`, fixed on the target, refuses what a function's refuses (#1652).
+	const fixedPrototype = prop === "prototype" && !Reflect.getOwnPropertyDescriptor(target, prop)?.configurable;
+	if (fixedPrototype && refusesFixedPrototype(target, descriptor, Reflect.get(api, prop))) return false;
 	// A name with the framework's prefix is absorbed as a node's definition absorbs it (see absorbsFrameworkName).
 	const absorbed = absorbsFrameworkName(target, prop, descriptor);
 	if (absorbed !== undefined) return absorbed;
@@ -920,6 +963,9 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	if (!Reflect.defineProperty(api, prop, descriptor)) return false;
 	noteRootWrite(slothlet, api, prop, true);
 	const held = Reflect.getOwnPropertyDescriptor(api, prop);
+	// What the target holds fixed follows the definition: the root's own `prototype` stays fixed, its writable state kept.
+	if (fixedPrototype)
+		return Reflect.defineProperty(target, prop, rootShellDescriptor({ __proto__: null, ...held, configurable: false }, slothlet, prop));
 	if (held.configurable && Reflect.isExtensible(target)) return true;
 	return Reflect.defineProperty(target, prop, rootShellDescriptor(held, slothlet, prop));
 }
@@ -1243,7 +1289,10 @@ function rootProxy(slothlet, records, instanceApi, closeSelf) {
 					rootBarrier();
 					// A member deleted can be one a front's path answers by (see `pathPlace` in run): its cache answers by it.
 					slothlet._bumpFrontEpoch();
+					fixRootPrototype(slothlet, target, prop);
 					assertRootChange(slothlet, prop);
+					// The root function's own `prototype` is fixed on the target and refuses a removal, as a function's does (#1652).
+					if (prop === "prototype" && Reflect.getOwnPropertyDescriptor(target, prop)?.configurable === false) return false;
 					// A full-isolation run's `self` keeps a removal on the root in its own record (see runWrite).
 					const runSink = takeRunWrite(slothlet.boundApi, prop);
 					if (runSink !== null) return runSink({ op: "delete" });
@@ -1311,6 +1360,7 @@ function rootProxy(slothlet, records, instanceApi, closeSelf) {
 					return closed;
 				},
 				getOwnPropertyDescriptor: (target, prop) => {
+					if (slothlet.api) fixRootPrototype(slothlet, target, prop);
 					const fixed = Reflect.getOwnPropertyDescriptor(target, prop);
 					if (fixed && !fixed.configurable) return rootFixedMember(slothlet, prop, fixed, true);
 					if (slothlet.api && prop in slothlet.api) {
