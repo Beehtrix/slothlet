@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T02:28:02-08:00 (1797762482)
+ *	@Last modified time: 2026-12-20T07:43:43-08:00 (1797781423)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -34,7 +34,8 @@
  * stay open, and through Node's own `process.kill` they reach `process._kill` with the values that were checked. The host is not
  * restricted, a rule on `capability:loader` opens the routes for the leaf it names, and with the permission system off
  * or disabled nothing is refused. `process._debugProcess`, `process.kill` and `process._kill` are replaced by
- * recording stand-ins for each test, so no signal is sent; `inspector.open` listens on a free loopback port and is closed at once.
+ * recording stand-ins for each test, so no signal is sent (one test sends a real SIGTERM to a child it started);
+ * `inspector.open` listens on a free loopback port and is closed at once.
  *
  * @module tests/vitests/suites/permissions/permissions-inspector-capability
  */
@@ -42,6 +43,8 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
 import inspector from "node:inspector";
 import promises from "node:inspector/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { constants } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -363,6 +366,21 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			]);
 		});
 
+		it("a SIGTERM a module sends to a child process arrives", async () => {
+			process.kill = realKill;
+			process._kill = realUnderscoreKill;
+			await build();
+			const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
+			try {
+				await once(child, "spawn");
+				const exited = once(child, "exit");
+				expect(await api.spy.probe.attempt("killTerm", { other: child.pid })).toEqual({ ok: true, value: true });
+				expect(await exited).toEqual([null, "SIGTERM"]);
+			} finally {
+				child.kill("SIGKILL");
+			}
+		});
+
 		it("the host is not restricted", async () => {
 			await build();
 			const outcomes = {};
@@ -408,6 +426,17 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			await api.slothlet.api.add("top", path.join(ROOT, "top"), { id: "top" });
 			expect(await api.top.boot.result()).toEqual(outcome);
 			expect(signalled).toEqual([]);
+		});
+
+		it.each([["off"], ["disabled"]])("a file's top-level code with the permission system %s is refused nothing", async (mode) => {
+			api = await slothlet({
+				...config,
+				silent: true,
+				base: path.join(ROOT, "api"),
+				permissions: { mode, policy: "deny", rules: [OPEN, ...DENY_VAULT], caller: { attribution } }
+			});
+			await api.slothlet.api.add("top", path.join(ROOT, "top"), { id: "top" });
+			expect(await api.top.boot.result()).toEqual({ inline: { ok: true, value: 2 }, routes: expected(TOP_ROUTES, null) });
 		});
 	});
 });
