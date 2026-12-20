@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T00:25:30-08:00 (1797755130)
+ *	@Last modified time: 2026-12-20T04:39:44-08:00 (1797770384)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -16,23 +16,36 @@
 /**
  * @fileoverview A run that stores or writes keeps no view once it has ended: the views `run.self` handed its callback
  * are collectable after the run's work is done and its copy is torn down, whether or not the instance is shut down.
+ * A view something holds keeps answering the run's writes after the run, in every shape a run hands a view out in.
  *
  * @description
  * Plain JS is the reference: the callback of a finished run holds nothing, and the run's own record — which holds its
  * views — is dropped once the run's copy is torn down. Nothing of the instance or the runtime may keep a run's views
  * after that, and `shutdown()` must leave nothing behind either.
  *
- * Fixture (written at run time): `api/data.mjs`, `box` (an object the run reads and writes into).
+ * The rows run the shapes a run hands a view out in — a returned view, a returned member of it, a timer closure the
+ * run left, the views of a nested run, a run that threw, a run nobody awaited, an object made with `new` through a
+ * view, `scope({ self: true })`, a run that got a tree of its own, and one that borrowed a top key — across eager and
+ * lazy mode, the async and live runtime, and `caller.attribution` "precise" and "fast". A shape whose view something
+ * holds answers the run's writes after the run (a run's own tree and a borrowed key answer as the host reads the path
+ * once the run's copy is torn down); the same shape with nothing holding its view is collected, a WeakRef and forced
+ * gc deciding.
+ *
+ * Fixture (written at run time): `api/data.mjs`, `box` (an object the run reads and writes into), `api/thing.mjs`
+ * (a class the run makes instances of), `api/own/leaf.mjs` (a node a run mounts to get a tree of its own).
  */
 import path from "node:path";
 import vm from "node:vm";
 import v8 from "node:v8";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach } from "vitest";
 import slothlet from "@cldmv/slothlet";
+import { snapshotCounts } from "#helpers/run-snapshot";
+import { borrowKeys, setTreeBorrow } from "#helpers/tree-borrow";
 
 const ROOT = path.join(process.cwd(), "tmp", "run-records-freed");
 const BASE = path.join(ROOT, "api");
+const OWN = path.join(BASE, "own");
 
 /**
  * How many storing runs the sample takes its views from.
@@ -48,8 +61,10 @@ const rawSetTimeout = globalThis.setTimeout;
 
 beforeAll(() => {
 	rmSync(ROOT, { recursive: true, force: true });
-	mkdirSync(BASE, { recursive: true });
+	mkdirSync(path.join(BASE, "own"), { recursive: true });
 	writeFileSync(path.join(BASE, "data.mjs"), ["export const box = { inner: { n: 0 } };", ""].join("\n") + "\n");
+	writeFileSync(path.join(BASE, "thing.mjs"), ["export class Thing { constructor() { this.made = true; } }", ""].join("\n") + "\n");
+	writeFileSync(path.join(OWN, "leaf.mjs"), ["export const mark = { v: 0 };", ""].join("\n") + "\n");
 });
 
 afterAll(() => {
@@ -71,12 +86,13 @@ async function collect() {
 }
 
 /**
- * Wait for the runs closed to be torn down: a run's copy closes once the run has returned and its work is done, a few
- * turns after.
+ * Wait for the runs closed to be torn down: a run's snapshot closes when its copy is torn down (see
+ * `Slothlet#teardownRun`), a few turns after the run has returned and its work is done. The wait is on that signal
+ * itself, not on a guess of how many turns it takes.
  * @returns {Promise<void>}
  */
 async function settled() {
-	for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => rawSetImmediate(resolve));
+	for (let turn = 0; turn < 200 && snapshotCounts().runs !== 0; turn++) await new Promise((resolve) => rawSetImmediate(resolve));
 }
 
 /**
@@ -142,3 +158,242 @@ describe.each([{ runtime: "async" }, { runtime: "live" }])(
 		}, 60000);
 	}
 );
+
+/**
+ * The permission configs the rows run under: the system on, with the caller attributed `precise` (the default) and
+ * `fast`.
+ * @type {Record<string, object>}
+ */
+const PERMISSIONS = {
+	precise: { policy: "allow" },
+	fast: { policy: "allow", caller: { attribution: "fast" } }
+};
+
+/** Every config the rows run under: loading mode × runtime × caller attribution. */
+const CONFIGS = [];
+for (const mode of ["eager", "lazy"])
+	for (const runtime of ["async", "live"]) for (const attribution of Object.keys(PERMISSIONS)) CONFIGS.push({ mode, runtime, attribution });
+
+describe.each(CONFIGS)("a view a run handed out answers it after the run has ended — $mode $runtime $attribution", (settings) => {
+	let api;
+	let borrowWasOn;
+
+	beforeEach(async () => {
+		api = await slothlet({
+			base: BASE,
+			mode: settings.mode,
+			runtime: settings.runtime,
+			permissions: PERMISSIONS[settings.attribution],
+			silent: true
+		});
+		await api.data.box;
+		// The node the own-tree row reads after its run: loaded, so a lazy instance answers it as an eager one does.
+		await api.own.leaf.mark;
+	});
+
+	afterEach(async () => {
+		if (borrowWasOn !== undefined) {
+			setTreeBorrow(borrowWasOn);
+			borrowWasOn = undefined;
+		}
+		await api?.slothlet.shutdown();
+		api = null;
+	});
+
+	it(`a returned view and a returned member of it answer the run's writes after the run`, async () => {
+		const result = await api.slothlet.context.run.self({}, (view) => {
+			view.data.box.inner.n = 7;
+			view.added = { v: 2 };
+			return { v: view, obj: view.data.box };
+		});
+		await settled();
+		expect([result.v.data.box.inner.n, result.v.added.v, result.obj.inner.n]).toEqual([7, 2, 7]);
+	}, 60000);
+
+	it(`a timer closure the run left reads the run's writes after the run`, async () => {
+		let read = null;
+		await api.slothlet.context.run.self({}, (view) => {
+			view.data.box.inner.n = 7;
+			view.added = { v: 2 };
+			rawSetTimeout(() => {
+				try {
+					read = [view.data.box.inner.n, view.added.v];
+				} catch {
+					read = null;
+				}
+			}, 30);
+		});
+		await settled();
+		await new Promise((resolve) => rawSetTimeout(resolve, 60));
+		expect(read).toEqual([7, 2]);
+	}, 60000);
+
+	it(`the views of a nested run answer after both runs are torn down`, async () => {
+		const result = await api.slothlet.context.run.self({}, (outer) => {
+			outer.mark = 42;
+			return api.slothlet.context.run.self({}, (inner) => {
+				inner.fromInner = 1;
+				return { outer, inner };
+			});
+		});
+		await settled();
+		expect([result.outer.mark, result.inner.fromInner, result.outer.mark, result.inner.fromInner]).toEqual([42, 1, 42, 1]);
+	}, 60000);
+
+	it(`a run that threw answers its writes through a view something holds, and is collected once dropped`, async () => {
+		const held = [];
+		const refs = [];
+		await api.slothlet.context.run
+			.self({}, (view) => {
+				view.data.box.inner.n = 7;
+				held.push(view);
+				refs.push(new WeakRef(view));
+				throw new Error("boom");
+			})
+			.catch(() => {});
+		await settled();
+		expect(held[0].data.box.inner.n).toBe(7);
+		const refs2 = [];
+		await api.slothlet.context.run
+			.self({}, (view) => {
+				view.data.box.inner.n = 8;
+				refs2.push(new WeakRef(view));
+				throw new Error("boom");
+			})
+			.catch(() => {});
+		await settled();
+		await collect();
+		expect(refs2[0].deref()).toBeUndefined();
+		expect(refs[0].deref()).not.toBeUndefined();
+	}, 60000);
+
+	it(`a run nobody awaited answers its writes through a view something holds, and is collected once dropped`, async () => {
+		const held = [];
+		const refs = [];
+		api.slothlet.context.run
+			.self({}, (view) => {
+				view.data.box.inner.n = 7;
+				held.push(view);
+				refs.push(new WeakRef(view));
+			})
+			.catch(() => {});
+		await settled();
+		expect(held[0].data.box.inner.n).toBe(7);
+		const refs2 = [];
+		api.slothlet.context.run
+			.self({}, (view) => {
+				view.data.box.inner.n = 8;
+				refs2.push(new WeakRef(view));
+			})
+			.catch(() => {});
+		await settled();
+		await collect();
+		expect(refs2[0].deref()).toBeUndefined();
+		expect(refs[0].deref()).not.toBeUndefined();
+	}, 60000);
+
+	it(`an object made with new through a view answers after the run, and is collected once dropped`, async () => {
+		const refs = [];
+		const result = await api.slothlet.context.run.self({}, (view) => {
+			const made = new view.thing.Thing();
+			made.extra = 5;
+			refs.push(new WeakRef(made));
+			return { made };
+		});
+		await settled();
+		expect([result.made.made, result.made.extra]).toEqual([true, 5]);
+		const refs2 = [];
+		await api.slothlet.context.run.self({}, (view) => {
+			const made = new view.thing.Thing();
+			made.extra = 6;
+			refs2.push(new WeakRef(made));
+		});
+		await settled();
+		await collect();
+		expect(refs2[0].deref()).toBeUndefined();
+		expect(refs[0].deref()).not.toBeUndefined();
+	}, 60000);
+
+	it(`a scope({ self: true }) view answers the scope's writes after it, and is collected once dropped`, async () => {
+		const refs = [];
+		const result = await api.slothlet.context.scope({
+			context: {},
+			isolation: "full",
+			self: true,
+			fn: (view) => {
+				view.data.box.inner.n = 7;
+				view.added = { v: 2 };
+				refs.push(new WeakRef(view));
+				return { v: view };
+			}
+		});
+		await settled();
+		expect([result.v.data.box.inner.n, result.v.added.v]).toEqual([7, 2]);
+		const refs2 = [];
+		await api.slothlet.context.scope({
+			context: {},
+			isolation: "full",
+			self: true,
+			fn: (view) => {
+				view.data.box.inner.n = 8;
+				view.added = { v: 3 };
+				refs2.push(new WeakRef(view));
+			}
+		});
+		await settled();
+		await collect();
+		expect(refs2[0].deref()).toBeUndefined();
+		expect(refs[0].deref()).not.toBeUndefined();
+	}, 60000);
+
+	it(`a view of a run that got a tree of its own answers the path as the host reads it, and is collected once dropped`, async () => {
+		const refs = [];
+		const result = await api.slothlet.context.run.self({}, async (view) => {
+			await api.slothlet.api.add("own", OWN);
+			view.own.leaf.mark.v = 42;
+			refs.push(new WeakRef(view));
+			return { v: view, saw: view.own.leaf.mark.v };
+		});
+		await settled();
+		expect(result.saw).toBe(42);
+		// The run's own copy is torn down with the run: a view of it answers the path as the host reads it now.
+		expect(result.v.own.leaf.mark.v).toBe(0);
+		const refs2 = [];
+		await api.slothlet.context.run.self({}, async (view) => {
+			await api.slothlet.api.add("own", OWN);
+			view.own.leaf.mark.v = 43;
+			refs2.push(new WeakRef(view));
+		});
+		await settled();
+		await collect();
+		expect(refs2[0].deref()).toBeUndefined();
+		expect(refs[0].deref()).not.toBeUndefined();
+	}, 60000);
+
+	it(`a run that borrowed a top key answers its borrowed writes in the run, and is collected once dropped`, async () => {
+		borrowWasOn = setTreeBorrow(true);
+		const refs = [];
+		const result = await api.slothlet.context.run.self({}, async (view) => {
+			await api.slothlet.api.add("extra", OWN);
+			borrowKeys(view, ["data"]);
+			view.data.box.inner.n = 7;
+			refs.push(new WeakRef(view));
+			return { v: view, saw: view.data.box.inner.n };
+		});
+		await settled();
+		expect(result.saw).toBe(7);
+		// The borrowed key is the instance's again once the run is torn down: the view answers it as the host reads it.
+		expect(result.v.data.box.inner.n).toBe(0);
+		const refs2 = [];
+		await api.slothlet.context.run.self({}, async (view) => {
+			await api.slothlet.api.add("extra", OWN);
+			borrowKeys(view, ["data"]);
+			view.data.box.inner.n = 8;
+			refs2.push(new WeakRef(view));
+		});
+		await settled();
+		await collect();
+		expect(refs2[0].deref()).toBeUndefined();
+		expect(refs[0].deref()).not.toBeUndefined();
+	}, 60000);
+});
