@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T18:54:22-08:00 (1797735262)
+ *	@Last modified time: 2026-12-19T18:56:55-08:00 (1797735415)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5510,9 +5510,12 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				if (gate) enforceRead(gate, prop, undefined);
 				if (typeof accessor.get !== "function") return undefined;
 				// A getter that answers its own receiver hands back the receiver, as plain JS does (see inheritedRead):
-				// handOut would make this run's view of it, and the reader holds that view already.
+				// handOut would make this run's view of it, and the reader holds that view already. The answer the
+				// handback wrapped stands for the receiver the getter ran on (see privateCallResult) — its own context
+				// wrapper, when the read was made through an outer run's view with the instance as the receiver — and
+				// the reader holds that receiver already, so it answers as the receiver whoever's view read it.
 				const got = runViewAccessor(accessor, accessor.get, receiver, []);
-				if (got === receiver) return receiver;
+				if (got === receiver || privateCallResult(got, receiver, receiver) === receiver) return receiver;
 				return handOut(prop, getterCopy(prop, got), local);
 			}
 			// What the instance changed since the run started reads as it was then. The read is made through the node all the
