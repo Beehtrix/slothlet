@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T09:36:35-08:00 (1797788195)
+ *	@Last modified time: 2026-12-20T14:10:44-08:00 (1797804644)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5443,8 +5443,9 @@ function frameDefiner(running = null) {
  *
  * Several of the tie's waiting calls can answer as the placed leaf (a leaf's code handed to another call runs as the
  * leaf inside it, beside the leaf's own waiting call): the seed is then held to every one of them, their ceilings and
- * the calls that handed code down to them combined, with no one call's record standing for them all (#1639). Where
- * exactly one answers, the seed is that call's, its record included.
+ * the calls that handed code down to them combined, under a plain record of the combined ceiling — no one call's own
+ * record, so it names no supplier of its own, while the code running inside the scope is still told apart by its
+ * definer (#1639). Where exactly one answers, the seed is that call's, its record included.
  *
  * @param {ReadonlyArray<{wrapper: object, ceiling?: object|null, record?: object}>|null} calls - The tie's waiting
  *   calls, each as the identity it answers as: the leaf the call answers as, the ceiling it is held to, and the call
@@ -5480,7 +5481,9 @@ function runtime_resumedCall(calls, running = null) {
 		let record = waiting[0].record ?? null;
 		// Several waiting calls answer as the placed leaf: the frames cannot say which of them picked up, and the
 		// scope is held to every one of them — their ceilings and the calls that handed code down to them combine —
-		// with no one call's record standing for them all (#1639).
+		// under a plain record of the combined ceiling. The record is no one call's own, so it names no supplier of
+		// its own; it keeps the definer read for the code running inside the scope (#597): what another module handed
+		// out — through a global or a return — is still told apart from the resumed call's own (#1639).
 		if (waiting.length > 1) {
 			const parts = [];
 			for (let ofIndex = 0; ofIndex < waiting.length; ofIndex++) {
@@ -5490,7 +5493,7 @@ function runtime_resumedCall(calls, running = null) {
 				if (chain) listPush(parts, chain);
 			}
 			ceiling = parts.length ? Reflect.apply(combineCeilings, undefined, parts) : null;
-			record = null;
+			record = { wrapper: waiting[0].wrapper, parent: null, flagged: false, ceiling };
 		}
 		listPush(placed, { wrapper: waiting[0].wrapper, ceiling, record, callers });
 	};

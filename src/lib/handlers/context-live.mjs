@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T11:58:59-08:00 (1797710339)
+ *	@Last modified time: 2026-12-20T14:10:44-08:00 (1797804644)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1775,11 +1775,19 @@ export class LiveContextManager {
 			const base = MapMethods.get(this.instances, store.parentInstanceID);
 			if (base !== undefined) return this.#baselineIdentity(base);
 		}
-		// A `run()` / `scope()` opened inside a module call that was handed code keeps that call's record: code it was
-		// handed and runs inside the scope is told apart from the call's own (#597).
+		// A `run()` / `scope()` opened inside a module call keeps that call's record: code running inside the scope is
+		// told apart from the call's own by its definer (#597) — code another module handed out through a global or a
+		// return included (#1639). The record's answer is held to the seed's ceiling as well, never instead of it: the
+		// ceiling the scope was seeded with is what the resumed call was held to, its starter and callers included, and
+		// answering from the record alone re-derives it away (#1639).
 		const record = store.record;
-		if (record && resolvesSupplier(record) && record.wrapper === this.#baselineFor(store))
-			return this.#recordIdentity(record, store.callerWrapper, store.callerCeiling);
+		if (record && resolvesSupplier(record) && record.wrapper === this.#baselineFor(store)) {
+			const identity = this.#recordIdentity(record, store.callerWrapper, store.callerCeiling);
+			return {
+				...identity,
+				ceiling: Reflect.apply(combineCeilings, undefined, [identity.ceiling ?? null, store.__baselineCeiling ?? null]) ?? undefined
+			};
+		}
 		return {
 			currentWrapper: this.#baselineFor(store),
 			callerWrapper: store.callerWrapper,

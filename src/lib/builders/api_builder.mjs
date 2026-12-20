@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T09:36:35-08:00 (1797788195)
+ *	@Last modified time: 2026-12-20T14:10:44-08:00 (1797804644)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -345,10 +345,11 @@ function runtime_scopeIdentity(slothlet, currentStore) {
 			return {
 				currentWrapper: resumed.wrapper,
 				currentCeiling: Reflect.apply(combineCeilings, undefined, concatLists([resumed.ceiling ?? null], resumed.callers)) ?? null,
-				// The record stands only when the call was handed code, whose supplier the frames must still tell apart
-				// inside the scope (#597): otherwise the store's record read answers from the record alone, and the
-				// ceiling the seed is held to — the call's own, held to the flow's starter — is re-derived away (#1639).
-				record: resumed.record && resumed.record.wrapper === resumed.wrapper && resumed.record.flagged ? resumed.record : null
+				// The record stands for whatever call it is: the store reads it back with the seed's ceiling, not instead
+				// of it (#1639), so code running inside the scope is told apart from the call's own by its definer (#597) —
+				// code another module handed out through a global or a return included — and the ceiling the seed is held
+				// to, the call's own held to the flow's starter and the callers, is never re-derived away.
+				record: resumed.record && resumed.record.wrapper === resumed.wrapper ? resumed.record : null
 			};
 		}
 	}
