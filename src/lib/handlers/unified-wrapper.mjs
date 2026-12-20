@@ -1874,8 +1874,10 @@ function resolveWrapper(value) {
 /**
  * Whether `value` is, or is a node fronting, a Proxy whose traps are a module's code: a module's
  * own Proxy, or the stand-in slothlet hands one out as (#597, #632), directly or behind a
- * composition layer. Decided from what the value fronts, never by listing it, so nothing of the
- * value runs.
+ * composition layer. A wrapped class instance is decided by the instance behind it: its traps are
+ * the context-preserving ones of slothlet's own, so it fronts module code only when that instance
+ * is itself a module's Proxy. Decided from what the value fronts, never by listing it, so nothing
+ * of the value runs.
  * @param {*} value - The value.
  * @returns {boolean} True when listing `value` would run a module's traps.
  * @private
@@ -1884,8 +1886,19 @@ function resolveWrapper(value) {
  * frontsModuleCode(api.plugins); // true when `plugins` fronts a module's own Proxy
  */
 function frontsModuleCode(value) {
-	const fronted = resolveWrapper(value)?.____slothletInternal?.impl ?? value;
-	return util.types.isProxy(fronted) && (isModuleProxy(fronted) || isModuleStandIn(fronted));
+	// The node arm is defensive: the two callers hand an impl, never a node, so resolveWrapper finds
+	// no wrapper here — the arm exists for a shape this path is not handed (see answersWithModuleCode,
+	// whose caller does hand it a member that may be a node).
+	let fronted = resolveWrapper(value)?.____slothletInternal?.impl ?? value;
+	if (!util.types.isProxy(fronted)) return false;
+	// A wrapped class instance fronts the instance behind it, and a listing of it runs what a listing
+	// of the instance behind runs: that is a module's code only when the instance behind is itself a
+	// module's Proxy (a class whose constructor returns one, #597) — a plain instance with no Proxy
+	// behind it runs none of a module's code. Behind a composition layer too, as the stand-in check
+	// reads it. The unwrap is a WeakMap lookup that leaves any other value as it is.
+	if (isCompositionLayer(fronted)) fronted = layerUnderlying(fronted);
+	fronted = runtime_unwrapClassInstance(fronted);
+	return isModuleProxy(fronted) || isModuleStandIn(fronted);
 }
 
 /**
