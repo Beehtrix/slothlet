@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T00:25:30-08:00 (1797755130)
+ *	@Last modified time: 2026-12-20T04:45:11-08:00 (1797770711)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2962,9 +2962,10 @@ class Slothlet {
 			this.#releaseCopy(token);
 			token.values = null;
 		}
-		// The run's views and changes go with the record: a torn record's views read as the host's (a view answers the
-		// record it was made for only while the record is the running one), so nothing reads the run's stores after this,
-		// and the stores are what hold the run's views — and through them, the run's own state — once the work is done.
+		// The run's views outlive the record: a view the run handed out answers the run's changes and reads as the run
+		// read the instance after this, and goes with the run once nothing reads it. What `release` drops are the caches
+		// that pin the views by nodes and readers that outlive the run, so the views — and through them the run's own
+		// state — are collected then.
 		const run = record[RUN_SELF];
 		if (run !== null && run !== undefined) {
 			run.release();

@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T00:25:30-08:00 (1797755130)
+ *	@Last modified time: 2026-12-20T04:45:11-08:00 (1797770711)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4469,6 +4469,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		// object `new` made through a view → the run's view of it (see constructedView)
 		instances: new WeakMap(),
 		forked: false,
+		// Set once the run's view caches are released (see `release`): reads through the run's views make their views
+		// fresh then, and store them nowhere.
+		released: false,
 		// generator object a call returned → the generator the run steps (see generatorResult)
 		generators: new WeakMap(),
 		// the run's snapshot, which the Proxies the host is handed route to (see borrowedHostProxy)
@@ -4625,6 +4628,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		// A node the run closed reads as the view that closed it holds it (#1133).
 		const shut = closedAt(key, real);
 		if (shut !== undefined) return shut;
+		// Released: the caches are gone and nothing is stored again — a view made now is held by whoever reads it alone,
+		// never by a node or a reader that outlives the run (see `run.release`).
+		if (run.released) return makeView(parts, real, local, host);
 		const views = host ? run.hostViews : run.views;
 		const synthetic = host ? run.hostSynthetic : run.synthetic;
 		if (real === undefined) {
@@ -7438,6 +7444,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 	 */
 	const frameworkViewAt = (parts, real, receivers = false, held = false) => {
 		const key = (held ? "\u0002" : "") + keyOf(parts);
+		// Released: nothing is stored again (see `run.release` and `viewAt`).
+		if (run.released) return makeFrameworkView(parts, real, receivers, held);
 		let byReal = MapMethods.get(run.nsViews, key);
 		if (byReal === undefined) {
 			byReal = new WeakMap();
@@ -8069,30 +8077,27 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		return { borrowed };
 	};
 	/**
-	 * Release what the run's views and changes hold, at its teardown (see `Slothlet#teardownRun`): the stores die with
-	 * the run once nothing reads them, and what they held of the nodes and the readers goes with the stores. The
-	 * per-path views are held by maps keyed by what the views read through — nodes and readers that outlive the run —
-	 * so their pairs never retire on their own, and the run's views chain back to the run through them: dropping the
-	 * stores is what lets the run's views and its state go.
+	 * Release the run's view caches, at its teardown (see `Slothlet#teardownRun`): what a view the run handed out still
+	 * answers from — the run's changes, its snapshot, the prototypes it gave, the closings it made and the copies it
+	 * took — stays with the run, which the views hold through their own traps, so it is collected with the last of
+	 * them. What goes is the per-path view caches: they are keyed by what the views read through — nodes and readers
+	 * that outlive the run — so their pairs never retire on their own, and the run's views chain back to the run
+	 * through them. Dropping the caches is what lets the run's views go; a read through a view made after this makes
+	 * its view once, held by whoever reads it alone, and stores it nowhere (see `viewAt`).
 	 * @returns {void}
 	 */
 	run.release = () => {
-		MapMethods.clear(run.entries);
-		MapMethods.clear(run.below);
 		MapMethods.clear(run.views);
 		MapMethods.clear(run.hostViews);
 		MapMethods.clear(run.hostSynthetic);
 		MapMethods.clear(run.synthetic);
-		MapMethods.clear(run.nsEntries);
 		MapMethods.clear(run.nsViews);
-		MapMethods.clear(run.protos);
-		MapMethods.clear(run.closes);
-		MapMethods.clear(run.arrays);
-		MapMethods.clear(run.epochs);
+		// The changes, in the order made: nothing reads the log (the entries answer the reads), and it holds every value
+		// the run wrote.
 		run.log = [];
 		run.nsLog = [];
-		run.snap = null;
-		// The views the run made for what its nodes stood for, by reader: they are keyed off the run's view stores, and
+		run.released = true;
+		// The views the run made for what its nodes stood for, by reader: they are keyed off the run's view caches, and
 		// go with them (see `sourceViewsAt`).
 		WeakMapMethods.delete(RUN_SOURCE_VIEWS, run.views);
 		WeakMapMethods.delete(RUN_SOURCE_VIEWS, run.hostViews);
