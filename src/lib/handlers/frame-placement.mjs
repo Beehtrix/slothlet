@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T11:58:59-08:00 (1797710339)
+ *	@Last modified time: 2026-12-20T09:36:35-08:00 (1797788195)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5221,6 +5221,12 @@ function frameDefiner(running = null) {
  * file: its code runs for the leaf whose code called it, as in the definer walk. When no such frame is found, the api
  * files importing the helper stand for the code. Frames past the job's synchronous part — the `at async` frames of
  * the flows awaiting it — place nothing: they are not the code that resumed.
+ *
+ * Several of the tie's waiting calls can answer as the placed leaf (a leaf's code handed to another call runs as the
+ * leaf inside it, beside the leaf's own waiting call): the seed is then held to every one of them, their ceilings and
+ * the calls that handed code down to them combined, with no one call's record standing for them all (#1639). Where
+ * exactly one answers, the seed is that call's, its record included.
+ *
  * @param {ReadonlyArray<{wrapper: object, ceiling?: object|null, record?: object}>|null} calls - The tie's waiting
  *   calls, each as the identity it answers as: the leaf the call answers as, the ceiling it is held to, and the call
  *   record it runs under when it has one.
@@ -5240,8 +5246,8 @@ function runtime_resumedCall(calls, running = null) {
 	let helper = null;
 	// The waiting calls the frames have placed, and the callers read at the frame that placed each.
 	const placed = [];
-	const callAt = (wrapper) =>
-		ArrayMethods.find(
+	const waitingAt = (wrapper) =>
+		filterList(
 			calls,
 			(of) =>
 				of.wrapper === wrapper ||
@@ -5249,9 +5255,25 @@ function runtime_resumedCall(calls, running = null) {
 					of.wrapper?.____slothletInternal?.apiPath === wrapper?.____slothletInternal?.apiPath)
 		);
 	const place = (wrapper, callers) => {
-		const call = callAt(wrapper);
-		if (!call || ArrayMethods.some(placed, (of) => of.wrapper === call.wrapper)) return;
-		listPush(placed, { wrapper: call.wrapper, ceiling: call.ceiling ?? null, record: call.record ?? null, callers });
+		const waiting = waitingAt(wrapper);
+		if (!waiting.length || ArrayMethods.some(placed, (of) => of.wrapper === waiting[0].wrapper)) return;
+		let ceiling = waiting[0].ceiling ?? null;
+		let record = waiting[0].record ?? null;
+		// Several waiting calls answer as the placed leaf: the frames cannot say which of them picked up, and the
+		// scope is held to every one of them — their ceilings and the calls that handed code down to them combine —
+		// with no one call's record standing for them all (#1639).
+		if (waiting.length > 1) {
+			const parts = [];
+			for (let ofIndex = 0; ofIndex < waiting.length; ofIndex++) {
+				const of = waiting[ofIndex];
+				if (of.ceiling) listPush(parts, of.ceiling);
+				const chain = supplierChainCeiling(of.record);
+				if (chain) listPush(parts, chain);
+			}
+			ceiling = parts.length ? Reflect.apply(combineCeilings, undefined, parts) : null;
+			record = null;
+		}
+		listPush(placed, { wrapper: waiting[0].wrapper, ceiling, record, callers });
 	};
 	for (const frame of framesOf(frames)) {
 		index++;
@@ -5286,20 +5308,17 @@ function runtime_resumedCall(calls, running = null) {
 		}
 		const narrowed = runtime_narrowToLeaf(leaves, frame, runtime_framesAfter(frames, index));
 		if (narrowed.length !== 1) continue;
-		const call = callAt(narrowed[0]);
-		if (!call || ArrayMethods.some(placed, (of) => of.wrapper === call.wrapper)) continue;
-		listPush(placed, {
-			wrapper: call.wrapper,
-			ceiling: call.ceiling ?? null,
-			record: call.record ?? null,
-			callers: runtime_anyInstanceChecks()
+		place(
+			narrowed[0],
+			runtime_anyInstanceChecks()
 				? filterList(runtime_outerCallers(frames, index), (caller) => !ArrayMethods.includes(narrowed, caller))
 				: []
-		});
+		);
 		// Several waiting calls placed: the frames cannot say which of them picked up, and the tie answers as it did.
 		if (placed.length > 1) return null;
 	}
-	// The frames ran out with a helper pending: its importing api files stand for the opening code.
+	// The walk is done: exactly one waiting call placed, the scope seeds with it. None placed, the tie answers as it
+	// did — a helper's importing api files were placed on the way out, at the frame that ended the walk.
 	return placed.length === 1 ? placed[0] : null;
 }
 

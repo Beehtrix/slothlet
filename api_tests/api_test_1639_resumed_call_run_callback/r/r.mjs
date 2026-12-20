@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T11:58:59-08:00 (1797710339)
+ *	@Last modified time: 2026-12-20T09:31:08-08:00 (1797787868)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -36,6 +36,15 @@ export const relay = (place = "partial") =>
 		await null;
 		return third(place);
 	})();
+
+/** A leaf that hands its own async job to `q.hand`: the job resumes inside the handed call and opens the run. */
+export const handoff = (place = "partial") => {
+	const job = async () => {
+		await null;
+		return third(place);
+	};
+	return self.q.hand(job);
+};
 
 /** A third export of the same file, which the resumed leaf calls to open the run. */
 export const third = (place = "partial") => {

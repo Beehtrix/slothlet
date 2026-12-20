@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T11:58:59-08:00 (1797710339)
+ *	@Last modified time: 2026-12-20T09:36:35-08:00 (1797788195)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -15,7 +15,8 @@
 
 /**
  * @fileoverview #1639 — a run a resumed call's plain same-file call opens is seeded with the resumed call, not with
- * the export whose code the frames place.
+ * the export whose code the frames place; and a resumed job several waiting calls answer as is held to every one of
+ * them, not to the first alone.
  *
  * @description
  * A leaf of `r.mjs` (`slow`) is still pending when a second leaf of the same file (`relay`) picks up after its own
@@ -28,9 +29,19 @@
  * disagreement fails closed one way and permissive the other. The run is now seeded with the waiting call the frames
  * place — the resumed job's own leaf frame, `r.relay` — with its own ceiling (the call's record's, held to the flow's
  * starter) and the callers the frames place further out; where zero or several of the waiting calls are placed, or
- * the frames tell nothing of the running instance's, the tie answers as it did. The rows run in eager and lazy, on
- * both runtimes, with the run opened through `context.run` (full isolation), a `partial` scope and a `full` scope;
- * the async rows are the controls, and both deny rows are red-first on the live runtime.
+ * the frames tell nothing of the running instance's, the tie answers as it did.
+ *
+ * Several waiting calls can answer as the placed leaf: `handoff` hands its own async job to `q.hand` (a leaf that
+ * runs the function it is handed), and the job resumes inside that handed call and opens the run. The tie then holds
+ * two calls that answer as the resumed leaf — the plain job (no ceiling) and the handed call (the supplier
+ * `r.handoff` runs it, so its ceiling is `q.hand`) — and the seed took the first of them alone: a deny on `q.hand`
+ * missed the callback's calls, and the live runtime gave 42 where the async runtime refused. The seed is now held to
+ * every waiting call the placed leaf answers as — their ceilings and the calls that handed code down to them combine
+ * — with no one record standing for them all; where exactly one answers, the seed is that call's, record included.
+ *
+ * The rows run in eager and lazy, on both runtimes, with the run opened through `context.run` (full isolation), a
+ * `partial` scope and a `full` scope; the async rows are the controls, and the deny rows are red-first on the live
+ * runtime.
  *
  * @module tests/vitests/suites/permissions/live-resumed-call-run-callback
  */
@@ -60,23 +71,26 @@ const open = async ({ mode, runtime }, rules = []) => {
 	// so the load's attribution is kept out of the rows.
 	await api.a.l5();
 	await api.b.other();
+	await api.q.hand(() => 0);
 	return api;
 };
 
 const CASES = [
-	{ rule: "none", rules: [], other: 42 },
-	{ rule: "deny r.third > b.other", rules: [{ caller: "r.third", target: "b.other", effect: "deny" }], other: 42 },
-	{ rule: "deny r.relay > b.other", rules: [{ caller: "r.relay", target: "b.other", effect: "deny" }], other: D },
-	{ rule: "deny r.slow > b.other", rules: [{ caller: "r.slow", target: "b.other", effect: "deny" }], other: 42 }
+	{ leaf: "relay", rule: "none", rules: [], other: 42 },
+	{ leaf: "relay", rule: "deny r.third > b.other", rules: [{ caller: "r.third", target: "b.other", effect: "deny" }], other: 42 },
+	{ leaf: "relay", rule: "deny r.relay > b.other", rules: [{ caller: "r.relay", target: "b.other", effect: "deny" }], other: D },
+	{ leaf: "relay", rule: "deny r.slow > b.other", rules: [{ caller: "r.slow", target: "b.other", effect: "deny" }], other: 42 },
+	{ leaf: "handoff", rule: "none", rules: [], other: 42 },
+	{ leaf: "handoff", rule: "deny q.hand > b.other", rules: [{ caller: "q.hand", target: "b.other", effect: "deny" }], other: D }
 ];
 
 describe.each(MODES)("Permissions > a run a resumed call's plain same-file call opens > $name", (m) => {
 	describe.each(PLACES)("%s", (place) => {
-		it.each(CASES)("$rule: the callback's calls answer as the call that resumed", async ({ rules, other }) => {
+		it.each(CASES)("$leaf, $rule: the callback's calls answer as the call that resumed", async ({ leaf, rules, other }) => {
 			await open(m, rules);
 			// `slow` is started first and not awaited: it is still pending while the run's callback makes its calls.
 			const pending = api.r.slow();
-			const answer = await api.r.relay(place);
+			const answer = await api.r[leaf](place);
 			expect(await pending).toBe(1);
 			expect(answer).toEqual([42, other]);
 		});

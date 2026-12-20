@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T11:58:59-08:00 (1797710339)
+ *	@Last modified time: 2026-12-20T09:36:35-08:00 (1797788195)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -345,7 +345,10 @@ function runtime_scopeIdentity(slothlet, currentStore) {
 			return {
 				currentWrapper: resumed.wrapper,
 				currentCeiling: Reflect.apply(combineCeilings, undefined, concatLists([resumed.ceiling ?? null], resumed.callers)) ?? null,
-				record: resumed.record && resumed.record.wrapper === resumed.wrapper ? resumed.record : null
+				// The record stands only when the call was handed code, whose supplier the frames must still tell apart
+				// inside the scope (#597): otherwise the store's record read answers from the record alone, and the
+				// ceiling the seed is held to — the call's own, held to the flow's starter — is re-derived away (#1639).
+				record: resumed.record && resumed.record.wrapper === resumed.wrapper && resumed.record.flagged ? resumed.record : null
 			};
 		}
 	}
