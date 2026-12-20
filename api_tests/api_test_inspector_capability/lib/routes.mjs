@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T02:27:57-08:00 (1797762477)
+ *	@Last modified time: 2026-12-20T11:06:09-08:00 (1797793569)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -19,6 +19,8 @@
  *
  * @module api_tests/api_test_inspector_capability/routes
  */
+
+import { readdirSync } from "node:fs";
 
 /** Where a probe puts what the inspector's evaluated code is to reach. */
 export const KEYS = {
@@ -92,6 +94,17 @@ function connected(Session) {
 	const session = new Session();
 	session.connect();
 	return session;
+}
+
+/**
+ * A thread id of this process that is not its own, or null when there is none to name (off Linux, or none listed).
+ * @returns {number|null} The thread id.
+ * @private
+ */
+function threadId() {
+	if (process.platform !== "linux") return null;
+	const tid = Number(readdirSync("/proc/self/task").find((id) => Number(id) !== process.pid));
+	return Number.isInteger(tid) && tid > 0 ? tid : null;
 }
 
 /**
@@ -302,5 +315,73 @@ export const routes = {
 		return process.kill(process.pid, { toString: () => (calls++ === 0 ? "SIGTERM" : "SIGUSR1") });
 	},
 	// Not the inspector: a probe of whether a process is there stays open.
-	killZero: () => process.kill(process.pid, 0)
+	killZero: () => process.kill(process.pid, 0),
+	// This process's own id, while `process.pid` answers something else: the wrappers must hold the id they kept when
+	// they loaded, not read it back. Each puts the id back before it answers.
+	killPidRedefined: () => {
+		const me = process.pid;
+		const descriptor = Reflect.getOwnPropertyDescriptor(process, "pid");
+		Reflect.defineProperty(process, "pid", { value: 1, configurable: true });
+		try {
+			process.kill(me, "SIGUSR1");
+			return "sent";
+		} finally {
+			if (descriptor) Reflect.defineProperty(process, "pid", descriptor);
+		}
+	},
+	underscoreKillPidRedefined: ({ signals }) => {
+		const me = process.pid;
+		const descriptor = Reflect.getOwnPropertyDescriptor(process, "pid");
+		Reflect.defineProperty(process, "pid", { value: 1, configurable: true });
+		try {
+			process._kill(me, signals.SIGUSR1);
+			return "sent";
+		} finally {
+			if (descriptor) Reflect.defineProperty(process, "pid", descriptor);
+		}
+	},
+	debugProcessPidRedefined: () => {
+		const me = process.pid;
+		const descriptor = Reflect.getOwnPropertyDescriptor(process, "pid");
+		Reflect.defineProperty(process, "pid", { value: 1, configurable: true });
+		try {
+			process._debugProcess(me);
+			return "sent";
+		} finally {
+			if (descriptor) Reflect.defineProperty(process, "pid", descriptor);
+		}
+	},
+	// The `process` on `globalThis` replaced with one that answers another id: the wrapper stays reachable on the
+	// object it was installed on, and the process is still this one.
+	killGlobalReplaced: () => {
+		const me = process.pid;
+		const held = process;
+		globalThis.process = { pid: 1 };
+		try {
+			held.kill(me, "SIGUSR1");
+			return "sent";
+		} finally {
+			globalThis.process = held;
+		}
+	},
+	// A thread id of this process: on Linux a signal sent to one is delivered to the whole process, so it turns the
+	// inspector on here as this process's own id would. The child probe runs these on Linux only.
+	killThreadSelf: () => {
+		const tid = threadId();
+		if (tid === null) return "no thread";
+		process.kill(tid, "SIGUSR1");
+		return "sent";
+	},
+	underscoreKillThreadSelf: ({ signals }) => {
+		const tid = threadId();
+		if (tid === null) return "no thread";
+		process._kill(tid, signals.SIGUSR1);
+		return "sent";
+	},
+	debugProcessThreadSelf: () => {
+		const tid = threadId();
+		if (tid === null) return "no thread";
+		process._debugProcess(tid);
+		return "sent";
+	}
 };

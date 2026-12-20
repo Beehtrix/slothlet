@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T07:43:43-08:00 (1797781423)
+ *	@Last modified time: 2026-12-20T11:14:07-08:00 (1797794047)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -35,7 +35,10 @@
  * restricted, a rule on `capability:loader` opens the routes for the leaf it names, and with the permission system off
  * or disabled nothing is refused. `process._debugProcess`, `process.kill` and `process._kill` are replaced by
  * recording stand-ins for each test, so no signal is sent (one test sends a real SIGTERM to a child it started);
- * `inspector.open` listens on a free loopback port and is closed at once.
+ * `inspector.open` listens on a free loopback port and is closed at once. The routes whose signal would reach this
+ * process — one to the process's own id while `process.pid` answers something else, to a thread id of it (Linux), and
+ * the host's `process.kill` calls plain Node answers differently — are tried by a child of the worker (see
+ * `child-probe.mjs` beside the fixture), which builds its own instance and reports what each answered.
  *
  * @module tests/vitests/suites/permissions/permissions-inspector-capability
  */
@@ -43,7 +46,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
 import inspector from "node:inspector";
 import promises from "node:inspector/promises";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:os";
 import { createRequire } from "node:module";
@@ -269,6 +272,49 @@ const expected = (list, refused) =>
 
 const CONFIGS = getMatrixConfigs().filter(({ config }) => config.hook?.enabled !== false);
 
+/** The child probe beside the fixture. */
+const PROBE = path.join(ROOT, "child-probe.mjs");
+
+/** The routes the child tries as module code, with what each is about; the thread ones are Linux's. */
+const SIGNALLED_ROUTES = [
+	["a kill with the process's own id after process.pid is redefined", "killPidRedefined"],
+	["a process._kill with the process's own id after process.pid is redefined", "underscoreKillPidRedefined"],
+	["a process._debugProcess with the process's own id after process.pid is redefined", "debugProcessPidRedefined"],
+	["a kill held on the process before globalThis.process was replaced", "killGlobalReplaced"],
+	...(process.platform === "linux"
+		? [
+				["a kill with a thread id of this process", "killThreadSelf"],
+				["a process._kill with a thread id of this process", "underscoreKillThreadSelf"],
+				["a process._debugProcess with a thread id of this process", "debugProcessThreadSelf"]
+			]
+		: [])
+];
+
+/** The host's `process.kill` calls the child compares with plain Node's, with what each is about. */
+const KILL_CASES = [
+	["a process id given as a Date", "datePid"],
+	["a process id Node refuses before it reads the signal", "stringPid"],
+	["a signal given as a BigInt", "bigintSignal"]
+];
+
+/**
+ * How plain Node ends a run whose code hands `process._debugProcess` the argument given, as source: it aborts on a
+ * non-number. Answered once per argument.
+ * @param {string} argument - The argument, as source.
+ * @returns {[number|null, string|null]} The exit status and the signal.
+ * @private
+ */
+const plainDebugOutcome = (() => {
+	const answers = new Map();
+	return (argument) => {
+		if (!answers.has(argument)) {
+			const run = spawnSync(process.execPath, ["-e", `process._debugProcess(${argument})`], { encoding: "utf8", timeout: 30000 });
+			answers.set(argument, [run.status, run.signal]);
+		}
+		return answers.get(argument);
+	};
+})();
+
 describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $name", ({ config }) => {
 	describe.each(["precise", "fast"])("attribution %s", (attribution) => {
 		let api;
@@ -369,13 +415,24 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 		it("a SIGTERM a module sends to a child process arrives", async () => {
 			process.kill = realKill;
 			process._kill = realUnderscoreKill;
-			await build();
 			const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
 			try {
 				await once(child, "spawn");
 				const exited = once(child, "exit");
-				expect(await api.spy.probe.attempt("killTerm", { other: child.pid })).toEqual({ ok: true, value: true });
+				let sent;
+				try {
+					await build();
+					sent = await api.spy.probe.attempt("killTerm", { other: child.pid });
+				} catch (error) {
+					// A source that cannot build or send still answers for the child's signal below.
+					sent = { ok: false, code: error?.code ?? String(error) };
+				} finally {
+					// Nothing sent: the child must not hang on its stdin.
+					if (sent.ok !== true) child.kill("SIGKILL");
+				}
+				// What the row is about: the child really received SIGTERM.
 				expect(await exited).toEqual([null, "SIGTERM"]);
+				expect(sent).toEqual({ ok: true, value: true });
 			} finally {
 				child.kill("SIGKILL");
 			}
@@ -437,6 +494,62 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			});
 			await api.slothlet.api.add("top", path.join(ROOT, "top"), { id: "top" });
 			expect(await api.top.boot.result()).toEqual({ inline: { ok: true, value: 2 }, routes: expected(TOP_ROUTES, null) });
+		});
+	});
+});
+
+describe.each(CONFIGS)("Permissions > the inspector routes that signal this process, in a child > $name", ({ config }) => {
+	describe.each(["precise", "fast"])("attribution %s", (attribution) => {
+		/**
+		 * Run the child probe.
+		 * @param {string} [debug] - A `process._debugProcess` argument for the host to hand it, instead of the routes;
+		 *   the child runs apart from the worker's process group, so a signal to it reaches no one else.
+		 * @returns {object|Array<*>} The report, or how the child ended for a debug run.
+		 */
+		const probe = (debug) => {
+			const run = spawnSync(
+				process.execPath,
+				[
+					"--conditions=slothlet-dev",
+					PROBE,
+					config.mode,
+					config.runtime,
+					attribution,
+					String(config.hook?.enabled !== false),
+					...(debug === undefined ? [] : [debug])
+				],
+				{ cwd: process.cwd(), env: process.env, encoding: "utf8", timeout: 120000, detached: debug !== undefined }
+			);
+			if (debug === undefined) {
+				expect(run.status, run.stderr).toBe(0);
+				return JSON.parse(run.stdout.trim().split("\n").pop());
+			}
+			return [run.status, run.signal];
+		};
+
+		let report;
+
+		beforeAll(() => {
+			report = probe();
+		});
+
+		it.each(SIGNALLED_ROUTES)("%s is refused to module code", (_label, route) => {
+			expect(report.routes[route]).toEqual(REFUSED);
+		});
+
+		it("no route turns the inspector on in the child", () => {
+			expect(report.inspectorOn).toBe(false);
+		});
+
+		it.each(KILL_CASES)("the host's process.kill with %s answers as plain Node's does", (_label, name) => {
+			expect(report.kill[name].wrapped).toEqual(report.kill[name].plain);
+		});
+
+		it.each([
+			['"abc"', '"abc"'],
+			["undefined", "undefined"]
+		])("the host's process._debugProcess with %s goes on as given, as Node's own does", (_label, argument) => {
+			expect(probe(argument)).toEqual(plainDebugOutcome(argument));
 		});
 	});
 });
