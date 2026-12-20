@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:06:08-08:00 (1797793568)
+ *	@Last modified time: 2026-12-20T11:51:20-08:00 (1797796280)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -98,8 +98,15 @@ await api.slothlet.api.add("spy", path.join(ROOT, "spy"), { id: "spy" });
 const out = { routes: {}, kill: {} };
 if (debug === undefined) {
 	for (const route of ROUTES) out.routes[route] = await api.spy.probe.attempt(route, {});
-	// No route may have turned the inspector on: each is refused before it signals.
-	out.inspectorOn = typeof inspector.url() !== "undefined";
+	// No route may have turned the inspector on: each is refused before it signals. The per-route refusals carry the
+	// detection, and this is the second signal — the inspector turns on a moment after a signal lands, so wait
+	// briefly for one before reading, that a route-through bug cannot slip past on a fast exit.
+	let inspectorOn = typeof inspector.url() !== "undefined";
+	for (let waited = 0; !inspectorOn && waited < 500; waited += 50) {
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		inspectorOn = typeof inspector.url() !== "undefined";
+	}
+	out.inspectorOn = inspectorOn;
 	for (const [name, make] of Object.entries(KILL_CASES))
 		out.kill[name] = { plain: answered(() => plain.kill(...make())), wrapped: answered(() => process.kill(...make())) };
 } else {

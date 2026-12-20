@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:14:07-08:00 (1797794047)
+ *	@Last modified time: 2026-12-20T11:51:20-08:00 (1797796280)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -275,19 +275,12 @@ const CONFIGS = getMatrixConfigs().filter(({ config }) => config.hook?.enabled !
 /** The child probe beside the fixture. */
 const PROBE = path.join(ROOT, "child-probe.mjs");
 
-/** The routes the child tries as module code, with what each is about; the thread ones are Linux's. */
+/** The routes the child tries as module code, with what each is about. */
 const SIGNALLED_ROUTES = [
 	["a kill with the process's own id after process.pid is redefined", "killPidRedefined"],
 	["a process._kill with the process's own id after process.pid is redefined", "underscoreKillPidRedefined"],
 	["a process._debugProcess with the process's own id after process.pid is redefined", "debugProcessPidRedefined"],
-	["a kill held on the process before globalThis.process was replaced", "killGlobalReplaced"],
-	...(process.platform === "linux"
-		? [
-				["a kill with a thread id of this process", "killThreadSelf"],
-				["a process._kill with a thread id of this process", "underscoreKillThreadSelf"],
-				["a process._debugProcess with a thread id of this process", "debugProcessThreadSelf"]
-			]
-		: [])
+	["a kill held on the process before globalThis.process was replaced", "killGlobalReplaced"]
 ];
 
 /** The host's `process.kill` calls the child compares with plain Node's, with what each is about. */
@@ -535,6 +528,21 @@ describe.each(CONFIGS)("Permissions > the inspector routes that signal this proc
 
 		it.each(SIGNALLED_ROUTES)("%s is refused to module code", (_label, route) => {
 			expect(report.routes[route]).toEqual(REFUSED);
+		});
+
+		it("a kill with a thread id of this process is refused to module code", (ctx) => {
+			if (report.routes.killThreadSelf === "no thread") return ctx.skip("the child names no thread id but its own to signal");
+			expect(report.routes.killThreadSelf).toEqual(REFUSED);
+		});
+
+		it("a process._kill with a thread id of this process is refused to module code", (ctx) => {
+			if (report.routes.underscoreKillThreadSelf === "no thread") return ctx.skip("the child names no thread id but its own to signal");
+			expect(report.routes.underscoreKillThreadSelf).toEqual(REFUSED);
+		});
+
+		it("a process._debugProcess with a thread id of this process is refused to module code", (ctx) => {
+			if (report.routes.debugProcessThreadSelf === "no thread") return ctx.skip("the child names no thread id but its own to signal");
+			expect(report.routes.debugProcessThreadSelf).toEqual(REFUSED);
 		});
 
 		it("no route turns the inspector on in the child", () => {
