@@ -371,14 +371,50 @@ const SIGNALS = (() => {
 const DEBUG_SIGNAL = SIGNALS.SIGUSR1 ?? null;
 
 /**
- * Whether a process id, as a 32-bit integer, takes in this process: its own id, or a process group (zero or a
- * negative id), which this process may be in.
- * @param {number} pid - The id, converted.
- * @returns {boolean} True for this process's id or a group.
+ * This process's id, as a primitive, copied when this file loads. Module code can make `process.pid` answer something
+ * else while a signal is on its way to the process's own id — a define of its own, or a `process` put on `globalThis`
+ * in this one's place — and the wrappers ask about this process by the id kept here, not by reading it back. If the
+ * app forks after load, each process loads its own copy of this file, so the id kept is the right one there; a worker
+ * thread shares the process's id.
+ * @type {number|null}
  * @private
  */
-function runtime_signalsSelf(pid) {
-	return pid === globalThis.process?.pid || pid <= 0;
+const PROCESS_PID = globalThis.process?.pid ?? null;
+
+/**
+ * Whether an id that is not this process's own is a thread of this process: on Linux it is when `/proc/self/task`
+ * names it, and a signal sent to a thread id of this process is delivered to the whole process, so it turns the
+ * inspector on here as this process's own id would. `/proc` is read with the `fs` function captured when this file
+ * loads; where `/proc` cannot be read (or the read fails), every id counts as this process's, and the capability
+ * stays refused. Off Linux a thread id is another process's, which stays open, as documented.
+ * @type {function(number): boolean|null}
+ * @private
+ */
+const THREAD_HERE = (() => {
+	if (globalThis.process?.platform !== "linux") return null;
+	const readdir = runtime_builtin("node:fs")?.readdirSync ?? null;
+	if (readdir === null) return () => true;
+	return (pid) => {
+		try {
+			return ArrayMethods.includes(readdir("/proc/self/task"), `${pid}`);
+		} catch {
+			/* v8 ignore next -- /proc can be unreadable under a restricted mount; the suite cannot make it so. */
+			return true;
+		}
+	};
+})();
+
+/**
+ * Whether a process id, as a 32-bit integer, takes in this process: its own id, or a process group (zero or a
+ * negative id), which this process may be in. For a signal that turns the inspector on, a thread id of this process
+ * takes too (see {@link THREAD_HERE}); a signal to any other process stays open, as documented.
+ * @param {number} pid - The id, converted.
+ * @param {boolean} [inspector=false] - Whether the signal is one that turns the inspector on.
+ * @returns {boolean} True for this process's id, a group, or — for the inspector — one of this process's threads.
+ * @private
+ */
+function runtime_signalsSelf(pid, inspector = false) {
+	return pid === PROCESS_PID || pid <= 0 || (inspector && THREAD_HERE !== null && THREAD_HERE(pid));
 }
 
 /**
@@ -394,22 +430,39 @@ function runtime_passOn(head, args) {
 }
 
 /**
+ * An object converted the way Node's own test of a process id reads it: by its `Symbol.toPrimitive` with the default
+ * hint where it has one (a Date answers its string), and by its number conversion where it has not, which is the same
+ * thing Node's test reads for an object without one.
+ * @param {object|function} value - The value given.
+ * @returns {*} The primitive it answers as.
+ * @private
+ */
+function runtime_defaultPrimitive(value) {
+	const toPrimitive = value[Symbol.toPrimitive];
+	return typeof toPrimitive === "function" ? FunctionMethods.call(toPrimitive, value, "default") : +value;
+}
+
+/**
  * A process id given to `process._kill` or `process._debugProcess`, converted once to the 32-bit integer Node's
- * native code takes from it. An object is converted here and the number passed on, so that what is checked is what
- * is sent, however its `valueOf` answers next time. A BigInt or a symbol throws its TypeError, as Node's does.
+ * native code takes from it — but only when one was given as a number: anything else is passed on as given, for
+ * Node's own code to take it from there (converting it here would make a non-number into `0`, the process group, and
+ * signal that). Module code is refused a non-number by the wrappers; the host's call goes on as Node's would.
  * @param {*} pid - The id given.
- * @returns {number} The id.
+ * @returns {*} The id, a 32-bit integer when it was a number.
  * @private
  */
 function runtime_nativePid(pid) {
-	return pid | 0;
+	return typeof pid === "number" ? pid | 0 : pid;
 }
 
 /**
  * The arguments `process.kill` is to go on with: the process id and the signal converted once, as Node converts them.
- * Node takes an id only when `pid == (pid | 0)`, and then `pid | 0`; a signal that is an integer number as it is, and
- * otherwise the name `String(signal)` (`"SIGTERM"` for none), looked up in the signal numbers. An id Node refuses is
- * passed on converted, for Node to refuse; a name it does not know is passed on as the name.
+ * The id is converted the way Node's own test of one reads it — by its default conversion, so a Date answers its
+ * string and is refused as Node refuses it — and read once, so whatever it answers next time is not what is checked
+ * or sent. Node's test of the id is `pid == (pid | 0)`, loose, so that a string of digits passes. The signal, taken
+ * only when the id is taken (Node refuses the id first), is an integer number as it is, a BigInt as given (Node's own
+ * test throws its TypeError for one, and nothing is sent), and otherwise the name `String(signal)` (`"SIGTERM"` for
+ * none), looked up in the signal numbers. An id Node refuses is passed on converted, for Node to refuse.
  * @param {Array<*>} args - The arguments given.
  * @returns {{args: Array<*>, pid: number|null, signal: *}} The arguments to pass on, the id (null when Node refuses
  *   it) and the signal's number (or the unknown name).
@@ -417,18 +470,24 @@ function runtime_nativePid(pid) {
  */
 function runtime_killArguments(args) {
 	let pid = args[0];
-	if ((typeof pid === "object" && pid !== null) || typeof pid === "function") pid = +pid;
+	if ((typeof pid === "object" && pid !== null) || typeof pid === "function") pid = runtime_defaultPrimitive(pid);
 	// Node's own test of a process id: loose, so that a string of digits passes.
 	const valid = pid == (pid | 0);
 	if (valid) pid = pid | 0;
+	// Node refuses the id before it reads the signal: the signal is left exactly as given when the id is refused.
+	if (!valid) return { args: runtime_passOn([pid], args), pid: null, signal: undefined };
 	let signal = args[1];
 	let number = signal;
-	if (typeof signal !== "number" || signal !== (signal | 0)) {
+	if (typeof signal === "bigint") {
+		// A BigInt is no signal Node's own test takes: it throws its TypeError for one, and nothing is sent. It is
+		// passed on as given for that.
+		number = undefined;
+	} else if (typeof signal !== "number" || signal !== (signal | 0)) {
 		signal = signal || "SIGTERM";
 		if (typeof signal !== "symbol") signal = String(signal);
 		number = typeof signal === "string" ? SIGNALS[signal] : undefined;
 	}
-	return { args: runtime_passOn([pid, signal], args), pid: valid ? pid : null, signal: number };
+	return { args: runtime_passOn([pid, signal], args), pid, signal: number };
 }
 
 /**
@@ -667,18 +726,19 @@ function runtime_enable() {
 	if (PROMISES_SESSION_PROTOTYPE) {
 		runtime_install(PROMISES_SESSION_PROTOTYPE, "post", () => checkCapability("loader", "inspector/promises.Session#post"));
 	}
-	// Each process id and signal is converted once, checked, and passed on as checked.
+	// Each process id and signal is converted once, checked, and passed on as checked. An id that is not a number is
+	// refused to module code, and passes on as given for the host: Node's own code takes it from there.
 	runtime_install(globalThis.process, "_debugProcess", (args) => {
 		// With no id Node throws for the missing argument: the call goes on as given.
 		if (args.length < 1) return undefined;
 		const pid = runtime_nativePid(args[0]);
-		if (runtime_signalsSelf(pid)) checkCapability("loader", "process._debugProcess");
+		if (typeof pid !== "number" || runtime_signalsSelf(pid, true)) checkCapability("loader", "process._debugProcess");
 		return runtime_passOn([pid], args);
 	});
 	runtime_install(globalThis.process, "kill", (args) => {
 		const given = runtime_killArguments(args);
-		if (given.pid !== null && runtime_signalsSelf(given.pid) && DEBUG_SIGNAL !== null && given.signal === DEBUG_SIGNAL)
-			checkCapability("loader", "process.kill(SIGUSR1)");
+		const debug = DEBUG_SIGNAL !== null && given.signal === DEBUG_SIGNAL;
+		if (given.pid !== null && debug && runtime_signalsSelf(given.pid, true)) checkCapability("loader", "process.kill(SIGUSR1)");
 		return given.args;
 	});
 	// What Node's own `process.kill` sends a signal with, given a signal number; public on `process` as well.
@@ -687,7 +747,8 @@ function runtime_enable() {
 		if (args.length < 2) return undefined;
 		const pid = runtime_nativePid(args[0]);
 		const signal = args[1] | 0;
-		if (runtime_signalsSelf(pid) && DEBUG_SIGNAL !== null && signal === DEBUG_SIGNAL) checkCapability("loader", "process._kill(SIGUSR1)");
+		const debug = DEBUG_SIGNAL !== null && signal === DEBUG_SIGNAL;
+		if (debug && (typeof pid !== "number" || runtime_signalsSelf(pid, true))) checkCapability("loader", "process._kill(SIGUSR1)");
 		return runtime_passOn([pid, signal], args);
 	});
 	runtime_syncBuiltins();
