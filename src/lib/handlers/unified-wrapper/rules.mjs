@@ -297,8 +297,9 @@ function registerRunView(view, real) {
  * @param {object} reader - The reader the view belongs to.
  * @param {string|symbol|null} prop - Member being changed, or null for a change to the node itself.
  * @returns {void}
- * @throws {SlothletError} `CONTEXT_NOT_ACTIVE_SELF` for a change outside what the reader owns, and what
- *   the reader's write rules throw.
+ * @throws {SlothletError} `LOOSE_SET_NOT_OWNED` or `PERMISSION_DENIED` for a change outside what the reader owns or may
+ *   write, as an ordinary call of the reader's module gets; `CONTEXT_NOT_ACTIVE_SELF` only for a reader that could not be
+ *   attributed, or a change with no node to check against.
  * @private
  */
 function refuseWriteWithoutStanding(slothlet, owner, reader, prop) {
@@ -335,6 +336,8 @@ function refuseWriteWithoutStanding(slothlet, owner, reader, prop) {
 			}
 			return;
 		}
+		// A change the reader may not make is refused as an ordinary call of the reader's module is: by what it does not own.
+		slothlet.handlers.apiManager.assertOwnedWrite(parts, reader);
 	}
 	throw new slothlet.SlothletError("CONTEXT_NOT_ACTIVE_SELF", {});
 }
