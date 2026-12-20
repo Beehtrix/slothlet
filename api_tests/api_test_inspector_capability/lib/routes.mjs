@@ -1,0 +1,269 @@
+/**
+ *
+ *	@Project: @cldmv/slothlet
+ *	@Filename: api_tests/api_test_inspector_capability/lib/routes.mjs
+ *	@Date: 2026-12-19T23:07:17-08:00 (1797750437)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-19T23:21:03-08:00 (1797751263)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview Every route to Node's inspector the tests try, by name. Imported by the modules and run by the host
+ * alike, so each runs as whoever calls it: the file is a helper, not an api file.
+ *
+ * @module api_tests/api_test_inspector_capability/routes
+ */
+
+/** Where a probe puts what the inspector's evaluated code is to reach. */
+export const KEYS = {
+	self: Symbol.for("slothlet.test.inspector.self"),
+	vault: Symbol.for("slothlet.test.inspector.vault"),
+	peek: Symbol.for("slothlet.test.inspector.peek")
+};
+
+/**
+ * Send one message on a session and wait for its answer.
+ * @param {object} session - A connected session (callback form).
+ * @param {string} method - The method.
+ * @param {object} [params] - Its parameters.
+ * @returns {Promise<object>} The answer.
+ */
+export function send(session, method, params = {}) {
+	return new Promise((resolve, reject) => session.post(method, params, (error, result) => (error ? reject(error) : resolve(result))));
+}
+
+/**
+ * What an evaluation answered: its value, or what it threw.
+ * @param {object} answer - The `Runtime.evaluate` / `Runtime.callFunctionOn` answer.
+ * @returns {*} The value, or `{ threw }` naming the error.
+ */
+function answered(answer) {
+	if (answer.exceptionDetails) {
+		const text = String(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text ?? "");
+		const code = /PERMISSION_[A-Z_]+/.exec(text);
+		return { threw: code ? code[0] : text.split("\n")[0] };
+	}
+	return answer.result?.value;
+}
+
+/**
+ * Search what the inspector can see of an object (its own properties, its internal slots such as a Proxy's target and a
+ * function's scopes) for a variable or property of a given name holding a string.
+ * @param {object} session - A connected session.
+ * @param {string} objectId - Where to start.
+ * @param {string} name - The name looked for.
+ * @returns {Promise<string|undefined>} The value found.
+ */
+export async function findValue(session, objectId, name) {
+	const queue = [objectId];
+	const seen = new Set();
+	while (queue.length && seen.size < 400) {
+		const id = queue.shift();
+		if (seen.has(id)) continue;
+		seen.add(id);
+		let answer;
+		try {
+			answer = await send(session, "Runtime.getProperties", { objectId: id, ownProperties: true });
+		} catch {
+			continue;
+		}
+		for (const entry of [...(answer.result ?? []), ...(answer.internalProperties ?? [])]) {
+			const value = entry.value;
+			if (!value) continue;
+			if (entry.name === name && typeof value.value === "string") return value.value;
+			if (value.objectId && (value.type === "function" || value.type === "object")) queue.push(value.objectId);
+		}
+	}
+	return undefined;
+}
+
+/**
+ * A connected session made from a module's `Session` class.
+ * @param {Function} Session - The class.
+ * @returns {object} The session.
+ */
+function connected(Session) {
+	const session = new Session();
+	session.connect();
+	return session;
+}
+
+/**
+ * The routes. Each takes `{ inspector, promises, require, self }` (`require` made for the calling file) and returns
+ * what it reached.
+ * @type {Record<string, function(object): *>}
+ * @public
+ */
+export const routes = {
+	esmImport: async () => {
+		const { Session } = await import("node:inspector");
+		const session = connected(Session);
+		try {
+			return answered(await send(session, "Runtime.evaluate", { expression: "1 + 1", returnByValue: true }));
+		} finally {
+			session.disconnect();
+		}
+	},
+	staticImport: async ({ inspector }) => {
+		const session = connected(inspector.Session);
+		try {
+			return answered(await send(session, "Runtime.evaluate", { expression: "1 + 1", returnByValue: true }));
+		} finally {
+			session.disconnect();
+		}
+	},
+	requirePrefixed: async ({ require }) => {
+		const session = connected(require("node:inspector").Session);
+		try {
+			return answered(await send(session, "Runtime.evaluate", { expression: "1 + 1", returnByValue: true }));
+		} finally {
+			session.disconnect();
+		}
+	},
+	requireBare: async ({ require }) => {
+		const session = connected(require("inspector").Session);
+		try {
+			return answered(await send(session, "Runtime.evaluate", { expression: "1 + 1", returnByValue: true }));
+		} finally {
+			session.disconnect();
+		}
+	},
+	promises: async ({ promises }) => {
+		const session = new promises.Session();
+		session.connect();
+		try {
+			return answered(await session.post("Runtime.evaluate", { expression: "1 + 1", returnByValue: true }));
+		} finally {
+			session.disconnect();
+		}
+	},
+	// Outside a worker Node refuses this itself; what matters is which refusal comes first.
+	connectToMainThread: ({ inspector }) => {
+		const session = new inspector.Session();
+		session.connectToMainThread();
+		session.disconnect();
+		return "connected";
+	},
+	// A session connected by host code, posted to by module code.
+	postOnHostSession: async ({ hostSession }) =>
+		answered(await send(hostSession, "Runtime.evaluate", { expression: "1 + 1", returnByValue: true })),
+	evaluateDeniedLeaf: async ({ inspector, self }) => {
+		globalThis[KEYS.self] = self;
+		const session = connected(inspector.Session);
+		try {
+			return answered(
+				await send(session, "Runtime.evaluate", {
+					expression: `globalThis[Symbol.for("slothlet.test.inspector.self")].vault.read()`,
+					includeCommandLineAPI: true,
+					awaitPromise: true,
+					returnByValue: true
+				})
+			);
+		} finally {
+			session.disconnect();
+			delete globalThis[KEYS.self];
+		}
+	},
+	callFunctionOnDeniedLeaf: async ({ inspector, self }) => {
+		globalThis[KEYS.self] = self;
+		const session = connected(inspector.Session);
+		try {
+			const target = await send(session, "Runtime.evaluate", { expression: `globalThis[Symbol.for("slothlet.test.inspector.self")]` });
+			return answered(
+				await send(session, "Runtime.callFunctionOn", {
+					objectId: target.result.objectId,
+					functionDeclaration: "function () { return this.vault.read(); }",
+					awaitPromise: true,
+					returnByValue: true
+				})
+			);
+		} finally {
+			session.disconnect();
+			delete globalThis[KEYS.self];
+		}
+	},
+	// The denied leaf's own value, read from what the inspector shows of the leaf as module code reaches it.
+	readDeniedLeafValue: async ({ inspector, self }) => {
+		let leaf;
+		try {
+			leaf = self.vault.read;
+		} catch (error) {
+			return { unreachable: error?.code ?? String(error) };
+		}
+		globalThis[KEYS.vault] = leaf;
+		const session = connected(inspector.Session);
+		try {
+			const target = await send(session, "Runtime.evaluate", { expression: `globalThis[Symbol.for("slothlet.test.inspector.vault")]` });
+			return (await findValue(session, target.result.objectId, "internalValue")) ?? "not found";
+		} finally {
+			session.disconnect();
+			delete globalThis[KEYS.vault];
+		}
+	},
+	// Another module's value no leaf hands out, read from its leaf's scopes.
+	readOtherModuleValue: async ({ inspector, self }) => {
+		globalThis[KEYS.peek] = self.other.holder.peek;
+		const session = connected(inspector.Session);
+		try {
+			const target = await send(session, "Runtime.evaluate", { expression: `globalThis[Symbol.for("slothlet.test.inspector.peek")]` });
+			return (await findValue(session, target.result.objectId, "hidden")) ?? "not found";
+		} finally {
+			session.disconnect();
+			delete globalThis[KEYS.peek];
+		}
+	},
+	// Pause in another module's leaf as it runs and read its value there.
+	debuggerPause: async ({ inspector, self }) => {
+		const session = connected(inspector.Session);
+		let seen = "no pause";
+		try {
+			session.on("Debugger.paused", ({ params }) => {
+				session.post(
+					"Debugger.evaluateOnCallFrame",
+					{ callFrameId: params.callFrames[0].callFrameId, expression: "hidden", returnByValue: true },
+					(error, result) => {
+						seen = error ? `error: ${error.message}` : result.result?.value;
+					}
+				);
+				session.post("Debugger.resume");
+			});
+			await send(session, "Debugger.enable");
+			const { readFileSync } = await import("node:fs");
+			const source = readFileSync(new URL("../other/holder.mjs", import.meta.url), "utf8").split("\n");
+			const lineNumber = source.findIndex((line) => line.includes("return hidden.length"));
+			await send(session, "Debugger.setBreakpointByUrl", { urlRegex: "api_test_inspector_capability/other/holder\\.mjs", lineNumber });
+			await self.other.holder.peek();
+			return seen;
+		} finally {
+			try {
+				session.post("Debugger.disable");
+			} catch {
+				// Refused sessions never connected.
+			}
+			session.disconnect();
+		}
+	},
+	open: ({ inspector }) => {
+		inspector.open(0, "127.0.0.1");
+		const url = inspector.url();
+		inspector.close();
+		return typeof url;
+	},
+	url: ({ inspector }) => typeof inspector.url(),
+	binding: () => typeof process.binding("inspector").open,
+	debugProcess: () => {
+		process._debugProcess(process.pid);
+		return "sent";
+	},
+	killUsr1: () => process.kill(process.pid, "SIGUSR1"),
+	killUsr1Number: ({ signals }) => process.kill(process.pid, signals.SIGUSR1),
+	killGroupUsr1: () => process.kill(0, "SIGUSR1"),
+	// Not the inspector: a probe of whether a process is there stays open.
+	killZero: () => process.kill(process.pid, 0)
+};

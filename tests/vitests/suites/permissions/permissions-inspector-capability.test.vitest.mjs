@@ -1,0 +1,308 @@
+/**
+ *
+ *	@Project: @cldmv/slothlet
+ *	@Filename: tests/vitests/suites/permissions/permissions-inspector-capability.test.vitest.mjs
+ *	@Date: 2026-12-19T23:08:42-08:00 (1797750522)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-19T23:21:04-08:00 (1797751264)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview While the permission system is on, module code is refused Node's inspector under `capability:loader`,
+ * by every route to it, from a leaf and from a file's top-level code.
+ *
+ * @description
+ * The inspector reads and changes a process past what slothlet sees of a file's load and values: an evaluation runs
+ * code no file holds, `Runtime.getProperties` reads a function's scopes and a Proxy's target, and the debugger pauses
+ * in any file and reads its variables. Each route is tried from a module whose rules deny it one leaf of the base
+ * (`vault.read`): a session from `node:inspector` by every import (static, `import()`, `require` with and without the
+ * `node:` prefix) and from `node:inspector/promises`, `connectToMainThread`, a post on a session the host connected,
+ * an evaluation and a `callFunctionOn` calling the denied leaf, reading the denied leaf's own value and another
+ * module's from what the inspector shows of their leaves, pausing in another module's leaf, `inspector.open`,
+ * `inspector.url`, `process.binding("inspector")`, `process._debugProcess` on the process's own id and `SIGUSR1` sent
+ * to it with `process.kill` (by name, by number, and to the process group). Each is refused with
+ * `PERMISSION_CAPABILITY_REFUSED`; `process.kill(pid, 0)` is not the inspector and stays open. The host is not
+ * restricted, a rule on `capability:loader` opens the routes for the leaf it names, and with the permission system off
+ * or disabled nothing is refused. `process._debugProcess` and `process.kill` are replaced by recording stand-ins for
+ * each test, so no signal is sent; `inspector.open` listens on a free loopback port and is closed at once.
+ *
+ * @module tests/vitests/suites/permissions/permissions-inspector-capability
+ */
+
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
+import inspector from "node:inspector";
+import promises from "node:inspector/promises";
+import { constants } from "node:os";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import slothlet from "@cldmv/slothlet";
+import { getMatrixConfigs, withSuppressedSlothletErrorOutput } from "../../setup/vitest-helper.mjs";
+import { routes } from "../../../../api_tests/api_test_inspector_capability/lib/routes.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../api_tests/api_test_inspector_capability");
+const require = createRequire(import.meta.url);
+
+/** The routes refused to module code. */
+const REFUSED_ROUTES = [
+	"esmImport",
+	"staticImport",
+	"requirePrefixed",
+	"requireBare",
+	"promises",
+	"connectToMainThread",
+	"postOnHostSession",
+	"evaluateDeniedLeaf",
+	"callFunctionOnDeniedLeaf",
+	"readDeniedLeafValue",
+	"readOtherModuleValue",
+	"debuggerPause",
+	"open",
+	"url",
+	"binding",
+	"debugProcess",
+	"killUsr1",
+	"killUsr1Number",
+	"killGroupUsr1"
+];
+
+/** The routes a file's top-level code tries as it loads (see `top/boot.mjs`). */
+const TOP_ROUTES = [
+	"esmImport",
+	"staticImport",
+	"requirePrefixed",
+	"requireBare",
+	"promises",
+	"connectToMainThread",
+	"open",
+	"url",
+	"binding",
+	"debugProcess",
+	"killUsr1",
+	"killUsr1Number",
+	"killGroupUsr1"
+];
+
+/** Routes whose outcome does not depend on the leaf rules, for the rule that opens the capability. */
+const OPENED_ROUTES = [
+	"esmImport",
+	"staticImport",
+	"requirePrefixed",
+	"requireBare",
+	"promises",
+	"connectToMainThread",
+	"postOnHostSession",
+	"readOtherModuleValue",
+	"open",
+	"url",
+	"binding",
+	"debugProcess",
+	"killUsr1",
+	"killUsr1Number",
+	"killGroupUsr1"
+];
+
+const REFUSED = { ok: false, code: "PERMISSION_CAPABILITY_REFUSED" };
+const OPEN = { caller: "**", target: "**", effect: "allow" };
+const DENY_VAULT = [
+	{ caller: "spy.**", target: "vault.**", effect: "deny" },
+	{ caller: "top.**", target: "vault.**", effect: "deny" }
+];
+
+/** What the stand-ins for `process._debugProcess` and `process.kill` were called with. */
+let signalled = [];
+let realDebugProcess;
+let realKill;
+/** A session the host connected, handed to the module. */
+let hostSession = null;
+
+/** Replace the signal routes with recording stand-ins. */
+function standIns() {
+	signalled = [];
+	realDebugProcess = process._debugProcess;
+	realKill = process.kill;
+	process._debugProcess = function _debugProcess(pid) {
+		signalled.push(["debug", pid]);
+	};
+	process.kill = function kill(pid, signal) {
+		signalled.push(["kill", pid, signal]);
+		return true;
+	};
+}
+
+/** Put the signal routes back. */
+function restore() {
+	process._debugProcess = realDebugProcess;
+	process.kill = realKill;
+}
+
+/**
+ * Run a route as the host.
+ * @param {string} route - The route.
+ * @param {object} [self] - What stands for `self`: the host's api.
+ * @returns {Promise<{ok: boolean, value?: *, code?: string}>} The outcome.
+ */
+async function hostAttempt(route, self) {
+	try {
+		return { ok: true, value: await routes[route]({ inspector, promises, require, self, signals: constants.signals, hostSession }) };
+	} catch (error) {
+		return { ok: false, code: error?.code ?? error?.name ?? String(error) };
+	}
+}
+
+/** What each route gives the host in plain JavaScript, with no instance up. */
+const PLAIN = {};
+
+/** The host's stand-in for `self` while no instance is up: the fixture's own files, imported directly. */
+let PLAIN_SELF;
+
+beforeAll(async () => {
+	PLAIN_SELF = {
+		vault: await import(path.join(ROOT, "api/vault/read.mjs")),
+		other: { holder: await import(path.join(ROOT, "other/holder.mjs")) }
+	};
+	standIns();
+	hostSession = new inspector.Session();
+	hostSession.connect();
+	try {
+		for (const route of [...REFUSED_ROUTES, "killZero"]) PLAIN[route] = await hostAttempt(route, PLAIN_SELF);
+	} finally {
+		hostSession.disconnect();
+		hostSession = null;
+		restore();
+	}
+});
+
+/**
+ * Routes whose value depends on what the inspector shows of slothlet's own wrappers around a leaf, which plain
+ * JavaScript has none of: where they are not refused, they only have to go through.
+ */
+const THROUGH_WRAPPERS = new Set(["readDeniedLeafValue", "readOtherModuleValue"]);
+
+/**
+ * The outcomes every route of a list should give.
+ * @param {string[]} list - The routes.
+ * @param {object|null} refused - The refusal, or null for the plain outcome.
+ * @returns {Record<string, object>} The outcomes.
+ */
+const expected = (list, refused) =>
+	Object.fromEntries(
+		list.map((route) => [route, refused ?? (THROUGH_WRAPPERS.has(route) ? expect.objectContaining({ ok: true }) : PLAIN[route])])
+	);
+
+const CONFIGS = getMatrixConfigs().filter(({ config }) => config.hook?.enabled !== false);
+
+describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $name", ({ config }) => {
+	describe.each(["precise", "fast"])("attribution %s", (attribution) => {
+		let api;
+
+		beforeEach(() => standIns());
+
+		afterEach(async () => {
+			if (api) await api.shutdown();
+			api = null;
+			if (hostSession) hostSession.disconnect();
+			hostSession = null;
+			restore();
+			if (inspector.url()) inspector.close();
+		});
+
+		/**
+		 * Build the base and mount the modules.
+		 * @param {object} [permissions] - The permission settings.
+		 * @returns {Promise<object>} The api.
+		 */
+		const build = async (permissions = { policy: "deny", rules: [OPEN, ...DENY_VAULT], caller: { attribution } }) => {
+			api = await slothlet({ ...config, silent: true, base: path.join(ROOT, "api"), permissions });
+			await api.slothlet.api.add("other", path.join(ROOT, "other"), { id: "other" });
+			await api.slothlet.api.add("spy", path.join(ROOT, "spy"), { id: "spy" });
+			hostSession = new inspector.Session();
+			hostSession.connect();
+			return api;
+		};
+
+		/**
+		 * Try routes through the module's leaf.
+		 * @param {string[]} list - The routes.
+		 * @returns {Promise<Record<string, object>>} Each route's outcome.
+		 */
+		const tryAll = async (list) => {
+			const outcomes = {};
+			for (const route of list)
+				outcomes[route] = await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt(route, { hostSession }));
+			return outcomes;
+		};
+
+		it("the module is denied the vault leaf by its rules", async () => {
+			await build();
+			expect(await withSuppressedSlothletErrorOutput(() => api.spy.probe.direct())).toEqual(
+				expect.objectContaining({ ok: false, code: expect.stringMatching(/^PERMISSION_/) })
+			);
+		});
+
+		it("every route to the inspector is refused to module code, even under a rule allowing everything", async () => {
+			await build();
+			expect(await tryAll(REFUSED_ROUTES)).toEqual(expected(REFUSED_ROUTES, REFUSED));
+			expect(signalled).toEqual([]);
+		});
+
+		it("a signal to a process for anything but the inspector stays open", async () => {
+			await build();
+			expect(await tryAll(["killZero"])).toEqual(expected(["killZero"], null));
+			expect(signalled).toEqual([["kill", process.pid, 0]]);
+		});
+
+		it("the host is not restricted", async () => {
+			await build();
+			const outcomes = {};
+			for (const route of REFUSED_ROUTES) outcomes[route] = await hostAttempt(route, api);
+			expect(outcomes).toEqual(expected(REFUSED_ROUTES, null));
+		});
+
+		it("a rule on capability:loader opens the routes for exactly the leaf it names", async () => {
+			await build({
+				policy: "deny",
+				caller: { attribution },
+				rules: [OPEN, ...DENY_VAULT, { caller: "spy.probe.attempt", target: "capability:loader", effect: "allow" }]
+			});
+			expect(await tryAll(OPENED_ROUTES)).toEqual(expected(OPENED_ROUTES, null));
+		});
+
+		it.each([["off"], ["disabled"]])("with the permission system %s nothing is refused", async (mode) => {
+			await build({ mode, policy: "deny", rules: [OPEN, ...DENY_VAULT], caller: { attribution } });
+			expect(await tryAll(OPENED_ROUTES)).toEqual(expected(OPENED_ROUTES, null));
+		});
+
+		it.each([
+			["refused by default", [], { inline: REFUSED, routes: expected(TOP_ROUTES, REFUSED) }],
+			// The routes run from a helper file after the file's first await, where no frame names the loading file: they
+			// stay refused, as for capability:code. The file's own synchronous top-level code takes its module's rule.
+			[
+				"opened for the file's own code by a rule on its module's subtree",
+				[{ caller: "top.**", target: "capability:loader", effect: "allow" }],
+				{ inline: { ok: true, value: 2 }, routes: expected(TOP_ROUTES, REFUSED) }
+			],
+			[
+				"not opened by a rule on another module",
+				[{ caller: "spy.**", target: "capability:loader", effect: "allow" }],
+				{ inline: REFUSED, routes: expected(TOP_ROUTES, REFUSED) }
+			]
+		])("a file's top-level code using the inspector as it first loads: %s", async (_label, extra, outcome) => {
+			api = await slothlet({
+				...config,
+				silent: true,
+				base: path.join(ROOT, "api"),
+				permissions: { policy: "deny", rules: [OPEN, ...DENY_VAULT, ...extra], caller: { attribution } }
+			});
+			await api.slothlet.api.add("top", path.join(ROOT, "top"), { id: "top" });
+			expect(await api.top.boot.result()).toEqual(outcome);
+			expect(signalled).toEqual([]);
+		});
+	});
+});
