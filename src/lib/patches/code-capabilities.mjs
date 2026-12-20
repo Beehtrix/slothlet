@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-01T03:03:33-08:00 (1796123013)
+ *	@Last modified time: 2026-12-19T23:21:01-08:00 (1797751261)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -16,7 +16,8 @@
 /**
  * @fileoverview The built-in capability entry points: the function constructors by every route, the `vm` compile
  * functions, `Module.prototype._compile`, `process.binding` and `module.register`/`registerHooks`, wrapped while any
- * instance holds the patch. Its body is in `helpers/capability-context`.
+ * instance holds the patch. Also the inspector's entry points: `inspector.Session`'s `connect`, `connectToMainThread`
+ * and `post`, `inspector.open`, `inspector.url`, `process._debugProcess` and `process.kill`. Its body is in `helpers/capability-context`.
  * @module @cldmv/slothlet/patches/code-capabilities
  * @internal
  *
@@ -57,7 +58,15 @@ export default definePatch({
 		["node:module.Module.prototype", "_compile"],
 		["process", "binding"],
 		["node:module", "registerHooks"],
-		["node:module", "register"]
+		["node:module", "register"],
+		["node:inspector.Session.prototype", "connect"],
+		["node:inspector.Session.prototype", "connectToMainThread"],
+		["node:inspector.Session.prototype", "post"],
+		["node:inspector", "open"],
+		["node:inspector", "url"],
+		["node:inspector/promises.Session.prototype", "post"],
+		["process", "_debugProcess"],
+		["process", "kill"]
 	],
 	install: installCapabilityWrappers,
 	uninstall: removeCapabilityWrappers,

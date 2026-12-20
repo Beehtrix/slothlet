@@ -7,7 +7,6 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T08:38:16-08:00 (1797698296)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -34,6 +33,9 @@
  *   `Module.prototype._compile` called by anything but Node's own loader, and Node's `contextify` binding.
  * - `capability:imports`: an `import()` of a `data:` or `blob:` URL (see the resolve hook in `instance-imports`).
  * - `capability:loader`: `module.registerHooks()` and `module.register()`.
+ *   Also the inspector: an `inspector.Session`'s `connect`, `connectToMainThread` and `post` (and those of
+ *   `node:inspector/promises`), `inspector.open` and `inspector.url`, `process.binding("inspector")`,
+ *   `process._debugProcess` and `SIGUSR1` sent with `process.kill`, each to this process.
  *
  * Direct `eval` is not wrapped: wrapping the global would make every direct `eval` an indirect one. Its code names no
  * file, so it already has no module's standing.
@@ -341,6 +343,41 @@ const NODE_MODULE = runtime_builtin("node:module");
 const SYNC_BUILTIN_ESM_EXPORTS = NODE_MODULE?.syncBuiltinESMExports;
 const MODULE_PROTOTYPE = NODE_MODULE?.Module?.prototype ?? null;
 
+/** `node:inspector` and `node:inspector/promises`, as slothlet loaded (null where the platform has no inspector). */
+const INSPECTOR = runtime_builtin("node:inspector");
+const INSPECTOR_PROMISES = runtime_builtin("node:inspector/promises");
+const SESSION_PROTOTYPE = INSPECTOR?.Session?.prototype ?? null;
+const PROMISES_SESSION_PROTOTYPE = INSPECTOR_PROMISES?.Session?.prototype ?? null;
+
+/**
+ * The number of `SIGUSR1`, the signal that turns on Node's inspector, on this platform (null where it has none).
+ * @type {number|null}
+ * @private
+ */
+const DEBUG_SIGNAL = runtime_builtin("node:os")?.constants?.signals?.SIGUSR1 ?? null;
+
+/**
+ * Whether a process id given to `process.kill` or `process._debugProcess` takes in this process: its own id, or a
+ * process group (zero or a negative id), which this process may be in.
+ * @param {*} pid - The id given.
+ * @returns {boolean} True for this process's id or a group.
+ * @private
+ */
+function runtime_signalsSelf(pid) {
+	const number = typeof pid === "string" && pid !== "" ? +pid : pid;
+	return typeof number === "number" && (number === globalThis.process?.pid || number <= 0);
+}
+
+/**
+ * Whether a signal given to `process.kill` is the one that turns on Node's inspector, by name or by number.
+ * @param {*} signal - The signal given.
+ * @returns {boolean} True for `SIGUSR1`.
+ * @private
+ */
+function runtime_isDebugSignal(signal) {
+	return signal === "SIGUSR1" || (DEBUG_SIGNAL !== null && signal === DEBUG_SIGNAL);
+}
+
 /**
  * The language's function constructors, as slothlet loaded, with the prototype each is reached through.
  * @type {Array<{label: string, prototype: object}>}
@@ -557,11 +594,29 @@ function runtime_enable() {
 	runtime_install(globalThis.process, "binding", (args) => {
 		// It compiles under any name it is given, which cannot be read here: a file name it is given counts as foreign.
 		if (args[0] === "contextify") checkCapability("code", "process.binding('contextify')", null, BINDING_NAME);
+		if (args[0] === "inspector") checkCapability("loader", "process.binding('inspector')");
 	});
 	if (NODE_MODULE) {
 		runtime_install(NODE_MODULE, "registerHooks", () => checkCapability("loader", "module.registerHooks"));
 		runtime_install(NODE_MODULE, "register", () => checkCapability("loader", "module.register"));
 	}
+	// The inspector reads and changes the process past what slothlet sees of a file's load and values.
+	if (INSPECTOR) {
+		runtime_install(SESSION_PROTOTYPE, "connect", () => checkCapability("loader", "inspector.Session#connect"));
+		runtime_install(SESSION_PROTOTYPE, "connectToMainThread", () => checkCapability("loader", "inspector.Session#connectToMainThread"));
+		runtime_install(SESSION_PROTOTYPE, "post", () => checkCapability("loader", "inspector.Session#post"));
+		runtime_install(INSPECTOR, "open", () => checkCapability("loader", "inspector.open"));
+		runtime_install(INSPECTOR, "url", () => checkCapability("loader", "inspector.url"));
+	}
+	if (PROMISES_SESSION_PROTOTYPE) {
+		runtime_install(PROMISES_SESSION_PROTOTYPE, "post", () => checkCapability("loader", "inspector/promises.Session#post"));
+	}
+	runtime_install(globalThis.process, "_debugProcess", (args) => {
+		if (runtime_signalsSelf(args[0])) checkCapability("loader", "process._debugProcess");
+	});
+	runtime_install(globalThis.process, "kill", (args) => {
+		if (runtime_signalsSelf(args[0]) && runtime_isDebugSignal(args[1])) checkCapability("loader", "process.kill(SIGUSR1)");
+	});
 	runtime_syncBuiltins();
 }
 
