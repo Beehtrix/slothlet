@@ -41,19 +41,18 @@
  * another still waits.
  *
  * A resumed call that was handed a function keeps its record in the seed, and the run store reads that record back
- * with the seed's ceiling, not instead of it: the record names the code running inside the run by its definer (a
- * function of another module's, handed out through a global or returned), and the ceiling holds the run to the
- * starter and callers the waiting call was held to — a deny on `q.hand` refuses the callback's calls on the live
- * runtime as the async runtime does. Dropping the record loses the definer, and answering from it alone loses the
- * ceiling; both stand.
+ * with the seed's ceiling, not instead of it: the record is kept so the store reads one identity, and the ceiling
+ * holds the run to the starter and callers the waiting call was held to — a deny on `q.hand` refuses the callback's
+ * calls on the live runtime as the async runtime does, also for a function of another module's handed out through a
+ * global or returned. Answering from the record alone would lose the ceiling.
  *
  * A run that another module's function opens (under `fast`, `q.opener`'s function, handed out through a global) is
  * still seeded with the resumed call: a deny on a call that only waits does not reach it, on either runtime, while
  * the code that opens the run and the code inside it answer as their definer, so a deny on `q.opener` refuses.
  *
  * The rows run in eager and lazy, on both runtimes, with the run opened through `context.run` (full isolation), a
- * `partial` scope and a `full` scope; the async rows are the controls, and the deny rows are red-first on the live
- * runtime. Rows that pin what a run opened from a timer, an event listener, a promise callback, a nested run and a
+ * `partial` scope and a `full` scope; the async rows are the controls, and the deny rows are where the live
+ * runtime differed from the async one. Rows that pin what a run opened from a timer, an event listener, a promise callback, a nested run and a
  * leaf calling back into the host do while calls are tied close the file.
  *
  * @module tests/vitests/suites/permissions/live-resumed-call-run-callback

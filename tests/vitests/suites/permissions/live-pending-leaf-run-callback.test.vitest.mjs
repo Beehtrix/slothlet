@@ -26,8 +26,8 @@
  * `r.slow`. A deny on `r.slow` for `b.other` is then applied to calls `r.slow` does not make, and the deny that should
  * refuse them, `r.sameFile`'s, reaches them only through the tie — the callback is told as `r.slow` either way. The rows
  * run in eager and lazy, on both runtimes, with the run opened through `context.run` (full isolation), a `partial`
- * scope and a `full` scope; the async rows are the controls, and the deny on the pending leaf is the red-first row: it
- * fails on the live runtime before the fix and passes with it, with the async answers unchanged.
+ * scope and a `full` scope; the async rows are the controls, and the deny on the pending leaf is where the live
+ * runtime differed from the async one.
  *
  * The same rows run with the run opened through a helper — a file no leaf is built from, one `r.mjs` imports, whose
  * function opens the run for the leaf whose code called it. The helper's code runs for that leaf (#726), so the callback
