@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T18:56:55-08:00 (1797735415)
+ *	@Last modified time: 2026-12-20T00:25:30-08:00 (1797755130)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -8067,6 +8067,35 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			MapMethods.set(run.epochs, entries[index].key, entries[index].epoch);
 		}
 		return { borrowed };
+	};
+	/**
+	 * Release what the run's views and changes hold, at its teardown (see `Slothlet#teardownRun`): the stores die with
+	 * the run once nothing reads them, and what they held of the nodes and the readers goes with the stores. The
+	 * per-path views are held by maps keyed by what the views read through — nodes and readers that outlive the run —
+	 * so their pairs never retire on their own, and the run's views chain back to the run through them: dropping the
+	 * stores is what lets the run's views and its state go.
+	 * @returns {void}
+	 */
+	run.release = () => {
+		MapMethods.clear(run.entries);
+		MapMethods.clear(run.below);
+		MapMethods.clear(run.views);
+		MapMethods.clear(run.hostViews);
+		MapMethods.clear(run.hostSynthetic);
+		MapMethods.clear(run.synthetic);
+		MapMethods.clear(run.nsEntries);
+		MapMethods.clear(run.nsViews);
+		MapMethods.clear(run.protos);
+		MapMethods.clear(run.closes);
+		MapMethods.clear(run.arrays);
+		MapMethods.clear(run.epochs);
+		run.log = [];
+		run.nsLog = [];
+		run.snap = null;
+		// The views the run made for what its nodes stood for, by reader: they are keyed off the run's view stores, and
+		// go with them (see `sourceViewsAt`).
+		WeakMapMethods.delete(RUN_SOURCE_VIEWS, run.views);
+		WeakMapMethods.delete(RUN_SOURCE_VIEWS, run.hostViews);
 	};
 	if (record !== null && record !== undefined) record[RUN_SELF] = run;
 	return root;

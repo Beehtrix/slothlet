@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T12:52:36-08:00 (1797713556)
+ *	@Last modified time: 2026-12-20T00:25:30-08:00 (1797755130)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -112,6 +112,7 @@ import {
 	GENERATION_REPLACED,
 	RUN_DONE,
 	RUN_OPENED,
+	RUN_SELF,
 	COPY_SOURCE_URL,
 	RUN_BUILD_SEAL,
 	RECORD_OPERATION,
@@ -1462,7 +1463,8 @@ class Slothlet {
 				// code, the root module's for the host's. Skipping it keeps the root member's own impl:changed from
 				// reaching the registry with moduleID null, which OwnershipManager#register refuses with
 				// OWNERSHIP_MODULE_ID_INVALID and the emit reports as a WARNING_LIFECYCLE_HANDLER_ERROR (#1632). A
-				// contribution with no module neither registers nor fires the public event.
+				// contribution with no module neither registers nor fires the public event. The same holds for a full-isolation
+				// run's tree write, whose copied nodes carry no module metadata, so a run leaves no warning behind.
 				if (!data.moduleID) return;
 				// Get collision mode from config or use default
 				// config.api.collision.mode.api is always set after normalization; "merge" fallback never reached.
@@ -2959,6 +2961,14 @@ class Slothlet {
 		if (--token.users === 0 && SetMethods.has(this.#held, token)) {
 			this.#releaseCopy(token);
 			token.values = null;
+		}
+		// The run's views and changes go with the record: a torn record's views read as the host's (a view answers the
+		// record it was made for only while the record is the running one), so nothing reads the run's stores after this,
+		// and the stores are what hold the run's views — and through them, the run's own state — once the work is done.
+		const run = record[RUN_SELF];
+		if (run !== null && run !== undefined) {
+			run.release();
+			record[RUN_SELF] = null;
 		}
 	}
 
