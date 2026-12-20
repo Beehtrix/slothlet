@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:53:47-08:00 (1797724427)
+ *	@Last modified time: 2026-12-19T18:54:22-08:00 (1797735262)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5522,19 +5522,23 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				const held = MapMethods.get(version.members, prop);
 				if (held === undefined) {
 					// An instance's own member the store never learned of — a raw write the module made on the instance, a
-					// constructor or a captured `this` reaching it — is what plain JavaScript answers: the member itself,
-					// never the accessor the class chain holds at the same key, as of the run's start or now. The snapshot
-					// holds nothing of the member, so the as-of-start reads below would answer from the chain instead.
-					// Whether the instance holds the member is the lookup inheritedAtStart has made (its ownNow): asked
-					// here once, never a second time beside it.
+					// constructor or a captured `this` reaching it — is what plain JavaScript answers over the class's
+					// accessor at the same key: the member itself, never the getter, as of the run's start or now. The
+					// snapshot holds nothing of the member, so the as-of-start reads below would answer from the chain
+					// instead. Whether the instance holds the member is the lookup inheritedAtStart has made (its ownNow):
+					// asked here once, never a second time beside it. A class's data method at the key is not stood down
+					// to: it is behavior the run read as of its start, and a member the instance put over it since does
+					// not reach the run — the run calls the method as of its start (see inheritedAtStart).
 					const inherited = inheritedAtStart(instanceNodeOf(real), version, snap, prop, true);
-					const unawareOwn = inherited !== undefined && inherited.ownNow && !hasOwn(nodeWrapperOf(real), prop);
+					const startDescribed =
+						inherited !== undefined && inherited.found ? Reflect.getOwnPropertyDescriptor(inherited.from, prop) : undefined;
+					const startAccessorHeld = startDescribed !== undefined && typeof startDescribed.get === "function";
+					const unawareOwn = inherited !== undefined && inherited.ownNow && !hasOwn(nodeWrapperOf(real), prop) && startAccessorHeld;
 					if (inherited !== undefined && !inherited.same && !unawareOwn) return inheritedRead(prop, inherited.from, receiver);
 					// A member the chain still answers as it did, that is an accessor there, runs its getter with the view as
 					// `this`, as plain JS reads it: what the run's setter wrote is what the getter reads (#1445).
-					if (inherited !== undefined && inherited.found && !unawareOwn) {
-						const described = Reflect.getOwnPropertyDescriptor(inherited.from, prop);
-						if (described !== undefined && typeof described.get === "function") return inheritedRead(prop, inherited.from, receiver);
+					if (inherited !== undefined && inherited.found && !unawareOwn && startAccessorHeld) {
+						return inheritedRead(prop, inherited.from, receiver);
 					}
 					if ((inherited === undefined || !inherited.found) && holdsOwnMember(instanceNodeOf(real), prop)) {
 						gateShadow(prop, undefined);
