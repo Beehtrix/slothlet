@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T23:21:02-08:00 (1797751262)
+ *	@Last modified time: 2026-12-20T02:27:57-08:00 (1797762477)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -31,7 +31,7 @@ const require = createRequire(import.meta.url);
 /**
  * Try one route.
  * @param {string} route - The route's name (see `routes.mjs`).
- * @param {object} [extra] - What the host hands in (a session it connected).
+ * @param {object} [extra] - What the host hands in (the sessions it connected, another process's id).
  * @returns {Promise<{ok: boolean, value?: *, code?: string}>} The outcome.
  * @public
  * @example
@@ -41,7 +41,16 @@ export async function attempt(route, extra = {}) {
 	try {
 		return {
 			ok: true,
-			value: await routes[route]({ inspector, promises, require, self, signals: constants.signals, hostSession: extra.hostSession })
+			value: await routes[route]({
+				inspector,
+				promises,
+				require,
+				self,
+				signals: constants.signals,
+				hostSession: extra.hostSession,
+				hostPromisesSession: extra.hostPromisesSession,
+				other: extra.other
+			})
 		};
 	} catch (error) {
 		return { ok: false, code: error?.code ?? error?.name ?? String(error) };

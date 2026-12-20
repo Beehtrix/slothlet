@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T23:21:04-08:00 (1797751264)
+ *	@Last modified time: 2026-12-20T02:28:02-08:00 (1797762482)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -26,11 +26,15 @@
  * an evaluation and a `callFunctionOn` calling the denied leaf, reading the denied leaf's own value and another
  * module's from what the inspector shows of their leaves, pausing in another module's leaf, `inspector.open`,
  * `inspector.url`, `process.binding("inspector")`, `process._debugProcess` on the process's own id and `SIGUSR1` sent
- * to it with `process.kill` (by name, by number, and to the process group). Each is refused with
- * `PERMISSION_CAPABILITY_REFUSED`; `process.kill(pid, 0)` is not the inspector and stays open. The host is not
+ * to it with `process.kill` (by name, by number, and to the process group) or with `process._kill`, a process id or a
+ * signal given as an object (Node converts each, and the value checked is the one passed on), a post on a
+ * `node:inspector/promises` session the host connected, and `process.binding` given a name that is not a string (for
+ * the inspector, and for Node's contextify binding under `capability:code`). Each is refused with
+ * `PERMISSION_CAPABILITY_REFUSED`; `process.kill(pid, 0)` and a signal to another process are not the inspector and
+ * stay open, and through Node's own `process.kill` they reach `process._kill` with the values that were checked. The host is not
  * restricted, a rule on `capability:loader` opens the routes for the leaf it names, and with the permission system off
- * or disabled nothing is refused. `process._debugProcess` and `process.kill` are replaced by recording stand-ins for
- * each test, so no signal is sent; `inspector.open` listens on a free loopback port and is closed at once.
+ * or disabled nothing is refused. `process._debugProcess`, `process.kill` and `process._kill` are replaced by
+ * recording stand-ins for each test, so no signal is sent; `inspector.open` listens on a free loopback port and is closed at once.
  *
  * @module tests/vitests/suites/permissions/permissions-inspector-capability
  */
@@ -48,6 +52,25 @@ import { routes } from "../../../../api_tests/api_test_inspector_capability/lib/
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../api_tests/api_test_inspector_capability");
 const require = createRequire(import.meta.url);
+
+/** Routes giving a process id, a signal or a binding name that is not a primitive, and `process._kill`. */
+const NON_PRIMITIVE_LOADER_ROUTES = [
+	"killArrayPid",
+	"killObjectPid",
+	"killNumberPid",
+	"killObjectSignal",
+	"killStringSignal",
+	"underscoreKill",
+	"underscoreKillGroup",
+	"bindingArray",
+	"bindingObject",
+	"bindingString"
+];
+
+/** Node's contextify binding by a name that is not a string: refused under `capability:code`. */
+const CONTEXTIFY_ROUTES = ["bindingContextifyArray", "bindingContextifyObject", "bindingContextifyString"];
+
+const NON_PRIMITIVE_ROUTES = [...NON_PRIMITIVE_LOADER_ROUTES, ...CONTEXTIFY_ROUTES];
 
 /** The routes refused to module code. */
 const REFUSED_ROUTES = [
@@ -69,7 +92,9 @@ const REFUSED_ROUTES = [
 	"debugProcess",
 	"killUsr1",
 	"killUsr1Number",
-	"killGroupUsr1"
+	"killGroupUsr1",
+	...NON_PRIMITIVE_ROUTES,
+	"postOnHostPromisesSession"
 ];
 
 /** The routes a file's top-level code tries as it loads (see `top/boot.mjs`). */
@@ -86,7 +111,8 @@ const TOP_ROUTES = [
 	"debugProcess",
 	"killUsr1",
 	"killUsr1Number",
-	"killGroupUsr1"
+	"killGroupUsr1",
+	...NON_PRIMITIVE_ROUTES
 ];
 
 /** Routes whose outcome does not depend on the leaf rules, for the rule that opens the capability. */
@@ -105,8 +131,16 @@ const OPENED_ROUTES = [
 	"debugProcess",
 	"killUsr1",
 	"killUsr1Number",
-	"killGroupUsr1"
+	"killGroupUsr1",
+	...NON_PRIMITIVE_LOADER_ROUTES,
+	"postOnHostPromisesSession"
 ];
+
+/** Routes with the permission system off or disabled: the opened ones and Node's contextify binding. */
+const UNRESTRICTED_ROUTES = [...OPENED_ROUTES, ...CONTEXTIFY_ROUTES];
+
+/** The id of a process that is not this one, for signals that are not sent (see the stand-ins). */
+const OTHER = process.pid === 2147483646 ? 2147483645 : 2147483646;
 
 const REFUSED = { ok: false, code: "PERMISSION_CAPABILITY_REFUSED" };
 const OPEN = { caller: "**", target: "**", effect: "allow" };
@@ -115,18 +149,41 @@ const DENY_VAULT = [
 	{ caller: "top.**", target: "vault.**", effect: "deny" }
 ];
 
-/** What the stand-ins for `process._debugProcess` and `process.kill` were called with. */
+/** What the stand-ins for `process._debugProcess`, `process.kill` and `process._kill` were called with. */
 let signalled = [];
 let realDebugProcess;
 let realKill;
-/** A session the host connected, handed to the module. */
+let realUnderscoreKill;
+/** The sessions the host connected (callback and promises form), handed to the module. */
 let hostSession = null;
+let hostPromisesSession = null;
+
+/** Connect the host's sessions. */
+function connectHostSessions() {
+	hostSession = new inspector.Session();
+	hostSession.connect();
+	hostPromisesSession = new promises.Session();
+	hostPromisesSession.connect();
+}
+
+/** Disconnect the host's sessions. */
+function disconnectHostSessions() {
+	if (hostSession) hostSession.disconnect();
+	if (hostPromisesSession) hostPromisesSession.disconnect();
+	hostSession = null;
+	hostPromisesSession = null;
+}
 
 /** Replace the signal routes with recording stand-ins. */
 function standIns() {
 	signalled = [];
 	realDebugProcess = process._debugProcess;
 	realKill = process.kill;
+	realUnderscoreKill = process._kill;
+	process._kill = function _kill(pid, signal) {
+		signalled.push(["_kill", pid, signal]);
+		return 0;
+	};
 	process._debugProcess = function _debugProcess(pid) {
 		signalled.push(["debug", pid]);
 	};
@@ -140,6 +197,7 @@ function standIns() {
 function restore() {
 	process._debugProcess = realDebugProcess;
 	process.kill = realKill;
+	process._kill = realUnderscoreKill;
 }
 
 /**
@@ -150,7 +208,19 @@ function restore() {
  */
 async function hostAttempt(route, self) {
 	try {
-		return { ok: true, value: await routes[route]({ inspector, promises, require, self, signals: constants.signals, hostSession }) };
+		return {
+			ok: true,
+			value: await routes[route]({
+				inspector,
+				promises,
+				require,
+				self,
+				signals: constants.signals,
+				hostSession,
+				hostPromisesSession,
+				other: OTHER
+			})
+		};
 	} catch (error) {
 		return { ok: false, code: error?.code ?? error?.name ?? String(error) };
 	}
@@ -168,13 +238,11 @@ beforeAll(async () => {
 		other: { holder: await import(path.join(ROOT, "other/holder.mjs")) }
 	};
 	standIns();
-	hostSession = new inspector.Session();
-	hostSession.connect();
+	connectHostSessions();
 	try {
 		for (const route of [...REFUSED_ROUTES, "killZero"]) PLAIN[route] = await hostAttempt(route, PLAIN_SELF);
 	} finally {
-		hostSession.disconnect();
-		hostSession = null;
+		disconnectHostSessions();
 		restore();
 	}
 });
@@ -207,8 +275,7 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 		afterEach(async () => {
 			if (api) await api.shutdown();
 			api = null;
-			if (hostSession) hostSession.disconnect();
-			hostSession = null;
+			disconnectHostSessions();
 			restore();
 			if (inspector.url()) inspector.close();
 		});
@@ -222,8 +289,7 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			api = await slothlet({ ...config, silent: true, base: path.join(ROOT, "api"), permissions });
 			await api.slothlet.api.add("other", path.join(ROOT, "other"), { id: "other" });
 			await api.slothlet.api.add("spy", path.join(ROOT, "spy"), { id: "spy" });
-			hostSession = new inspector.Session();
-			hostSession.connect();
+			connectHostSessions();
 			return api;
 		};
 
@@ -235,7 +301,9 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 		const tryAll = async (list) => {
 			const outcomes = {};
 			for (const route of list)
-				outcomes[route] = await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt(route, { hostSession }));
+				outcomes[route] = await withSuppressedSlothletErrorOutput(() =>
+					api.spy.probe.attempt(route, { hostSession, hostPromisesSession, other: OTHER })
+				);
 			return outcomes;
 		};
 
@@ -258,6 +326,43 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			expect(signalled).toEqual([["kill", process.pid, 0]]);
 		});
 
+		it("Node's own process.kill goes through process._kill with the values checked, once each", async () => {
+			process.kill = realKill;
+			await build();
+			const SENT = { ok: true, value: true };
+			expect(
+				await tryAll([
+					"killZero",
+					"killTerm",
+					"killShiftingPid",
+					"killShiftingSignal",
+					"killUsr1",
+					"killArrayPid",
+					"killObjectPid",
+					"killNumberPid",
+					"killObjectSignal",
+					"killStringSignal"
+				])
+			).toEqual({
+				killZero: SENT,
+				killTerm: SENT,
+				killShiftingPid: SENT,
+				killShiftingSignal: SENT,
+				killUsr1: REFUSED,
+				killArrayPid: REFUSED,
+				killObjectPid: REFUSED,
+				killNumberPid: REFUSED,
+				killObjectSignal: REFUSED,
+				killStringSignal: REFUSED
+			});
+			expect(signalled).toEqual([
+				["_kill", process.pid, 0],
+				["_kill", OTHER, constants.signals.SIGTERM],
+				["_kill", OTHER, constants.signals.SIGUSR1],
+				["_kill", process.pid, constants.signals.SIGTERM]
+			]);
+		});
+
 		it("the host is not restricted", async () => {
 			await build();
 			const outcomes = {};
@@ -276,7 +381,7 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 
 		it.each([["off"], ["disabled"]])("with the permission system %s nothing is refused", async (mode) => {
 			await build({ mode, policy: "deny", rules: [OPEN, ...DENY_VAULT], caller: { attribution } });
-			expect(await tryAll(OPENED_ROUTES)).toEqual(expected(OPENED_ROUTES, null));
+			expect(await tryAll(UNRESTRICTED_ROUTES)).toEqual(expected(UNRESTRICTED_ROUTES, null));
 		});
 
 		it.each([

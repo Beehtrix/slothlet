@@ -33,9 +33,10 @@
  *   `Module.prototype._compile` called by anything but Node's own loader, and Node's `contextify` binding.
  * - `capability:imports`: an `import()` of a `data:` or `blob:` URL (see the resolve hook in `instance-imports`).
  * - `capability:loader`: `module.registerHooks()` and `module.register()`.
- *   Also the inspector: an `inspector.Session`'s `connect`, `connectToMainThread` and `post` (and those of
- *   `node:inspector/promises`), `inspector.open` and `inspector.url`, `process.binding("inspector")`,
- *   `process._debugProcess` and `SIGUSR1` sent with `process.kill`, each to this process.
+ *   Also the inspector: an `inspector.Session`'s `connect`, `connectToMainThread` and `post` (and the `post` of a
+ *   `node:inspector/promises` session, whose `connect` is the one it inherits), `inspector.open` and `inspector.url`,
+ *   `process.binding("inspector")`, and `process._debugProcess` and `SIGUSR1` sent with `process.kill` or
+ *   `process._kill`, each to this process.
  *
  * Direct `eval` is not wrapped: wrapping the global would make every direct `eval` an indirect one. Its code names no
  * file, so it already has no module's standing.
@@ -350,32 +351,84 @@ const SESSION_PROTOTYPE = INSPECTOR?.Session?.prototype ?? null;
 const PROMISES_SESSION_PROTOTYPE = INSPECTOR_PROMISES?.Session?.prototype ?? null;
 
 /**
+ * The platform's signal numbers by name, copied when this file loads, for the name Node looks a signal up by.
+ * @type {object}
+ * @private
+ */
+const SIGNALS = (() => {
+	const copy = { __proto__: null };
+	const signals = runtime_builtin("node:os")?.constants?.signals;
+	const names = signals ? Objects.keys(signals) : [];
+	for (let index = 0; index < names.length; index++) copy[names[index]] = signals[names[index]];
+	return copy;
+})();
+
+/**
  * The number of `SIGUSR1`, the signal that turns on Node's inspector, on this platform (null where it has none).
  * @type {number|null}
  * @private
  */
-const DEBUG_SIGNAL = runtime_builtin("node:os")?.constants?.signals?.SIGUSR1 ?? null;
+const DEBUG_SIGNAL = SIGNALS.SIGUSR1 ?? null;
 
 /**
- * Whether a process id given to `process.kill` or `process._debugProcess` takes in this process: its own id, or a
- * process group (zero or a negative id), which this process may be in.
- * @param {*} pid - The id given.
+ * Whether a process id, as a 32-bit integer, takes in this process: its own id, or a process group (zero or a
+ * negative id), which this process may be in.
+ * @param {number} pid - The id, converted.
  * @returns {boolean} True for this process's id or a group.
  * @private
  */
 function runtime_signalsSelf(pid) {
-	const number = typeof pid === "string" && pid !== "" ? +pid : pid;
-	return typeof number === "number" && (number === globalThis.process?.pid || number <= 0);
+	return pid === globalThis.process?.pid || pid <= 0;
 }
 
 /**
- * Whether a signal given to `process.kill` is the one that turns on Node's inspector, by name or by number.
- * @param {*} signal - The signal given.
- * @returns {boolean} True for `SIGUSR1`.
+ * Arguments to pass on: the given head, then the arguments given from an index on.
+ * @param {Array<*>} head - The converted arguments.
+ * @param {Array<*>} args - The arguments given.
+ * @returns {Array<*>} The arguments to pass on.
  * @private
  */
-function runtime_isDebugSignal(signal) {
-	return signal === "SIGUSR1" || (DEBUG_SIGNAL !== null && signal === DEBUG_SIGNAL);
+function runtime_passOn(head, args) {
+	for (let index = head.length; index < args.length; index++) listPush(head, args[index]);
+	return head;
+}
+
+/**
+ * A process id given to `process._kill` or `process._debugProcess`, converted once to the 32-bit integer Node's
+ * native code takes from it. An object is converted here and the number passed on, so that what is checked is what
+ * is sent, however its `valueOf` answers next time. A BigInt or a symbol throws its TypeError, as Node's does.
+ * @param {*} pid - The id given.
+ * @returns {number} The id.
+ * @private
+ */
+function runtime_nativePid(pid) {
+	return pid | 0;
+}
+
+/**
+ * The arguments `process.kill` is to go on with: the process id and the signal converted once, as Node converts them.
+ * Node takes an id only when `pid == (pid | 0)`, and then `pid | 0`; a signal that is an integer number as it is, and
+ * otherwise the name `String(signal)` (`"SIGTERM"` for none), looked up in the signal numbers. An id Node refuses is
+ * passed on converted, for Node to refuse; a name it does not know is passed on as the name.
+ * @param {Array<*>} args - The arguments given.
+ * @returns {{args: Array<*>, pid: number|null, signal: *}} The arguments to pass on, the id (null when Node refuses
+ *   it) and the signal's number (or the unknown name).
+ * @private
+ */
+function runtime_killArguments(args) {
+	let pid = args[0];
+	if ((typeof pid === "object" && pid !== null) || typeof pid === "function") pid = +pid;
+	// Node's own test of a process id: loose, so that a string of digits passes.
+	const valid = pid == (pid | 0);
+	if (valid) pid = pid | 0;
+	let signal = args[1];
+	let number = signal;
+	if (typeof signal !== "number" || signal !== (signal | 0)) {
+		signal = signal || "SIGTERM";
+		if (typeof signal !== "symbol") signal = String(signal);
+		number = typeof signal === "string" ? SIGNALS[signal] : undefined;
+	}
+	return { args: runtime_passOn([pid, signal], args), pid: valid ? pid : null, signal: number };
 }
 
 /**
@@ -593,8 +646,11 @@ function runtime_enable() {
 	// Of Node's bindings, only the one that compiles strings is the capability.
 	runtime_install(globalThis.process, "binding", (args) => {
 		// It compiles under any name it is given, which cannot be read here: a file name it is given counts as foreign.
-		if (args[0] === "contextify") checkCapability("code", "process.binding('contextify')", null, BINDING_NAME);
-		if (args[0] === "inspector") checkCapability("loader", "process.binding('inspector')");
+		// Node makes the name a string; it is made one here, once, and passed on as it was checked.
+		const name = String(args[0]);
+		if (name === "contextify") checkCapability("code", "process.binding('contextify')", null, BINDING_NAME);
+		if (name === "inspector") checkCapability("loader", "process.binding('inspector')");
+		return runtime_passOn([name], args);
 	});
 	if (NODE_MODULE) {
 		runtime_install(NODE_MODULE, "registerHooks", () => checkCapability("loader", "module.registerHooks"));
@@ -611,11 +667,28 @@ function runtime_enable() {
 	if (PROMISES_SESSION_PROTOTYPE) {
 		runtime_install(PROMISES_SESSION_PROTOTYPE, "post", () => checkCapability("loader", "inspector/promises.Session#post"));
 	}
+	// Each process id and signal is converted once, checked, and passed on as checked.
 	runtime_install(globalThis.process, "_debugProcess", (args) => {
-		if (runtime_signalsSelf(args[0])) checkCapability("loader", "process._debugProcess");
+		// With no id Node throws for the missing argument: the call goes on as given.
+		if (args.length < 1) return undefined;
+		const pid = runtime_nativePid(args[0]);
+		if (runtime_signalsSelf(pid)) checkCapability("loader", "process._debugProcess");
+		return runtime_passOn([pid], args);
 	});
 	runtime_install(globalThis.process, "kill", (args) => {
-		if (runtime_signalsSelf(args[0]) && runtime_isDebugSignal(args[1])) checkCapability("loader", "process.kill(SIGUSR1)");
+		const given = runtime_killArguments(args);
+		if (given.pid !== null && runtime_signalsSelf(given.pid) && DEBUG_SIGNAL !== null && given.signal === DEBUG_SIGNAL)
+			checkCapability("loader", "process.kill(SIGUSR1)");
+		return given.args;
+	});
+	// What Node's own `process.kill` sends a signal with, given a signal number; public on `process` as well.
+	runtime_install(globalThis.process, "_kill", (args) => {
+		// With fewer than two arguments Node throws for the missing one: the call goes on as given.
+		if (args.length < 2) return undefined;
+		const pid = runtime_nativePid(args[0]);
+		const signal = args[1] | 0;
+		if (runtime_signalsSelf(pid) && DEBUG_SIGNAL !== null && signal === DEBUG_SIGNAL) checkCapability("loader", "process._kill(SIGUSR1)");
+		return runtime_passOn([pid, signal], args);
 	});
 	runtime_syncBuiltins();
 }

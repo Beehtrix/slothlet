@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T23:21:00-08:00 (1797751260)
+ *	@Last modified time: 2026-12-20T02:28:00-08:00 (1797762480)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -401,6 +401,7 @@ export const TIER2_KEYS = (() => {
 	add("node:inspector/promises.Session.prototype", ["post"]);
 	add("process", ["_debugProcess"]);
 	add("process", ["kill"]);
+	add("process", ["_kill"]);
 	// promise, function-source, clone
 	add("Promise.prototype", ["then"]);
 	add("Function.prototype", ["toString"]);

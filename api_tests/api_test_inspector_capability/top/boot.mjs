@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T23:21:03-08:00 (1797751263)
+ *	@Last modified time: 2026-12-20T02:27:58-08:00 (1797762478)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -43,7 +43,20 @@ const TOP_ROUTES = [
 	"debugProcess",
 	"killUsr1",
 	"killUsr1Number",
-	"killGroupUsr1"
+	"killGroupUsr1",
+	"killArrayPid",
+	"killObjectPid",
+	"killNumberPid",
+	"killObjectSignal",
+	"killStringSignal",
+	"underscoreKill",
+	"underscoreKillGroup",
+	"bindingArray",
+	"bindingObject",
+	"bindingString",
+	"bindingContextifyArray",
+	"bindingContextifyObject",
+	"bindingContextifyString"
 ];
 
 /**

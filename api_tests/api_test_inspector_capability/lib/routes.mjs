@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T23:21:03-08:00 (1797751263)
+ *	@Last modified time: 2026-12-20T02:27:57-08:00 (1797762477)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -95,8 +95,8 @@ function connected(Session) {
 }
 
 /**
- * The routes. Each takes `{ inspector, promises, require, self }` (`require` made for the calling file) and returns
- * what it reached.
+ * The routes. Each takes `{ inspector, promises, require, self, signals, hostSession, hostPromisesSession, other }`
+ * (`require` made for the calling file, `other` the id of a process that is not this one) and returns what it reached.
  * @type {Record<string, function(object): *>}
  * @public
  */
@@ -264,6 +264,43 @@ export const routes = {
 	killUsr1: () => process.kill(process.pid, "SIGUSR1"),
 	killUsr1Number: ({ signals }) => process.kill(process.pid, signals.SIGUSR1),
 	killGroupUsr1: () => process.kill(0, "SIGUSR1"),
+	// A process id or a signal that is not a primitive: Node converts each before it sends the signal.
+	killArrayPid: () => process.kill([process.pid], "SIGUSR1"),
+	killObjectPid: () => process.kill({ valueOf: () => process.pid }, "SIGUSR1"),
+	killNumberPid: () => process.kill(new Number(process.pid), "SIGUSR1"),
+	killObjectSignal: () => process.kill(process.pid, { toString: () => "SIGUSR1" }),
+	killStringSignal: () => process.kill(process.pid, new String("SIGUSR1")),
+	// The function Node's own `process.kill` sends a signal with, given a signal number.
+	underscoreKill: ({ signals }) => {
+		process._kill(process.pid, signals.SIGUSR1);
+		return "sent";
+	},
+	underscoreKillGroup: ({ signals }) => {
+		process._kill(0, signals.SIGUSR1);
+		return "sent";
+	},
+	// A binding name that is not a string: Node makes it one.
+	bindingArray: () => typeof process.binding(["inspector"]).open,
+	bindingObject: () => typeof process.binding({ toString: () => "inspector" }).open,
+	bindingString: () => typeof process.binding(new String("inspector")).open,
+	bindingContextifyArray: () => typeof process.binding(["contextify"]).ContextifyScript,
+	bindingContextifyObject: () => typeof process.binding({ toString: () => "contextify" }).ContextifyScript,
+	bindingContextifyString: () => typeof process.binding(new String("contextify")).ContextifyScript,
+	// A post on a `node:inspector/promises` session the host connected.
+	postOnHostPromisesSession: async ({ hostPromisesSession }) =>
+		answered(await hostPromisesSession.post("Runtime.evaluate", { expression: "1 + 1", returnByValue: true })),
+	// Signals for anything but the inspector, through Node's own `process.kill`.
+	killTerm: ({ other }) => process.kill(other, "SIGTERM"),
+	// A process id whose conversion answers another process the first time and this one after.
+	killShiftingPid: ({ other }) => {
+		let calls = 0;
+		return process.kill({ valueOf: () => (calls++ === 0 ? other : process.pid) }, "SIGUSR1");
+	},
+	// A signal whose conversion answers SIGTERM the first time and SIGUSR1 after.
+	killShiftingSignal: () => {
+		let calls = 0;
+		return process.kill(process.pid, { toString: () => (calls++ === 0 ? "SIGTERM" : "SIGUSR1") });
+	},
 	// Not the inspector: a probe of whether a process is there stays open.
 	killZero: () => process.kill(process.pid, 0)
 };
