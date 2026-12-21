@@ -25,7 +25,9 @@
  * this file wraps each entry point, the way the other boundary patches wrap theirs (see
  * {@link module:@cldmv/slothlet/helpers/boundary-patch-layers}), and asks every such instance first whether the code
  * calling it is a module's that no rule opens the capability for. Host code, and everything while the permission
- * system is off or disabled, passes straight through to the function wrapped, with exactly what it was given.
+ * system is off or disabled, passes straight through to the function wrapped, with what it was given — except for the
+ * four wrappers that convert (`process.kill`, `process._kill`, `process._debugProcess` and `process.binding`), which pass on
+ * the values they converted, in every permission mode.
  *
  * - `capability:code`: the `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction`
  *   constructors, by every route to them (the global, each prototype's `constructor`, a subclass, `Reflect.construct`),
@@ -56,6 +58,7 @@ import {
 	Objects,
 	Processes,
 	Reflect,
+	TypeError,
 	regExpReplace,
 	RegExpMethods,
 	StringMethods,
@@ -382,23 +385,51 @@ const DEBUG_SIGNAL = SIGNALS.SIGUSR1 ?? null;
 const PROCESS_PID = globalThis.process?.pid ?? null;
 
 /**
- * Whether an id that is not this process's own is a thread of this process: on Linux it is when `/proc/self/task`
- * names it, and a signal sent to a thread id of this process is delivered to the whole process, so it turns the
- * inspector on here as this process's own id would. `/proc` is read with the `fs` function captured when this file
- * loads; where `/proc` cannot be read (or the read fails), every id counts as this process's, and the capability
- * stays refused. Off Linux a thread id is another process's, which stays open, as documented.
+ * Whether an id that is not this process's own is a thread of this process: where `/proc/self/task` can be read (Linux,
+ * and Android's Linux kernel) it is when that directory names it, and a signal sent to a thread id of this process is
+ * delivered to the whole process, so it turns the inspector on here as this process's own id would. The directory is read
+ * with the native function Node's own `fs.readdirSync` calls, taken off the `fs` binding when this file loads and
+ * called from here as it was taken: module code can replace what the binding or `fs.readdirSync` answers
+ * (`process.binding("fs")` hands it the binding), but not the function this file already holds. Where that function
+ * cannot be taken, does not answer for `/proc/self/task` the way it is tried at load, or the read fails, every id counts
+ * as this process's, and the capability stays refused. Elsewhere a thread id is another process's, which stays open, as
+ * documented.
  * @type {function(number): boolean|null}
  * @private
  */
 const THREAD_HERE = (() => {
-	if (globalThis.process?.platform !== "linux") return null;
-	const readdir = runtime_builtin("node:fs")?.readdirSync ?? null;
-	if (readdir === null) return () => true;
+	const platform = globalThis.process?.platform;
+	if (platform !== "linux" && platform !== "android") return null;
+	const TASKS = "/proc/self/task";
+	// What `fs.readdirSync` hands the binding changed between Node's versions: the shapes are tried once, here.
+	const shapes = [
+		[TASKS, "utf8", false],
+		[TASKS, "utf8", false, undefined, {}]
+	];
+	let binding = null;
+	let native = null;
+	try {
+		binding = globalThis.process.binding("fs");
+		native = binding.readdir;
+	} catch {
+		return () => true;
+	}
+	if (typeof native !== "function") return () => true;
+	let shape = null;
+	for (let index = 0; shape === null && index < shapes.length; index++) {
+		try {
+			const names = Reflect.apply(native, binding, shapes[index]);
+			if (names !== undefined && names !== null && ArrayMethods.includes(names, `${PROCESS_PID}`)) shape = shapes[index];
+		} catch {
+			// This shape is not the one this Node takes.
+		}
+	}
+	if (shape === null) return () => true;
 	return (pid) => {
 		try {
-			return ArrayMethods.includes(readdir("/proc/self/task"), `${pid}`);
+			return ArrayMethods.includes(Reflect.apply(native, binding, shape), `${pid}`);
 		} catch {
-			/* v8 ignore next -- /proc can be unreadable under a restricted mount; the suite cannot make it so. */
+			/* v8 ignore next -- Reachable: /proc can become unreadable under a restricted mount, and the capability then stays refused. The suite cannot make /proc unreadable for one call. */
 			return true;
 		}
 	};
@@ -414,7 +445,9 @@ const THREAD_HERE = (() => {
  * @private
  */
 function runtime_signalsSelf(pid, inspector = false) {
-	return pid === PROCESS_PID || pid <= 0 || (inspector && THREAD_HERE !== null && THREAD_HERE(pid));
+	if (pid === PROCESS_PID || pid <= 0) return true;
+	// `/proc` is read only when an instance is asking: with none up, no check follows.
+	return inspector && THREAD_HERE !== null && MapMethods.size(CHECKS) > 0 && THREAD_HERE(pid);
 }
 
 /**
@@ -439,7 +472,29 @@ function runtime_passOn(head, args) {
  */
 function runtime_defaultPrimitive(value) {
 	const toPrimitive = value[Symbol.toPrimitive];
-	return typeof toPrimitive === "function" ? FunctionMethods.call(toPrimitive, value, "default") : +value;
+	if (typeof toPrimitive !== "function") return +value;
+	const primitive = FunctionMethods.call(toPrimitive, value, "default");
+	// As the language does: a conversion that answers an object throws.
+	if ((typeof primitive === "object" && primitive !== null) || typeof primitive === "function")
+		throw new TypeError("Cannot convert object to primitive value");
+	return primitive;
+}
+
+const INT64_LIMIT = 2 ** 63;
+
+/**
+ * A number as Node's native `process._debugProcess` takes it: truncated, saturated to a 64-bit integer, then wrapped
+ * to the 32-bit process id the signal call is given (`Infinity` and `1e20` become -1, a process group's id; below the
+ * 64-bit range the wrap is the number's own 32-bit conversion).
+ * @param {number} value - The number.
+ * @returns {number} The 32-bit id.
+ * @private
+ */
+function runtime_debugPid(value) {
+	if (value !== value) return 0;
+	if (value >= INT64_LIMIT) return -1;
+	if (value <= -INT64_LIMIT) return 0;
+	return value | 0;
 }
 
 /**
@@ -448,11 +503,14 @@ function runtime_defaultPrimitive(value) {
  * Node's own code to take it from there (converting it here would make a non-number into `0`, the process group, and
  * signal that). Module code is refused a non-number by the wrappers; the host's call goes on as Node's would.
  * @param {*} pid - The id given.
+ * @param {boolean} [debug=false] - Whether it is `process._debugProcess`'s, which takes a number the way a 64-bit integer is
+ *   taken (see {@link runtime_debugPid}); the others take it as a 32-bit one.
  * @returns {*} The id, a 32-bit integer when it was a number.
  * @private
  */
-function runtime_nativePid(pid) {
-	return typeof pid === "number" ? pid | 0 : pid;
+function runtime_nativePid(pid, debug = false) {
+	if (typeof pid !== "number") return pid;
+	return debug ? runtime_debugPid(pid) : pid | 0;
 }
 
 /**
@@ -470,12 +528,22 @@ function runtime_nativePid(pid) {
  */
 function runtime_killArguments(args) {
 	let pid = args[0];
+	// Node's own test of a process id, `pid != (pid | 0)`: the number conversion is read first, then the default one (each
+	// once, so a conversion that answers differently the next time is not what is sent), and the id is valid only when
+	// they agree. Loose, so that a string of digits passes. What is sent is the 32-bit integer, never the object.
+	const integer = pid | 0;
 	if ((typeof pid === "object" && pid !== null) || typeof pid === "function") pid = runtime_defaultPrimitive(pid);
-	// Node's own test of a process id: loose, so that a string of digits passes.
-	const valid = pid == (pid | 0);
-	if (valid) pid = pid | 0;
+	const valid = pid == integer;
+	if (valid) pid = integer;
 	// Node refuses the id before it reads the signal: the signal is left exactly as given when the id is refused.
-	if (!valid) return { args: runtime_passOn([pid], args), pid: null, signal: undefined };
+	if (!valid) {
+		// The id an object's conversions disagreed on may itself be one Node's own test takes (a string of digits): Node
+		// is then given an object that fails its test, as the id did, and not the primitive it would take.
+		const takes = typeof pid !== "bigint" && typeof pid !== "symbol" && pid == (pid | 0);
+		if (takes && ((typeof args[0] === "object" && args[0] !== null) || typeof args[0] === "function"))
+			pid = { [Symbol.toPrimitive]: () => NaN };
+		return { args: runtime_passOn([pid], args), pid: null, signal: undefined };
+	}
 	let signal = args[1];
 	let number = signal;
 	if (typeof signal === "bigint") {
@@ -483,6 +551,8 @@ function runtime_killArguments(args) {
 		// passed on as given for that.
 		number = undefined;
 	} else if (typeof signal !== "number" || signal !== (signal | 0)) {
+		// Node's own test, `sig === (sig | 0)`, converts the signal first and throws where its conversion throws.
+		if (typeof signal !== "number") signal | 0;
 		signal = signal || "SIGTERM";
 		if (typeof signal !== "symbol") signal = String(signal);
 		number = typeof signal === "string" ? SIGNALS[signal] : undefined;
@@ -731,7 +801,7 @@ function runtime_enable() {
 	runtime_install(globalThis.process, "_debugProcess", (args) => {
 		// With no id Node throws for the missing argument: the call goes on as given.
 		if (args.length < 1) return undefined;
-		const pid = runtime_nativePid(args[0]);
+		const pid = runtime_nativePid(args[0], true);
 		if (typeof pid !== "number" || runtime_signalsSelf(pid, true)) checkCapability("loader", "process._debugProcess");
 		return runtime_passOn([pid], args);
 	});
@@ -745,10 +815,13 @@ function runtime_enable() {
 	runtime_install(globalThis.process, "_kill", (args) => {
 		// With fewer than two arguments Node throws for the missing one: the call goes on as given.
 		if (args.length < 2) return undefined;
-		const pid = runtime_nativePid(args[0]);
+		// The id is converted before the signal, as Node's own code reads them. One that is an object is converted here
+		// once, and the number is what goes on; module code is still refused it, as it is refused any id that is no number.
+		const given = args[0];
+		const pid = runtime_nativePid((typeof given === "object" && given !== null) || typeof given === "function" ? given | 0 : given);
 		const signal = args[1] | 0;
 		const debug = DEBUG_SIGNAL !== null && signal === DEBUG_SIGNAL;
-		if (debug && (typeof pid !== "number" || runtime_signalsSelf(pid, true))) checkCapability("loader", "process._kill(SIGUSR1)");
+		if (debug && (typeof given !== "number" || runtime_signalsSelf(pid, true))) checkCapability("loader", "process._kill(SIGUSR1)");
 		return runtime_passOn([pid, signal], args);
 	});
 	runtime_syncBuiltins();
