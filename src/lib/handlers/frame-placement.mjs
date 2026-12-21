@@ -1206,6 +1206,18 @@ export function frameWalkCount() {
 }
 
 /**
+ * How many instances the classes of code at a site are kept for (see {@link runtime_siteClass}): an instance that has shut
+ * down keeps none.
+ * @returns {number} The count.
+ * @internal
+ * @example
+ * siteClassInstances(); // 1 while one instance runs
+ */
+export function siteClassInstances() {
+	return MapMethods.size(SITE_CLASSES);
+}
+
+/**
  * How many locations have scripts learned (see {@link SCRIPT_HASHES}).
  * @returns {number} The count.
  * @internal
@@ -1239,6 +1251,8 @@ function forgetInstanceScripts(instanceID) {
 	placementEpoch++;
 	if (instanceID == null) return;
 	for (const key of mapKeys(SCRIPT_HASHES)) if (scriptKeyInstance(key) === String(instanceID)) MapMethods.delete(SCRIPT_HASHES, key);
+	MapMethods.delete(SITE_CLASSES, instanceID);
+	MapMethods.delete(SITE_CLASSES, String(instanceID));
 	for (const location of setValues(runtime_commonJSLocations(instanceID))) SetMethods.add(RETIRED_COMMONJS, location);
 }
 
