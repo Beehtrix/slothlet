@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T14:10:45-08:00 (1797804645)
+ *	@Last modified time: 2026-12-20T18:52:50-08:00 (1797821570)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -51,9 +51,9 @@
  * the code that opens the run and the code inside it answer as their definer, so a deny on `q.opener` refuses.
  *
  * The rows run in eager and lazy, on both runtimes, with the run opened through `context.run` (full isolation), a
- * `partial` scope and a `full` scope; the async rows are the controls, and the deny rows are where the live
- * runtime differed from the async one. Rows that pin what a run opened from a timer, an event listener, a promise callback, a nested run and a
- * leaf calling back into the host do while calls are tied close the file.
+ * `partial` scope and a `full` scope; the async rows are the controls, and the deny rows are where the live runtime
+ * differed from the async one. Rows that pin what a run opened from a timer, an event listener, a promise
+ * callback, a nested run and a leaf calling back into the host do while calls are tied close the file.
  *
  * @module tests/vitests/suites/permissions/live-resumed-call-run-callback
  */
