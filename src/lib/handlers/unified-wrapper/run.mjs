@@ -25,6 +25,7 @@
 
 import { util } from "#helpers/platform";
 import { treeBorrow } from "#helpers/tree-borrow";
+import { ____noteJsonWalkRead } from "#helpers/json-walk-reads";
 import { handOn, markPromiseView, ownReaction, ownThen } from "#helpers/promise-context";
 import { internals as builtinsJoinInternals } from "#helpers/builtins-join";
 import { internals as brandRecordInternals } from "#handlers/unified-wrapper/brand-record";
@@ -3818,14 +3819,6 @@ const RUN_OF_VIEW = new WeakMap();
 const VIEW_SERIALIZERS = new WeakSet();
 
 /**
- * The result a run's view hands `JSON.stringify` (see `viewToJSON`), by the node it reads through: every view of one node
- * hands the same result object, so a node that holds itself meets its own result again and JSON throws as plain JS does.
- * @type {WeakMap<object, object>}
- * @private
- */
-const VIEW_SHAPES = new WeakMap();
-
-/**
  * Functions read through a run's views, as handed out (see {@link runViewFunction}).
  * @type {WeakMap<Function, Function>}
  * @private
@@ -7133,27 +7126,50 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			}
 			return run.nsLog.length === 0;
 		};
-		// The result the view hands JSON, one per node: the JSON algorithm walks it as it walks any object, so a member that
-		// holds a node, a class instance or a date serializes as that value does, and a node that holds itself throws as plain
-		// JS does (the same result object is met again). Each call fills it again.
-		const shapeOf = () => {
-			const holder = nodeWrapperOf(real) ?? (real !== null && (typeof real === "object" || typeof real === "function") ? real : view);
-			let found = WeakMapMethods.get(VIEW_SHAPES, holder);
-			if (found === undefined) {
-				found = arrayView ? [] : { __proto__: null };
-				WeakMapMethods.set(VIEW_SHAPES, holder, found);
+		/**
+		 * Answer the walk of a node's view that a member of a result holds, inside the walk that reached it (#1441):
+		 * what the reader's JSON would ask the member's `toJSON` for, this walk builds here, so a node met again inside
+		 * the walk points at the result built for it and the reader's JSON throws the circular `TypeError` plain JS
+		 * throws. A member whose `toJSON` is not a run view's own (a module's own, or one a prototype holds) stays for
+		 * the reader's JSON to handle.
+		 * @param {object|Array} shape - The result being built.
+		 * @param {Map<object, object>} results - The results built so far in this walk.
+		 * @returns {void}
+		 */
+		const inlineNodeViews = (shape, results) => {
+			const names = Objects.keys(shape);
+			for (let index = 0; index < names.length; index++) {
+				const value = shape[names[index]];
+				if (value === null || (typeof value !== "object" && typeof value !== "function")) continue;
+				if (!WeakMapMethods.has(RUN_OF_VIEW, value)) continue;
+				let serializer;
+				try {
+					serializer = value.toJSON;
+				} catch {
+					// What reading the member answers, the reader's own walk answers at the same member.
+					continue;
+				}
+				if (typeof serializer !== "function" || !WeakSetMethods.has(VIEW_SERIALIZERS, serializer)) continue;
+				const built = FunctionMethods.call(serializer, value, names[index], shape, results);
+				if (built !== undefined) shape[names[index]] = built;
 			}
-			return found;
 		};
 		/**
 		 * What `JSON.stringify` calls on the view of a node inside the run (#1367): the members the view reports, as the
 		 * run reads them. The node's own serializer rebuilds the instance's impl tree, which leaves the run's writes out;
 		 * only the node's framework serializer is replaced by it - a module's own `toJSON` is the module's code and is
 		 * handed out as it is. While the run has changed nothing here the node's own serializer answers. A member this
-		 * reader may not read is left out, as the node's serializer leaves one out.
+		 * reader may not read is left out, as the node's serializer leaves one out. The result is built again on every
+		 * call (#1441), so what one call answered a reader keeps: no result is the next reader's, the next run's or the
+		 * next call's. A member that holds a node is answered by the walk of that node's view, which runs inside this
+		 * one through its `walk` argument - a node met again inside one walk answers the result that walk built for it,
+		 * so a node that holds itself throws the circular `TypeError` plain JS throws.
+		 * @param {string|symbol} [_key] - The member the reader's JSON asked the walk for.
+		 * @param {object} [_holder] - What the reader's JSON is walking.
+		 * @param {Map<object, object>} [walk] - The results built so far in the walk this one answers inside.
 		 * @returns {string|object|undefined} What the JSON reader serializes.
 		 */
-		const viewToJSON = function () {
+		const viewToJSON = function (_key, _holder, walk) {
 			if (untouched()) {
 				// The node's framework serializer answers it, as it does outside a run.
 				const wrapper = nodeWrapperOf(real);
@@ -7162,25 +7178,36 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			}
 			// A callable node serializes as the function it is: the reader's JSON leaves a function member out.
 			if (callable) return undefined;
+			// The results built so far in the walk this one is part of: a walk starts its own when none is running, and
+			// the reader's JSON calls a view's walk for a member of its own with none.
+			const results = walk === undefined ? new Map() : walk;
+			const holder = nodeWrapperOf(real) ?? (real !== null && (typeof real === "object" || typeof real === "function") ? real : view);
+			// A node met again inside the walk that started it answers the result built for it, so the reader's JSON meets
+			// the same object twice and throws as plain JS does.
+			const repeated = MapMethods.get(results, holder);
+			if (repeated !== undefined) return repeated;
+			const shape = arrayView ? [] : { __proto__: null };
+			MapMethods.set(results, holder, shape);
 			if (arrayView) {
-				const shape = shapeOf();
 				shape.length = 0;
-				for (let index = 0, length = view.length; index < length; index++) listPush(shape, view[index]);
-				return shape;
-			}
-			const shape = shapeOf();
-			const old = Reflect.ownKeys(shape);
-			for (let index = 0; index < old.length; index++) Reflect.deleteProperty(shape, old[index]);
-			const names = Objects.keys(view);
-			for (let index = 0; index < names.length; index++) {
-				try {
-					shape[names[index]] = view[names[index]];
-				} catch (error) {
-					// A member this reader may not read is left out, as the node's serializer leaves one out.
-					if (error?.code === "PERMISSION_DENIED") continue;
-					throw error;
+				for (let index = 0, length = view.length; index < length; index++) {
+					____noteJsonWalkRead();
+					listPush(shape, view[index]);
+				}
+			} else {
+				const names = Objects.keys(view);
+				for (let index = 0; index < names.length; index++) {
+					try {
+						____noteJsonWalkRead();
+						shape[names[index]] = view[names[index]];
+					} catch (error) {
+						// A member this reader may not read is left out, as the node's serializer leaves one out.
+						if (error?.code === "PERMISSION_DENIED") continue;
+						throw error;
+					}
 				}
 			}
+			inlineNodeViews(shape, results);
 			return shape;
 		};
 		WeakSetMethods.add(VIEW_SERIALIZERS, viewToJSON);
