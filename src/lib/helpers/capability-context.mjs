@@ -7,6 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-21T09:32:03-08:00 (1797874323)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -25,9 +26,10 @@
  * this file wraps each entry point, the way the other boundary patches wrap theirs (see
  * {@link module:@cldmv/slothlet/helpers/boundary-patch-layers}), and asks every such instance first whether the code
  * calling it is a module's that no rule opens the capability for. Host code, and everything while the permission
- * system is off or disabled, passes straight through to the function wrapped, with what it was given — except for the
- * four wrappers that convert (`process.kill`, `process._kill`, `process._debugProcess` and `process.binding`), which pass on
- * the values they converted, in every permission mode.
+ * system is off or disabled, passes straight through to the function wrapped, with exactly what it was given. A
+ * module's call with the permission system on is asked, and the asking alone converts what it must to decide: the
+ * signal a `process.kill` or `process._kill` call carries, a binding name that is not a string, and — where a signal
+ * call names one — a thread id of this process, read from `/proc`.
  *
  * - `capability:code`: the `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction`
  *   constructors, by every route to them (the global, each prototype's `constructor`, a subclass, `Reflect.construct`),
@@ -58,7 +60,6 @@ import {
 	Objects,
 	Processes,
 	Reflect,
-	TypeError,
 	regExpReplace,
 	RegExpMethods,
 	StringMethods,
@@ -106,13 +107,17 @@ const CHECKS = new Map();
  *   sent for that file (see {@link module:@cldmv/slothlet/helpers/vitest-worker-setup}); null, under vitest only, for
  *   a compile shaped as vitest's runner makes one when no worker setup records the server's replies, so it cannot be
  *   told either way.
+ * @param {function(object): {name: string, route: string, refusal?: string}|null} [inspect=null] - A question the call
+ *   carries, put only to code the check decides for (the host's call is never asked): it answers the capability and
+ *   route to refuse with, or that this call is not one the question is about, in which case nothing is asked and the
+ *   call goes on as given. Its conversions are read only where it is put.
  * @returns {void}
  * @throws {SlothletError} `PERMISSION_CAPABILITY_REFUSED`.
  * @internal
  * @example
  * checkCapability("code", "setTimeout");
  */
-export function checkCapability(name, route, importer = null, filename = null, runnerCompile = false) {
+export function checkCapability(name, route, importer = null, filename = null, runnerCompile = false, inspect = null) {
 	if (MapMethods.size(CHECKS) === 0) return;
 	// One instance can be registered under two ids for a moment (a reload holds the new id before the old one goes): it
 	// is asked once per call, as a check can count what it lets through (vitest's one compile per load).
@@ -124,7 +129,7 @@ export function checkCapability(name, route, importer = null, filename = null, r
 			if (SetMethods.has(asked, owner)) continue;
 			SetMethods.add(asked, owner);
 		}
-		check(name, route, importer, filename, runnerCompile);
+		check(name, route, importer, filename, runnerCompile, inspect);
 	}
 }
 
@@ -451,113 +456,75 @@ function runtime_signalsSelf(pid, inspector = false) {
 }
 
 /**
- * Arguments to pass on: the given head, then the arguments given from an index on.
- * @param {Array<*>} head - The converted arguments.
+ * The question a signal call is put once its caller is the code a capability is being asked for: whether the call
+ * sends the inspector's signal to this process — its own id, a process group it may be in, or, where `/proc` lists a
+ * process's threads, one of its threads. `signalOf` answers whether the call's signal is the inspector's, converted
+ * here only, the way Node's own test of a signal reads it (a conversion that throws, throws what Node's own code
+ * throws); null for a call that carries no signal, or one already told. The id is read, and `/proc` with it, here
+ * only: a host call is neither converted nor read.
  * @param {Array<*>} args - The arguments given.
- * @returns {Array<*>} The arguments to pass on.
+ * @param {string} route - The route the inspector's send is refused as.
+ * @param {function(Array<*>): boolean|null} [signalOf=null] - Whether the signal is the inspector's.
+ * @returns {function(): {name: string, route: string, refusal?: string}|null} The question, answered once the code
+ *   calling is known to be one the check decides for; it answers the capability and route to refuse with, or that
+ *   this call is not one the question is about.
  * @private
  */
-function runtime_passOn(head, args) {
-	for (let index = head.length; index < args.length; index++) listPush(head, args[index]);
-	return head;
+function runtime_signalQuestion(args, route, signalOf = null) {
+	return () => {
+		if (signalOf !== null && signalOf(args) !== true) return null;
+		return runtime_signalsSelf(args[0], true) ? { name: "loader", route } : null;
+	};
 }
 
 /**
- * An object converted the way Node's own test of a process id reads it: by its `Symbol.toPrimitive` with the default
- * hint where it has one (a Date answers its string), and by its number conversion where it has not, which is the same
- * thing Node's test reads for an object without one.
- * @param {object|function} value - The value given.
- * @returns {*} The primitive it answers as.
- * @private
- */
-function runtime_defaultPrimitive(value) {
-	const toPrimitive = value[Symbol.toPrimitive];
-	if (typeof toPrimitive !== "function") return +value;
-	const primitive = FunctionMethods.call(toPrimitive, value, "default");
-	// As the language does: a conversion that answers an object throws.
-	if ((typeof primitive === "object" && primitive !== null) || typeof primitive === "function")
-		throw new TypeError("Cannot convert object to primitive value");
-	return primitive;
-}
-
-const INT64_LIMIT = 2 ** 63;
-
-/**
- * A number as Node's native `process._debugProcess` takes it: truncated, saturated to a 64-bit integer, then wrapped
- * to the 32-bit process id the signal call is given (`Infinity` and `1e20` become -1, a process group's id; below the
- * 64-bit range the wrap is the number's own 32-bit conversion).
- * @param {number} value - The number.
- * @returns {number} The 32-bit id.
- * @private
- */
-function runtime_debugPid(value) {
-	if (value !== value) return 0;
-	if (value >= INT64_LIMIT) return -1;
-	if (value <= -INT64_LIMIT) return 0;
-	return value | 0;
-}
-
-/**
- * A process id given to `process._kill` or `process._debugProcess`, converted once to the 32-bit integer Node's
- * native code takes from it — but only when one was given as a number: anything else is passed on as given, for
- * Node's own code to take it from there (converting it here would make a non-number into `0`, the process group, and
- * signal that). Module code is refused a non-number by the wrappers; the host's call goes on as Node's would.
- * @param {*} pid - The id given.
- * @param {boolean} [debug=false] - Whether it is `process._debugProcess`'s, which takes a number the way a 64-bit integer is
- *   taken (see {@link runtime_debugPid}); the others take it as a 32-bit one.
- * @returns {*} The id, a 32-bit integer when it was a number.
- * @private
- */
-function runtime_nativePid(pid, debug = false) {
-	if (typeof pid !== "number") return pid;
-	return debug ? runtime_debugPid(pid) : pid | 0;
-}
-
-/**
- * The arguments `process.kill` is to go on with: the process id and the signal converted once, as Node converts them.
- * The id is converted the way Node's own test of one reads it — by its default conversion, so a Date answers its
- * string and is refused as Node refuses it — and read once, so whatever it answers next time is not what is checked
- * or sent. Node's test of the id is `pid == (pid | 0)`, loose, so that a string of digits passes. The signal, taken
- * only when the id is taken (Node refuses the id first), is an integer number as it is, a BigInt as given (Node's own
- * test throws its TypeError for one, and nothing is sent), and otherwise the name `String(signal)` (`"SIGTERM"` for
- * none), looked up in the signal numbers. An id Node refuses is passed on converted, for Node to refuse.
+ * Whether a `process.kill` call's signal is the inspector's, read the way Node's own test of a signal reads it: an
+ * integer number as it is, a BigInt never (Node's own test throws its TypeError for one, and nothing is sent), and
+ * anything else by its conversion — the number hint read first, then the name it answers as, looked up in the signal
+ * numbers.
  * @param {Array<*>} args - The arguments given.
- * @returns {{args: Array<*>, pid: number|null, signal: *}} The arguments to pass on, the id (null when Node refuses
- *   it) and the signal's number (or the unknown name).
+ * @returns {boolean|null} Whether the signal is the inspector's, or null where its conversion threw.
  * @private
  */
-function runtime_killArguments(args) {
-	let pid = args[0];
-	// Node's own test of a process id, `pid != (pid | 0)`: the number conversion is read first, then the default one (each
-	// once, so a conversion that answers differently the next time is not what is sent), and the id is valid only when
-	// they agree. Loose, so that a string of digits passes. What is sent is the 32-bit integer, never the object.
-	const integer = pid | 0;
-	if ((typeof pid === "object" && pid !== null) || typeof pid === "function") pid = runtime_defaultPrimitive(pid);
-	const valid = pid == integer;
-	if (valid) pid = integer;
-	// Node refuses the id before it reads the signal: the signal is left exactly as given when the id is refused.
-	if (!valid) {
-		// The id an object's conversions disagreed on may itself be one Node's own test takes (a string of digits): Node
-		// is then given an object that fails its test, as the id did, and not the primitive it would take.
-		const takes = typeof pid !== "bigint" && typeof pid !== "symbol" && pid == (pid | 0);
-		if (takes && ((typeof args[0] === "object" && args[0] !== null) || typeof args[0] === "function"))
-			pid = { [Symbol.toPrimitive]: () => NaN };
-		return { args: runtime_passOn([pid], args), pid: null, signal: undefined };
-	}
+function runtime_killSignalOf(args) {
 	let signal = args[1];
-	let number = signal;
-	if (typeof signal === "bigint") {
-		// A BigInt is no signal Node's own test takes: it throws its TypeError for one, and nothing is sent. It is
-		// passed on as given for that.
-		number = undefined;
-	} else if (typeof signal !== "number" || signal !== (signal | 0)) {
+	if (typeof signal === "bigint") return false;
+	if (typeof signal !== "number" || signal !== (signal | 0)) {
 		// Node's own test, `sig === (sig | 0)`, converts the signal first and throws where its conversion throws.
-		if (typeof signal !== "number") signal | 0;
+		if (typeof signal !== "number") void (signal | 0);
 		signal = signal || "SIGTERM";
 		if (typeof signal !== "symbol") signal = String(signal);
-		number = typeof signal === "string" ? SIGNALS[signal] : undefined;
+		signal = typeof signal === "string" ? SIGNALS[signal] : undefined;
 	}
-	return { args: runtime_passOn([pid, signal], args), pid, signal: number };
+	return signal === DEBUG_SIGNAL;
+}
+
+/**
+ * Whether a `process._kill` call's signal is the inspector's: the number Node's own code takes it for, read here of a
+ * call being asked — a conversion that throws (a BigInt's, a symbol's) throws what Node's own code throws.
+ * @param {Array<*>} args - The arguments given.
+ * @returns {boolean|null} Whether the signal is the inspector's, or null where its conversion threw.
+ * @private
+ */
+function runtime_killNumberSignalOf(args) {
+	return (args[1] | 0) === DEBUG_SIGNAL;
+}
+
+/**
+ * The question a `process.binding` call whose name is not a string is put once its caller is the code a capability is
+ * being asked for: the name Node's own code makes a string is made one here, and the binding that compiles code, and
+ * the one that opens the inspector, are refused as their string names are — the compiling one whatever the rules say.
+ * @param {*} given - The name given.
+ * @returns {function(): {name: string, route: string, refusal?: string}|null} The question.
+ * @private
+ */
+function runtime_bindingQuestion(given) {
+	return () => {
+		const name = String(given);
+		if (name === "contextify") return { name: "code", route: "process.binding('contextify')", refusal: "binding" };
+		if (name === "inspector") return { name: "loader", route: "process.binding('inspector')" };
+		return null;
+	};
 }
 
 /**
@@ -775,11 +742,12 @@ function runtime_enable() {
 	// Of Node's bindings, only the one that compiles strings is the capability.
 	runtime_install(globalThis.process, "binding", (args) => {
 		// It compiles under any name it is given, which cannot be read here: a file name it is given counts as foreign.
-		// Node makes the name a string; it is made one here, once, and passed on as it was checked.
-		const name = String(args[0]);
+		const name = args[0];
 		if (name === "contextify") checkCapability("code", "process.binding('contextify')", null, BINDING_NAME);
-		if (name === "inspector") checkCapability("loader", "process.binding('inspector')");
-		return runtime_passOn([name], args);
+		else if (name === "inspector") checkCapability("loader", "process.binding('inspector')");
+		// A name Node makes a string is asked by the one it makes, of the call being asked: the host's call goes on as
+		// given, for Node's own code to make the string.
+		else if (typeof name !== "string") checkCapability("loader", "process.binding", null, null, false, runtime_bindingQuestion(name));
 	});
 	if (NODE_MODULE) {
 		runtime_install(NODE_MODULE, "registerHooks", () => checkCapability("loader", "module.registerHooks"));
@@ -796,33 +764,72 @@ function runtime_enable() {
 	if (PROMISES_SESSION_PROTOTYPE) {
 		runtime_install(PROMISES_SESSION_PROTOTYPE, "post", () => checkCapability("loader", "inspector/promises.Session#post"));
 	}
-	// Each process id and signal is converted once, checked, and passed on as checked. An id that is not a number is
-	// refused to module code, and passes on as given for the host: Node's own code takes it from there.
+	// A host call, and every call while the permission system is off or disabled, goes to Node with exactly what it
+	// was given. A module's call with the permission system on is asked about the inspector's routes: its process id
+	// must already be a plain 32-bit integer, the signal it carries is converted to be told, a binding name that is not
+	// a string is made one, and `/proc` is read for a thread id — each only while that call is being asked.
 	runtime_install(globalThis.process, "_debugProcess", (args) => {
 		// With no id Node throws for the missing argument: the call goes on as given.
 		if (args.length < 1) return undefined;
-		const pid = runtime_nativePid(args[0], true);
-		if (typeof pid !== "number" || runtime_signalsSelf(pid, true)) checkCapability("loader", "process._debugProcess");
-		return runtime_passOn([pid], args);
+		const pid = args[0];
+		// The id here is a plain 32-bit integer or the call is refused to module code, as given.
+		if (typeof pid !== "number" || pid !== (pid | 0)) {
+			checkCapability("loader", "process._debugProcess");
+			return undefined;
+		}
+		// The call turns this process's inspector on by the id it is given: its own, a group it may be in, or one of its
+		// threads where the thread list can be read.
+		checkCapability("loader", "process._debugProcess", null, null, false, runtime_signalQuestion(args, "process._debugProcess"));
+		return undefined;
 	});
 	runtime_install(globalThis.process, "kill", (args) => {
-		const given = runtime_killArguments(args);
-		const debug = DEBUG_SIGNAL !== null && given.signal === DEBUG_SIGNAL;
-		if (given.pid !== null && debug && runtime_signalsSelf(given.pid, true)) checkCapability("loader", "process.kill(SIGUSR1)");
-		return given.args;
+		const pid = args[0];
+		if (typeof pid !== "number" || pid !== (pid | 0)) {
+			checkCapability("loader", "process.kill");
+			return undefined;
+		}
+		// Whether this call could send the inspector's signal to this process is told without converting anything: the
+		// signal's number, its exact name, or a value only its own conversion answers.
+		const signal = args[1];
+		if (
+			DEBUG_SIGNAL !== null &&
+			(signal === DEBUG_SIGNAL || signal === "SIGUSR1" || (typeof signal === "object" && signal !== null) || typeof signal === "function")
+		)
+			checkCapability(
+				"loader",
+				"process.kill",
+				null,
+				null,
+				false,
+				runtime_signalQuestion(args, "process.kill(SIGUSR1)", runtime_killSignalOf)
+			);
+		return undefined;
 	});
 	// What Node's own `process.kill` sends a signal with, given a signal number; public on `process` as well.
 	runtime_install(globalThis.process, "_kill", (args) => {
 		// With fewer than two arguments Node throws for the missing one: the call goes on as given.
 		if (args.length < 2) return undefined;
-		// The id is converted before the signal, as Node's own code reads them. One that is an object is converted here
-		// once, and the number is what goes on; module code is still refused it, as it is refused any id that is no number.
-		const given = args[0];
-		const pid = runtime_nativePid((typeof given === "object" && given !== null) || typeof given === "function" ? given | 0 : given);
-		const signal = args[1] | 0;
-		const debug = DEBUG_SIGNAL !== null && signal === DEBUG_SIGNAL;
-		if (debug && (typeof given !== "number" || runtime_signalsSelf(pid, true))) checkCapability("loader", "process._kill(SIGUSR1)");
-		return runtime_passOn([pid, signal], args);
+		const pid = args[0];
+		if (typeof pid !== "number" || pid !== (pid | 0)) {
+			checkCapability("loader", "process._kill");
+			return undefined;
+		}
+		// Whether the number Node's own code takes the signal for is the inspector's: a number as it is, a name by its
+		// own conversion, which cannot throw, and anything else only by the conversion read while the call is being
+		// asked — a BigInt's or a symbol's throws what Node's own code throws.
+		const signal = args[1];
+		const told = typeof signal === "number" ? signal === DEBUG_SIGNAL : typeof signal === "string" ? (signal | 0) === DEBUG_SIGNAL : null;
+		if (DEBUG_SIGNAL !== null && (told === true || told === null)) {
+			checkCapability(
+				"loader",
+				"process._kill(SIGUSR1)",
+				null,
+				null,
+				false,
+				runtime_signalQuestion(args, "process._kill(SIGUSR1)", told === null ? runtime_killNumberSignalOf : null)
+			);
+		}
+		return undefined;
 	});
 	runtime_syncBuiltins();
 }
@@ -916,10 +923,10 @@ function holdCapabilityCheck(holder, instance) {
 	// The check is the process's (see CHECKS) and holds the instance weakly: an instance dropped without shutting down is
 	// collected, and the patch manager then lets its holder go, which takes the check out.
 	const ref = new WeakRef(instance);
-	const check = (name, route, importer, filename, runnerCompile) => {
+	const check = (name, route, importer, filename, runnerCompile, inspect) => {
 		const of = WeakRefMethods.deref(ref);
 		if (of === undefined) return;
-		assertCapability(of, name, route, importsAsOwnFile(of, importer) ? importer : null, filename, runnerCompile);
+		assertCapability(of, name, route, importsAsOwnFile(of, importer) ? importer : null, filename, runnerCompile, inspect);
 	};
 	let token = WeakMapMethods.get(OWNER_TOKENS, instance);
 	if (token === undefined) {
@@ -1176,13 +1183,17 @@ function assertNamedLoads(slothlet, permissionManager, name, route, filename) {
  *   for `filename` (see `helpers/vitest-worker-setup`): allowed once for a file of this instance's that is loading now,
  *   as Node's own loader compiling the file would be. Null when no worker setup records what the server sent: the first
  *   such compile of a loading file is then decided by the code that makes it, as any other code is.
+ * @param {function(object): {name: string, route: string, refusal?: string}|null} [inspect=null] - A question the call
+ *   carries, put only to code this check decides for (the host's call is never asked): it answers the capability and
+ *   route to refuse with, or that this call is not one the question is about, in which case nothing is asked and the
+ *   call goes on as given.
  * @returns {void}
  * @throws {SlothletError} `PERMISSION_CAPABILITY_REFUSED`.
  * @internal
  * @example
  * assertCapability(slothlet, "code", "new Function");
  */
-function assertCapability(slothlet, name, route, moduleFile = null, filename = null, runnerCompile = false) {
+function assertCapability(slothlet, name, route, moduleFile = null, filename = null, runnerCompile = false, inspect = null) {
 	const permissionManager = slothlet?.handlers?.permissionManager;
 	if (!permissionManager?.isEnabled?.()) return;
 	// vitest's module runner compiling the code its server sent for a file of this instance's that is loading now: the
@@ -1220,33 +1231,52 @@ function assertCapability(slothlet, name, route, moduleFile = null, filename = n
 	}
 	// A file of the instance's linking an import: its own code, whatever the stack says (nothing of the file's runs yet).
 	if (caller === null && moduleFile !== null) caller = UNATTRIBUTED_READER;
+	// A call being asked may put its own question once the code calling is known to be one this check decides for: the
+	// signal a kill call carries, told by a conversion read here; a binding name Node makes a string, made one here.
+	// It answers the capability and route to refuse with, or that this call is not one the question is about — nothing
+	// is then asked of it, and the call goes on as given. The host's call is never asked.
+	let askedName = name;
+	let asked = route;
+	let askedRefusal = null;
+	if (inspect !== null && caller !== null) {
+		const found = inspect(caller);
+		if (found === null) return;
+		askedName = found.name;
+		asked = found.route;
+		askedRefusal = found.refusal ?? null;
+	}
 	// A file's own top-level code as it first loads, or an import it links, before any node stands for it: decided as the
 	// file's module path (S4), as the loader reads it ahead of the build. Code that names no file loading (a helper's top
 	// level, code no load accounts for) stays refused.
 	if (caller === UNATTRIBUTED_READER) {
 		const load = runtime_loadingFileRunning(slothlet, moduleFile);
 		if (load?.paths?.length) {
-			permissionManager.assertCapabilityForPaths(load.paths, name, route);
+			permissionManager.assertCapabilityForPaths(load.paths, askedName, asked, askedRefusal);
 			if (filename !== null && namesForeignFile(filename, load.path)) {
-				permissionManager.assertCapabilityForPaths(load.paths, name, route, filename === BINDING_NAME ? "binding" : "foreign-filename");
+				permissionManager.assertCapabilityForPaths(
+					load.paths,
+					askedName,
+					asked,
+					filename === BINDING_NAME ? "binding" : "foreign-filename"
+				);
 			}
 			return;
 		}
 	}
-	permissionManager.assertCapability(caller, name, route);
+	permissionManager.assertCapability(caller, askedName, asked, askedRefusal);
 	// Code a leaf wrote running inside another leaf's call (a closure it handed out, run by that call's code) has the
 	// call it runs inside as its ceiling, as for any access: each of those leaves has to be allowed too, also when both
 	// are leaves of one module.
 	if (identity?.currentWrapper && caller === identity.currentWrapper) {
 		for (let i = 0, ceilings = identityCeilings(identity); i < ceilings.length; i++) {
-			permissionManager.assertCapability(ceilings[i], name, route);
+			permissionManager.assertCapability(ceilings[i], askedName, asked, askedRefusal);
 		}
 	}
 	// Opened for the caller: compiling under the name of a real file outside its own folder is still refused, since the
 	// code would be placed as that file's (a package's, another module's, the host's).
 	if (filename === null || caller === null || caller === UNATTRIBUTED_READER) return;
 	if (namesForeignFile(filename, caller.____slothletInternal?.filePath ?? null)) {
-		permissionManager.assertCapability(caller, name, route, filename === BINDING_NAME ? "binding" : "foreign-filename");
+		permissionManager.assertCapability(caller, askedName, asked, filename === BINDING_NAME ? "binding" : "foreign-filename");
 	}
 }
 
