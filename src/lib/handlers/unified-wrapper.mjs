@@ -1680,12 +1680,20 @@ class UnifiedWrapper extends TrapsLayer(
 		}
 
 		if (initialImpl !== null && !deferChildAdopt) {
-			const implKeys = Objects.keys(initialImpl || {});
-			if (
+			// A Proxy's keys are its traps' to answer (#1546): listing them here runs the module's own
+			// trap while the load composes, and the load fails with the trap's error. Adoption leaves a
+			// Proxy's members to its traps too (see ___adoptImplChildren), so there is nothing of it to
+			// enumerate for the log line. The skip is the framework's module-code check, the predicate
+			// the wrapper's own code tells a module's Proxy by (see nodeHarborsCode): a raw
+			// `util.types.isProxy` answers false in a browser, and it would also enumerate a slothlet
+			// node fronting a module's Proxy, whose listing runs the module's trap through the node.
+			const logConstructorKeys =
 				(wrapperDebugEnabled || this.____config?.debug?.wrapper) &&
 				apiPath &&
-				(apiPath === "config" || StringMethods.startsWith(apiPath, "config."))
-			) {
+				(apiPath === "config" || StringMethods.startsWith(apiPath, "config.")) &&
+				!frontsModuleCode(initialImpl);
+			if (logConstructorKeys) {
+				const implKeys = Objects.keys(initialImpl || {});
 				this.____slothlet.debug("wrapper", {
 					key: "DEBUG_MODE_WRAPPER_CONSTRUCTOR_IMPL_KEYS",
 					apiPath,
@@ -1862,6 +1870,40 @@ function resolveWrapper(value) {
 }
 
 /**
+ * Whether `value` is, or is a node fronting, a Proxy whose traps are a module's code: a module's
+ * own Proxy, or the stand-in slothlet hands one out as (#597, #632), directly or behind a
+ * composition layer. A wrapped class instance is decided by the instance behind it: its traps are
+ * the context-preserving ones of slothlet's own, so it fronts module code only when that instance
+ * is itself a module's Proxy. Decided from what the value fronts, never by listing it, so nothing
+ * of the value runs.
+ * @param {*} value - The value.
+ * @returns {boolean} True when listing `value` would run a module's traps.
+ * @private
+ *
+ * @example
+ * frontsModuleCode(api.plugins); // true when `plugins` fronts a module's own Proxy
+ */
+function frontsModuleCode(value) {
+	// The node arm is defensive: the two callers hand an impl, never a node, so resolveWrapper finds
+	// no wrapper here — the arm exists for a shape this path is not handed (see answersWithModuleCode,
+	// whose caller does hand it a member that may be a node).
+	let fronted = resolveWrapper(value)?.____slothletInternal?.impl ?? value;
+	if (!util.types.isProxy(fronted)) return false;
+	// A wrapped class instance fronts the instance behind it, and a listing of it runs what a listing
+	// of the instance behind runs: that is a module's code only when the instance behind is itself a
+	// module's Proxy (a class whose constructor returns one, #597) — a plain instance with no Proxy
+	// behind it runs none of a module's code. Behind a composition layer too, as the stand-in check
+	// reads it. The unwrap is a WeakMap lookup that leaves any other value as it is.
+	if (isCompositionLayer(fronted)) fronted = layerUnderlying(fronted);
+	fronted = runtime_unwrapClassInstance(fronted);
+	if (isModuleProxy(fronted)) return true;
+	// A stand-in fronts module code only when what it was made of does: a stand-in of a plain
+	// instance (permissions on hand one out for a module's class instance) runs none of it.
+	const made = WeakMapMethods.get(STAND_IN_RECORDS, fronted)?.original;
+	return made !== undefined && made !== fronted && frontsModuleCode(made);
+}
+
+/**
  * Whether `key` is one of the names a wrapper answers itself when it has no member of that name
  * (`name`, `length`, `prototype`, …; see {@link WRAPPER_ANSWERED_PROPS}).
  * @param {string} key - Member name.
@@ -1940,6 +1982,13 @@ export function holdsApiMembers(node) {
 	for (let ofIndex = 0; ofIndex < keys.length; ofIndex++) if (!isFrameworkReservedKey(keys[ofIndex])) return true;
 	const impl = wrapper.____slothletInternal.impl;
 	if (impl === null || (typeof impl !== "object" && typeof impl !== "function")) return false;
+	// A module's own Proxy runs its traps on every listing of it (#597), and so does the stand-in
+	// slothlet hands one out as, directly or behind a composition layer (#632): deciding whether
+	// such an impl holds a member by listing it ran the module's ownKeys trap, and a remove that
+	// had already taken the member off the api rejected with the trap's error (#1546). A node
+	// fronting one is left to its traps, as in plain JavaScript: it holds whatever the module's
+	// code answers, so the caller keeps it.
+	if (frontsModuleCode(impl)) return true;
 	return M.rules.onImpl(wrapper, (held) =>
 		ArrayMethods.some(Objects.keys(held), (key) => !SetMethods.has(reservedKeysOwn.IMPL_METADATA_KEYS, key))
 	);
