@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T09:53:43-08:00 (1797702823)
+ *	@Last modified time: 2026-12-20T08:43:35-08:00 (1797785015)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -109,6 +109,10 @@ const {
 	setModuleNodeResolver,
 	setHostPrototypeCheck,
 	frameDefiner,
+	calledByHost,
+	hostCodeStart,
+	hostStartedByNames,
+	readNearStack,
 	runtime_codeWritersOnStack,
 	isLeafFileFunction,
 	leafOfCopy,
@@ -1084,6 +1088,15 @@ function unwrapSelfView(value) {
 }
 
 /**
+ * Forwards to the Views layer's `unwrapStoredView`: this file hands it out (see {@link internals}) before the chain may exist.
+ * @returns {*} What it returns.
+ * @internal
+ */
+function unwrapStoredView(value) {
+	return M.views.unwrapStoredView(value);
+}
+
+/**
  * Forwards to the Root layer's `treeWrites`: this file hands it out (see {@link internals}) before the chain may exist.
  * @returns {*} What it returns.
  * @internal
@@ -1233,6 +1246,10 @@ class UnifiedWrapper extends TrapsLayer(
 			releaseLeafFileRefs,
 			dropLeafFileReferences,
 			frameDefiner,
+			calledByHost,
+			hostCodeStart,
+			hostStartedByNames,
+			readNearStack,
 			runtime_codeWritersOnStack,
 			leafOfCopy,
 			outerCallerCeiling,
@@ -2216,7 +2233,8 @@ export function internals(consumer) {
 				selfModuleReader,
 				selfRootView,
 				selfView,
-				unwrapSelfView
+				unwrapSelfView,
+				unwrapStoredView
 			};
 		case "lib/builders/modes-processor":
 			return {
@@ -2252,6 +2270,7 @@ export function internals(consumer) {
 				asRunView,
 				asInstance,
 				unwrapSelfView,
+				unwrapStoredView,
 				settleStandInChanges,
 				treeWrites,
 				keepTreeWrites,

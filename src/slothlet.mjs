@@ -1023,6 +1023,8 @@ class Slothlet {
 		// How many restarts a run() / scope() has made of its own copy: while none has, no run's code is checked against
 		// one (see Slothlet#_runRestart).
 		this._runRestarts = 0;
+		// Whether any module has been removed from the instance (see ApiManager#anyCallerGone): raised by a removal, never lowered.
+		this._callerGone = false;
 		// The epoch of the tree this set answers from: the live one for the instance, a copy's own for a run's tree.
 		this._treeEpoch = 0;
 		// The version of what the trees hold at their paths, bumped by `_bumpFrontEpoch()`: the host's fronts cache what

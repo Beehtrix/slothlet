@@ -26,9 +26,10 @@
  * enters another flow by itself ("Anyone else's code runs as the code that used the resource … as if nothing had been
  * pinned"): the entering code is the visitor run's, whatever state the run that made the resource is in.
  *
- * The async runtime is the reference: its `AsyncResource` keeps the resource's own async context, so code entering it
- * by itself runs outside every `run()` with the instance's own context (`user` undefined on both runtimes' every row),
- * and the maker's own code keeps the resource's pinned run ("root") on both.
+ * Both runtimes answer the same: code that is not the maker's runs in the run that was ambient around the entry —
+ * its own run here — and the maker's own code keeps the resource's pinned run ("root") on both. On live the ambient
+ * run is read off the runtime's own stack (#1477); on the async runtime it is carried in from the store the entering
+ * code acted in when it called `runInAsyncScope()` (#1524).
  *
  * When a module's call made the resource, the entering code was also told as the maker's leaf (`metadata.self()`
  * gave `job.make`); the entering module's own leaf is expected, as the open-run rows on origin/next name the entering
@@ -175,12 +176,11 @@ const MATRIX = ["async", "live"].flatMap((runtime) =>
 );
 
 /**
- * What the entering code reads on each runtime: its own run's context on live, the instance's own (no `user`) on
- * async, where code that enters another flow by itself runs outside every run.
- * @param {string} runtime - The runtime.
- * @returns {string|null} The expected answer.
+ * What the entering code reads on each runtime: the run ambient around the entry's context, on the async runtime as
+ * on live (#1524).
+ * @type {string}
  */
-const entered = (runtime) => (runtime === "live" ? "visitor" : null);
+const entered = "visitor";
 
 describe.each(MATRIX)("code entering a resource of a run > $runtime / $mode / $name", ({ runtime, mode, permissions }) => {
 	let api;
@@ -215,23 +215,23 @@ describe.each(MATRIX)("code entering a resource of a run > $runtime / $mode / $n
 
 	it("entering code a host-made resource of a returned run runs in its own run", async () => {
 		const res = await makeResource(false);
-		expect(await api.guest.enter(res)).toBe(entered(runtime));
+		expect(await api.guest.enter(res)).toBe(entered);
 	});
 
 	it("entering code a host-made resource of a returned run runs in its own run after an await", async () => {
 		const res = await makeResource(false);
-		expect(await api.guest.enterAfterAwait(res)).toBe(entered(runtime));
+		expect(await api.guest.enterAfterAwait(res)).toBe(entered);
 	});
 
 	it("entering code a host-made resource of a returned run runs in its own run from a timer", async () => {
 		const res = await makeResource(false);
 		const answer = await new Promise((resolve) => api.guest.enterFromTimer(res, resolve));
-		expect(await answer).toBe(entered(runtime));
+		expect(await answer).toBe(entered);
 	});
 
 	it("entering code a module-made resource of a returned run runs in its own run", async () => {
 		const res = await makeResource(true);
-		expect(await api.guest.enter(res)).toBe(entered(runtime));
+		expect(await api.guest.enter(res)).toBe(entered);
 	});
 
 	it("entering code a host-made resource of an open run runs in its own run", async () => {
@@ -241,12 +241,12 @@ describe.each(MATRIX)("code entering a resource of a run > $runtime / $mode / $n
 			res = new AsyncResource("job");
 			answer = api.guest.enter(res);
 		});
-		expect(await answer).toBe(entered(runtime));
+		expect(await answer).toBe(entered);
 	});
 
 	it("a timer the entering code starts in the scope counts for its own run", async () => {
 		const res = await makeResource(false);
-		expect(await api.guest.enterWithTimer(res)).toBe(entered(runtime));
+		expect(await api.guest.enterWithTimer(res)).toBe(entered);
 	});
 
 	it("the maker's own code keeps the resource's pinned run", async () => {
