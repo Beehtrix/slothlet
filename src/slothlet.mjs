@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T05:36:07-08:00 (1797687367)
+ *	@Last modified time: 2026-12-19T12:52:36-08:00 (1797713556)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1456,6 +1456,14 @@ class Slothlet {
 				// Read at dispatch, as the impl:created subscriber above does.
 				const ownership = this.handlers.ownership;
 				if (!ownership) return;
+				// A node the api root built for a member written at the top of it — module code's or the host's, assigned
+				// or defined — carries no module of its own, so this contribution has nothing to register: the write that
+				// placed the member recorded its owner already (ApiManager#recordCreated): the writing module's for module
+				// code, the root module's for the host's. Skipping it keeps the root member's own impl:changed from
+				// reaching the registry with moduleID null, which OwnershipManager#register refuses with
+				// OWNERSHIP_MODULE_ID_INVALID and the emit reports as a WARNING_LIFECYCLE_HANDLER_ERROR (#1632). A
+				// contribution with no module neither registers nor fires the public event.
+				if (!data.moduleID) return;
 				// Get collision mode from config or use default
 				// config.api.collision.mode.api is always set after normalization; "merge" fallback never reached.
 				/* v8 ignore next */

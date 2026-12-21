@@ -3947,9 +3947,10 @@ export class PermissionManager extends ComponentBase {
 		// explicit rule (allow or deny) has already decided, so a deny rule always wins over it. Applied
 		// after the cache, never stored in it: ownership moves with add/remove/reload without touching any
 		// rule, so the cached record stays the rules-only verdict and ownership is read live each time.
-		// A member the caller's module is about to create will be that module's own, and holds nothing of another module's
-		// to keep from it: the default policy alone does not refuse it, whether or not the owner grant is on. A rule that
-		// names the caller and the path still decides.
+		// A member the caller's module is about to create where its module owns the place it lands will be that module's
+		// own: the default policy alone does not refuse it, whether or not the owner grant is on. Created on another
+		// module's node, or at the api root by a module other than the root module (which owns the root), it is refused as
+		// writing an existing member there would be (#1552). A rule that names the caller and the path still decides.
 		if ((this.#owner || newMember) && !entry.allowed && entry.event === "permission:default") {
 			const moduleID = newMember ? this.#newMemberOwner(callerPath, targetPath) : this.#sharedOwner(callerPath, targetPath);
 			if (moduleID !== null) {
@@ -4133,6 +4134,15 @@ export class PermissionManager extends ComponentBase {
 		if (callerOwner === null) return null;
 		const ownership = this.slothlet.handlers.ownership;
 		let owner = ownership.getCurrentOwner(targetPath)?.moduleID ?? null;
+		// A node fronting a module's own Proxy holds the contributor's value whichever module merged onto it last: the
+		// contributor reads it as its own, as a write creating a member inside it needs (#1627).
+		if (
+			owner !== null &&
+			!this.#sameOwner(callerOwner, owner) &&
+			this.#sameOwner(callerOwner, this.#frontingOwner(ownership, targetPath))
+		) {
+			return callerOwner;
+		}
 		for (
 			let cut = StringMethods.lastIndexOf(targetPath, ".");
 			owner === null && cut > 0;
@@ -4158,10 +4168,23 @@ export class PermissionManager extends ComponentBase {
 	 * Unlike {@link ApiManager}#ownsAt's write gate, these climbs keep nearest-ancestor semantics on purpose: when a
 	 * merge of the node placed entries nearer than the fronting node, the climbs below answer that merge's module, so
 	 * the reads and calls the owner grant and the private-member checks decide behave as they did before #1627. Only
-	 * a climb that reaches the fronting node itself is answered with its contributor. The exact-path reads in
-	 * #registeredOwner and #sharedOwner skip the fronting check the same way — the node itself keeps its whole stack.
+	 * a climb that reaches the fronting node itself is answered with its contributor. The exact-path read in
+	 * #registeredOwner skips the fronting check the same way — the node itself keeps its whole stack — and #sharedOwner's
+	 * answers the Proxy's contributor at the node as well as its current owner.
 	 */
 	#climbedOwner(ownership, at) {
+		return this.#frontingOwner(ownership, at) ?? ownership.getCurrentOwner(at)?.moduleID ?? null;
+	}
+
+	/**
+	 * The module that contributed the Proxy a node at `at` fronts, or null when no live entry there fronts one (#1627).
+	 *
+	 * @param {object} ownership - The ownership registry.
+	 * @param {string} at - The node's api path.
+	 * @returns {string|null} The contributor's moduleID, or null.
+	 * @private
+	 */
+	#frontingOwner(ownership, at) {
 		// An entry a merge flagged a loss or a replace shadowed holds a Proxy that is not live at the path, so it
 		// governs nothing, as #currentEntry skips it. A registry without path history — the unit doubles in
 		// permission-manager-direct-edges carry `getCurrentOwner` only — has no fronting entries to answer, so it
@@ -4170,13 +4193,18 @@ export class PermissionManager extends ComponentBase {
 			ownership.getPathHistory?.(at) ?? [],
 			(entry) => entry.frontsUserProxy === true && !entry.isMergeLoss && !entry.shadowedBy
 		);
-		if (fronting.length > 0) return String(fronting[fronting.length - 1].moduleID);
-		return ownership.getCurrentOwner(at)?.moduleID ?? null;
+		return fronting.length > 0 ? String(fronting[fronting.length - 1].moduleID) : null;
 	}
 
 	/**
-	 * The module that will own a member the caller's module is about to create at `targetPath`: the caller's own, as the
-	 * owner grant reads it, or null when the caller has no owner or the path is in the framework's reserved roots.
+	 * The module that will own a member the caller's module is about to create at `targetPath`, when that module owns the
+	 * place it lands (#1552): the nearest path at or above the target that has an owner holds the caller's module on its
+	 * record (modules whose files merged into one node are all on it), or is one of the caller's module's mount points
+	 * (modules mounted at one point share it). An entry counts only where what its module placed is live: not one a replace
+	 * took off the api, nor a merge loss other than a namespace whose members merged onto the callable that kept the place.
+	 * A node fronting a module's own Proxy, reached by the climb, is only the contributor's (#1627). The api root, which no
+	 * entry records, is the root module's. Null when the caller has no owner, the place is another module's, or the path is
+	 * in the framework's reserved roots.
 	 *
 	 * @param {string|null} callerPath - Caller leaf's api path.
 	 * @param {string} targetPath - Api path of the member to be created.
@@ -4185,7 +4213,35 @@ export class PermissionManager extends ComponentBase {
 	 */
 	#newMemberOwner(callerPath, targetPath) {
 		if (SetMethods.has(FRAMEWORK_ROOTS, splitText(String(targetPath), ".", 1)[0])) return null;
-		return this.#callerOwner(callerPath);
+		const callerOwner = this.#callerOwner(callerPath);
+		if (callerOwner === null) return null;
+		const ownership = this.slothlet.handlers.ownership;
+		let path = String(targetPath);
+		let owner = ownership.getCurrentOwner(path)?.moduleID ?? null;
+		for (let cut = StringMethods.lastIndexOf(path, "."); owner === null && cut > 0; cut = StringMethods.lastIndexOf(path, ".")) {
+			path = StringMethods.slice(path, 0, cut);
+			// A node fronting a module's own Proxy holds members that are only the contributor's, a member not there yet
+			// included (#1627): a module merged onto the node or sharing its mount point is not asked.
+			const contributor = this.#frontingOwner(ownership, path);
+			if (contributor !== null) return this.#sameOwner(callerOwner, contributor) ? callerOwner : null;
+			owner = ownership.getCurrentOwner(path)?.moduleID ?? null;
+		}
+		if (this.#sameOwner(callerOwner, owner ?? this.slothlet.baseModuleID ?? null)) return callerOwner;
+		if (owner === null) return null;
+		// Every module on the record counts, not only the current one: each module whose file merged into the node owns it.
+		// An entry a replace took off the api placed nothing live there. Neither did a merge loss, unless it was a
+		// namespace and what kept the place is a callable: the namespace merged its members onto it. What kept the place
+		// is read from the live entry, so a primitive that lost to a namespace is never on the record.
+		const keptByCallable = typeof ownership.getCurrentOwner(path)?.value === "function";
+		const onRecord = ArrayMethods.some(
+			ownership.getPathHistory(path),
+			(entry) =>
+				!entry.shadowedBy &&
+				(!entry.isMergeLoss || (keptByCallable && entry.value !== null && typeof entry.value === "object")) &&
+				this.#sameOwner(callerOwner, entry.moduleID)
+		);
+		// Modules mounted at one point share it, at every point the caller's module is mounted.
+		return onRecord || ArrayMethods.includes(ownership.getModuleMounts(callerOwner), path) ? callerOwner : null;
 	}
 
 	/**
