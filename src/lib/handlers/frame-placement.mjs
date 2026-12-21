@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T10:48:54-08:00 (1797792534)
+ *	@Last modified time: 2026-12-20T14:58:33-08:00 (1797807513)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5730,6 +5730,12 @@ function runtime_isScopeOverride(frame) {
  * host started that chain, so a host function the override runs or calls is the host's. Only a real override is one:
  * the function an `AsyncResource` of a subclass resolves the name to, told by its place in its source (see
  * {@link runtime_isScopeOverride}), never a function that only has the name.
+ *
+ * A helper's frame is passed over only while a frame of the host's is above it already, or a module's comes before one:
+ * the helper's code then acts for its caller. The helper's own code the host's frame follows (no leaf's frame between
+ * them, and no module's code further out) is answered as {@link runtime_definerAt} answers it, by the modules whose
+ * files import the helper ({@link runtime_leafOfHelper}): this walk returns none for it, and the caller that asked for
+ * the host's answer runs the definer's walk on the same frames (see `hostRunDefiner` in `unified-wrapper/rules`).
  * @param {string} instanceID - The instance.
  * @param {Iterable<object>|null} [stack=null] - The stack as read a moment before in the same step (see `stack` in
  *   {@link runningOutsideFlow}); read here when none is handed in.
@@ -5754,6 +5760,10 @@ function hostCodeStart(instanceID, stack = null) {
 	// that called it (the override's leaf, should none come).
 	let host = false;
 	let override = null;
+	// The helper whose frame was passed over before any frame of the host's was found (see runtime_actsForCaller). With
+	// no module's code further out, that is the helper's own code the host runs, which frameDefiner answers by the
+	// modules whose files import the helper — not the host's.
+	let helper = null;
 	// Once a module's code is found to have called the host's: the first frame further out that a single leaf stands
 	// for names the leaf (code of the module's file outside every export, which several leaves share, says none).
 	let calling = false;
@@ -5811,7 +5821,15 @@ function hostCodeStart(instanceID, stack = null) {
 				calling = true;
 				continue;
 			}
-			if (runtime_actsForCaller(slothlet, frame)) continue;
+			if (runtime_actsForCaller(slothlet, frame)) {
+				// A helper's frame is passed over as acting for its caller — but with no frame of the host's above it, it is
+				// the helper's own code running, and the host's frame that follows is no answer to whose it is. It is
+				// remembered for the end of the walk; a helper's frame above the host's frame acts for whoever called the
+				// host's, as before.
+				if (host) continue;
+				helper ??= runtime_helperOwner(frame, helper?.slothlet ?? null);
+				continue;
+			}
 			// The host's code.
 			host = true;
 			override = null;
@@ -5827,6 +5845,10 @@ function hostCodeStart(instanceID, stack = null) {
 		steps = runtime_framesAfter(frames, index);
 	}
 	if (override !== null) return override;
+	// The helper's own code the host's frame followed, with no module's code further out (a module's frame would have
+	// been answered by the walk above): frameDefiner answers it by the modules whose files import the helper (see
+	// runtime_leafOfHelper), and the caller of this read runs it on the same frames (see hostRunDefiner).
+	if (host && helper !== null) return none;
 	return host ? true : none;
 }
 
@@ -5881,8 +5903,8 @@ const SITE_TOLD = 3;
 /**
  * How the walk of {@link hostCodeStart} treats the code at a V8 call site, told by its file and script alone, with no
  * frame converted for a file already placed: the code is passed over (slothlet's own frames that enter no call, Node's own
- * scripts, files of packages and helpers, which act for whoever called them), is the host's, or is one the full walk has
- * to place (a module's code, evaluated code, foreign code, a frame that enters a call). What it answers for a file and
+ * scripts, files of packages, which act for whoever called them), is the host's, or is one the full walk has to place (a
+ * module's code, a helper's, evaluated code, foreign code, a frame that enters a call). What it answers for a file and
  * script is kept until something that places code changes (see {@link placementStamp}); only the host's and the passed
  * over are kept.
  * @param {object} site - A V8 call site.
@@ -5931,6 +5953,9 @@ function runtime_classOfFile(site, instanceID, slothlet) {
 	if (frame.evaluated || isForeignScript(frame) || runtime_leafFileCopyOf(frame) !== null) return SITE_TOLD;
 	if (runtime_frameInstanceTag(frame.line) !== null) return SITE_TOLD;
 	if (runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame)?.length) return SITE_TOLD;
+	// A helper's own code the host's frame may follow is answered as frameDefiner answers it (see hostCodeStart): the
+	// walk of the frames has to place it, so the names walk gives it up rather than passing it over.
+	if (runtime_helperOwner(frame, slothlet) !== null) return SITE_TOLD;
 	return runtime_actsForCaller(slothlet, frame) ? SITE_PASS : SITE_HOST;
 }
 
@@ -5953,8 +5978,9 @@ function runtime_siteMemo(instanceID) {
 /**
  * Whether the host's own code started the code running now, told by the scripts on the stack alone: the same answer as
  * `hostCodeStart(instanceID) === true`, read from the call sites below a function, with no frame converted for a file
- * already placed. A stack with a frame that has to be placed (a module's code, evaluated or foreign code, a frame that
- * enters a call) says nothing here, and neither does one with no frame of the host's: the full walk answers those.
+ * already placed. A stack with a frame that has to be placed (a module's code, a helper's, evaluated or foreign code, a
+ * frame that enters a call) says nothing here, and neither does one with no frame of the host's: the full walk answers
+ * those.
  * @param {string} instanceID - The instance.
  * @param {Function} skip - The function asking, whose frame and the frames it called are left out of the read.
  * @returns {boolean} True when the host's code started it; false when the stack does not say so.
