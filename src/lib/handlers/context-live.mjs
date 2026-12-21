@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:06:21-08:00 (1797793581)
+ *	@Last modified time: 2026-12-20T11:15:19-08:00 (1797794119)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2078,7 +2078,8 @@ export class LiveContextManager {
 			}
 		}
 		if (SetMethods.size(suspended) === 0) {
-			const identity = this.#baselineIdentity(store);
+			// The host's own code a module's call started registers as that call (after an `await`, as before it).
+			const identity = this.#restingIdentity(store);
 			if (identity.unresolved) return { wrapper: null, inFlight, ambiguous: true };
 			return { wrapper: identity.currentWrapper ?? null, ceiling: identity.ceiling ?? null, inFlight };
 		}
@@ -2087,7 +2088,14 @@ export class LiveContextManager {
 		if (resolved === AMBIGUOUS || resolved === UNACCOUNTED || resolved?.tied || resolved?.orphan)
 			return { wrapper: null, inFlight, ambiguous: true };
 		// Code running as no module registers as no one, never as the host (#597).
-		if (!resolved) return this.#unattributedOnStack(suspended) ? { wrapper: null, inFlight, ambiguous: true } : { wrapper: null, inFlight };
+		if (!resolved) {
+			if (this.#unattributedOnStack(suspended)) return { wrapper: null, inFlight, ambiguous: true };
+			// No call in flight names the code: the host's own code a module's call started registers as that call.
+			const resting = this.#restingIdentity(store);
+			return resting.currentWrapper && !resting.unresolved
+				? { wrapper: resting.currentWrapper, ceiling: resting.ceiling ?? null, inFlight }
+				: { wrapper: null, inFlight };
+		}
 		if (resolved.unattributed) return { wrapper: null, inFlight, ambiguous: true };
 		const identity = this.#entryIdentity(resolved);
 		if (identity.unresolved) return { wrapper: null, inFlight, ambiguous: true };
