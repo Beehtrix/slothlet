@@ -5830,7 +5830,7 @@ function hostCodeStart(instanceID, stack = null) {
 				// remembered for the end of the walk; a helper's frame above the host's frame acts for whoever called the
 				// host's, as before.
 				if (host) continue;
-				helper ??= runtime_helperOwner(frame, helper?.slothlet ?? null);
+				helper ??= runtime_helperOwner(frame, null);
 				continue;
 			}
 			// The host's code.
