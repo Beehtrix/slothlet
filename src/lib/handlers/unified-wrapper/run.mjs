@@ -6702,7 +6702,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 										raw = undefined;
 									}
 									if (
-										(typeof raw === "function" && WeakMapMethods.has(FRAMEWORK_SERIALIZERS, raw)) ||
+										(typeof raw === "function" && WeakSetMethods.has(FRAMEWORK_SERIALIZERS, raw)) ||
 										(typeof value === "function" && WeakSetMethods.has(VIEW_SERIALIZERS, value))
 									)
 										return viewToJSON;
@@ -6741,7 +6741,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 								} catch {
 									raw = undefined;
 								}
-								if (typeof raw === "function" && WeakMapMethods.has(FRAMEWORK_SERIALIZERS, raw)) return viewToJSON;
+								if (typeof raw === "function" && WeakSetMethods.has(FRAMEWORK_SERIALIZERS, raw)) return viewToJSON;
 								return answer;
 							}
 							return readMember(prop, receiver);
@@ -7114,6 +7114,16 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		 * run reads since this one started: the node's own serializer then answers what the view holds (#1367).
 		 * @returns {boolean} True when nothing differs.
 		 */
+		// An own `__proto__` key is data like any other: assigning it would set the result's prototype and drop the key, so it
+		// is defined, as the node's own serializer defines it (#1441).
+		const putMember = (shape, name, value) => {
+			if (name !== "__proto__") shape[name] = value;
+			else Objects.defineProperty(shape, name, { __proto__: null, value, writable: true, enumerable: true, configurable: true });
+		};
+		// The answer the node's tree gave at the instance's last count of saved changes: a tree no object of which has changed
+		// since answers the same, so it is read again only after one has.
+		let walkedAt = -1;
+		let walked = false;
 		const untouched = () => {
 			if (snap === null || snap.closed || snap.parent !== null || run.forked || atInstanceRoot || local) return false;
 			if (snap.copyList.length !== 0) return false;
@@ -7127,7 +7137,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			if (run.nsLog.length !== 0) return false;
 			const held = nodeWrapperOf(real);
 			if (held === null) return false;
-			return subtreeAsStarted(held, snap);
+			if (walkedAt === snap.instance.saves) return walked;
+			walked = subtreeAsStarted(held, snap);
+			walkedAt = snap.instance.saves;
+			return walked;
 		};
 		/**
 		 * Answer the walk of a node's view that a member of a result holds, inside the walk that reached it (#1441):
@@ -7154,7 +7167,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				}
 				if (typeof serializer !== "function" || !WeakSetMethods.has(VIEW_SERIALIZERS, serializer)) continue;
 				const built = FunctionMethods.call(serializer, value, names[index], shape, results);
-				if (built !== undefined) shape[names[index]] = built;
+				if (built !== undefined) putMember(shape, names[index], built);
 			}
 		};
 		/**
@@ -7178,20 +7191,20 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					const entry = own(name);
 					if (entry !== undefined) {
 						if (entry.op === "delete") {
-							shape[name] = undefined;
+							putMember(shape, name, undefined);
 							continue;
 						}
 						if (entry.op === "define" && !("value" in entry.descriptor)) {
 							// An accessor the run defined: read through the view, as the view's own read does.
 							____noteJsonWalkRead();
-							shape[name] = view[name];
+							putMember(shape, name, view[name]);
 							continue;
 						}
 						if (entry.op === "define" && entry.descriptor.enumerable === false) continue;
 						const value = entry.op === "define" ? entry.descriptor.value : entry.value;
 						____noteJsonWalkRead();
 						gateShadow(name, value);
-						shape[name] = handOut(name, value, true);
+						putMember(shape, name, handOut(name, value, true));
 						continue;
 					}
 					const held = version === null || real === undefined || real === null ? undefined : MapMethods.get(version.members, name);
@@ -7208,16 +7221,16 @@ function makeRunSelf(slothlet, parentSelf, record) {
 						// trap makes is skipped.
 						____noteJsonWalkRead();
 						if (gate) enforceRead(gate, name, unwrapSelfView(held.value));
-						shape[name] = handOut(name, held.value, local);
+						putMember(shape, name, handOut(name, held.value, local));
 						continue;
 					}
 					const described = Reflect.getOwnPropertyDescriptor(view, name);
 					if (described === undefined || described.enumerable === false) continue;
 					____noteJsonWalkRead();
-					if ("value" in described) shape[name] = described.value;
+					if ("value" in described) putMember(shape, name, described.value);
 					// An accessor the node holds: run it as the view's own read does — a data-to-accessor transition
 					// since the run start is served live by intent.
-					else shape[name] = view[name];
+					else putMember(shape, name, view[name]);
 				} catch (error) {
 					// A member this reader may not read is left out, as the node's serializer leaves one out.
 					if (error?.code === "PERMISSION_DENIED") continue;
@@ -7258,7 +7271,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				if (described !== undefined && !("value" in described)) return false;
 			}
 			const raw = Reflect.get(wrapper.____slothletInternal.proxy, "toJSON");
-			if (typeof raw !== "function" || !WeakMapMethods.has(FRAMEWORK_SERIALIZERS, raw)) return false;
+			if (typeof raw !== "function" || !WeakSetMethods.has(FRAMEWORK_SERIALIZERS, raw)) return false;
 			let base;
 			try {
 				base = raw();
@@ -7270,7 +7283,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const names = Objects.keys(base);
 			for (let index = 0; index < names.length; index++) {
 				____noteJsonWalkRead();
-				shape[names[index]] = base[names[index]];
+				putMember(shape, names[index], base[names[index]]);
 			}
 			// What the run wrote at the node answers as the view's own read of it does, and one this reader may not
 			// read is left out, as the node's serializer leaves one out.
@@ -7288,7 +7301,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				const value = shape[name];
 				if (value === null || (typeof value !== "object" && typeof value !== "function")) continue;
 				try {
-					shape[name] = view[name];
+					putMember(shape, name, view[name]);
 				} catch (error) {
 					if (error?.code === "PERMISSION_DENIED") Reflect.deleteProperty(shape, name);
 					else throw error;
@@ -7307,7 +7320,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					if (entry.op === "define") {
 						if (!("value" in entry.descriptor)) {
 							// An accessor the run defined: read through the view, as the view's own read does.
-							shape[prop] = view[prop];
+							putMember(shape, prop, view[prop]);
 							continue;
 						}
 						if (entry.descriptor.enumerable === false) {
@@ -7315,11 +7328,11 @@ function makeRunSelf(slothlet, parentSelf, record) {
 							continue;
 						}
 						gateShadow(prop, entry.descriptor.value);
-						shape[prop] = handOut(prop, entry.descriptor.value, true);
+						putMember(shape, prop, handOut(prop, entry.descriptor.value, true));
 						continue;
 					}
 					gateShadow(prop, entry.value);
-					shape[prop] = handOut(prop, entry.value, true);
+					putMember(shape, prop, handOut(prop, entry.value, true));
 				} catch (error) {
 					if (error?.code === "PERMISSION_DENIED") Reflect.deleteProperty(shape, prop);
 					else throw error;
@@ -7347,7 +7360,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				// The node's framework serializer answers it, as it does outside a run.
 				const wrapper = nodeWrapperOf(real);
 				const raw = wrapper === null ? undefined : Reflect.get(wrapper.____slothletInternal.proxy, "toJSON");
-				if (typeof raw === "function" && WeakMapMethods.has(FRAMEWORK_SERIALIZERS, raw)) return raw();
+				if (typeof raw === "function" && WeakSetMethods.has(FRAMEWORK_SERIALIZERS, raw)) return raw();
 			}
 			// A callable node serializes as the function it is: the reader's JSON leaves a function member out.
 			if (callable) return undefined;
@@ -7359,7 +7372,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			// the same object twice and throws as plain JS does.
 			const repeated = MapMethods.get(results, holder);
 			if (repeated !== undefined) return repeated;
-			const shape = arrayView ? [] : { __proto__: null };
+			const shape = arrayView ? [] : {};
 			MapMethods.set(results, holder, shape);
 			if (arrayView) {
 				shape.length = 0;
@@ -7374,7 +7387,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				for (let index = 0; index < names.length; index++) {
 					try {
 						____noteJsonWalkRead();
-						shape[names[index]] = view[names[index]];
+						putMember(shape, names[index], view[names[index]]);
 					} catch (error) {
 						// A member this reader may not read is left out, as the node's serializer leaves one out.
 						if (error?.code === "PERMISSION_DENIED") continue;

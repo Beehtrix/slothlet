@@ -81,6 +81,20 @@ describe.each(CONFIGS)("JSON.stringify of a node in a run ($mode, $runtime, deny
 		expect(got).toEqual([JSON.stringify(plain), plain.toJSON()]);
 	});
 
+	it("R: what a node's toJSON answers inherits from Object.prototype, written at or not", { timeout: 120000 }, async () => {
+		const api = await build();
+		const outside = await api.user.shapeProto("obj");
+		const untouched = await api.slothlet.context.run({}, async () => {
+			await api.user.put("mix", "z", 1);
+			return api.user.shapeProto("obj");
+		});
+		const written = await api.slothlet.context.run({}, async () => {
+			await api.user.put("obj", "z", 1);
+			return api.user.shapeProto("obj");
+		});
+		expect([outside, untouched, written]).toEqual([true, true, true]);
+	});
+
 	it("R: a class instance member serializes through its prototype's toJSON", { timeout: 120000 }, async () => {
 		const api = await build();
 		const got = await api.slothlet.context.run({}, async () => {

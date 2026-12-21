@@ -45,6 +45,13 @@ export const put = async (path, name, value) => {
 export const dump = async (path) => JSON.stringify(await at(path));
 
 /**
+ * Whether what a node's `toJSON` answers inherits from `Object.prototype`, as the plain object it stands for does.
+ * @param {string} path - The node's path below `data`.
+ * @returns {Promise<boolean>} True when it does.
+ */
+export const shapeProto = async (path) => Object.getPrototypeOf((await at(path)).toJSON()) === Object.prototype;
+
+/**
  * Give a node a `toJSON` of its own, then serialize it and call it.
  * @returns {Promise<string[]>} The JSON text and what the call gave.
  */

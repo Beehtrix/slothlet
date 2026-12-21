@@ -2605,7 +2605,7 @@ export function TrapsLayer(Base) {
 						};
 						const toJSON = () => serialize([undefined], wrapperInternal.proxy);
 						WeakMapMethods.set(SERIALIZERS, toJSON, serialize);
-						WeakMapMethods.set(FRAMEWORK_SERIALIZERS, toJSON, serialize);
+						WeakSetMethods.add(FRAMEWORK_SERIALIZERS, toJSON);
 						return toJSON;
 					}
 

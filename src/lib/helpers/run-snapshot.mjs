@@ -113,6 +113,8 @@ class Domain {
 	constructor() {
 		/** The last tick handed out. */
 		this.clock = 0;
+		/** How many times an object's stamp has been written: it differs between two reads only if an object changed between them. */
+		this.saves = 0;
 		/** Start → how many open runs started on it. */
 		this.starts = new Map();
 		/** How many runs are open on it. */
@@ -557,6 +559,7 @@ export function beforeChange(domain, subject, capture) {
 	listPush(list, version);
 	keep(domain, version);
 	WeakMapMethods.set(domain.stamps, subject, domain.clock);
+	domain.saves++;
 	return true;
 }
 
@@ -1231,6 +1234,7 @@ function extendVersion(domain, raw, last) {
 	last.to = domain.clock;
 	keep(domain, last);
 	WeakMapMethods.set(domain.stamps, raw, domain.clock);
+	domain.saves++;
 }
 
 /**
