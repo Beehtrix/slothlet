@@ -90,6 +90,7 @@ let trustedRootOwn,
 	frameDefiner,
 	calledByHost,
 	hostCodeStart,
+	hostStartedByNames,
 	readNearStack,
 	runtime_codeWritersOnStack,
 	leafOfCopy,
@@ -1541,6 +1542,8 @@ function hostRunDefiner(slothlet, unaccounted = false, resolved = null, held = r
 	if (identity?.currentWrapper) return null;
 	// Code no waiting call accounts for is told by its frames where the host's own code called it (#1524).
 	if (identity?.unresolved && !(identity.unaccounted && (unaccounted || calledByHost(slothlet.instanceID)))) return null;
+	// The host's own code started it, told by the scripts on the stack alone: no frame is converted for a file placed already.
+	if (!identity?.pinnedToHost && hostStartedByNames(slothlet.instanceID, hostRunDefiner)) return null;
 	const stack = readNearStack();
 	// The host's code: run as the host only where the host started it. Host code a module's code called runs as far as that
 	// code may (#717, #726), told by the frames further out (see hostCodeStart); code pinned to the host stays the host's.
@@ -2821,6 +2824,7 @@ export function RulesLayer(Base) {
 					frameDefiner = methods.uw.frameDefiner;
 					calledByHost = methods.uw.calledByHost;
 					hostCodeStart = methods.uw.hostCodeStart;
+					hostStartedByNames = methods.uw.hostStartedByNames;
 					readNearStack = methods.uw.readNearStack;
 					handedLeafFunctions = methods.uw.handedLeafFunctions;
 					leafOfCopy = methods.uw.leafOfCopy;

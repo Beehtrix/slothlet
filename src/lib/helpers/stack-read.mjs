@@ -48,7 +48,7 @@
  * @internal
  */
 
-import { Error, Errors, FunctionMethods, Objects, Processes, PrototypeFunctions, Reflect, Symbol } from "#helpers/intrinsics";
+import { Arrays, Error, Errors, FunctionMethods, Objects, Processes, PrototypeFunctions, Reflect, Symbol } from "#helpers/intrinsics";
 
 /**
  * The realm's `Error`, as slothlet loaded with it.
@@ -221,6 +221,15 @@ const VM = (() => {
 })();
 
 /**
+ * The frame budget of the realm slothlet reads stacks from: the most call sites {@link readSitesFrom} takes. It is held
+ * for every read through {@link hold}, so a read that sets another budget puts this one back; a read that sets none
+ * (see {@link readStack}) gets this many frames.
+ * @type {number}
+ * @private
+ */
+const SITES_BUDGET = 1024;
+
+/**
  * Make a realm of slothlet's own to read stacks from (see the module description): a `vm` context with an ordinary
  * global object, whose `Error` binding and `Error.prepareStackTrace` (slothlet's formatter) are fixed in place. Kept
  * only when its formatter is handed the engine's call sites.
@@ -244,7 +253,7 @@ function makeRealm() {
 		});
 		Objects.defineProperty(OwnError, "stackTraceLimit", {
 			__proto__: null,
-			value: 10,
+			value: SITES_BUDGET,
 			writable: true,
 			enumerable: true,
 			configurable: true
@@ -435,6 +444,21 @@ export function unreadError(limit) {
 	} finally {
 		release(OwnError, "stackTraceLimit", saved);
 	}
+}
+
+/**
+ * The call sites of the stack below a function, all of them, for a reader that places each frame by the script it runs in
+ * (see `hostStartedByNames` in `handlers/frame-placement`). The frames of the function and of everything it called are not
+ * captured (`Error.captureStackTrace`'s second argument), so none of slothlet's own innermost frames is read.
+ * @param {Function} skip - The function to read the stack below: the innermost of its name on the stack.
+ * @returns {Array<object>|null} The call sites, innermost first; null when the stack cannot be read with slothlet's own
+ *   formatter, is cut off at the budget, or is empty, and on an engine without call sites.
+ * @internal
+ */
+export function readSitesFrom(skip) {
+	const read = readStack(stackSites, { limit: SITES_BUDGET, skip });
+	const sites = read !== null && "value" in read ? read.value : null;
+	return Arrays.isArray(sites) && sites.length > 0 && sites.length < SITES_BUDGET ? sites : null;
 }
 
 /**

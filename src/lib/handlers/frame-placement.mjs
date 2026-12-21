@@ -95,7 +95,7 @@ import {
 } from "#helpers/intrinsics";
 import { GENERATION_DONE, GENERATION_EPOCH, GENERATION_RECORD } from "#helpers/flow-stores";
 import { SlothletError } from "#errors";
-import { hasEngineStack, readStack, stackBudget, stackSites, unreadError } from "#helpers/stack-read";
+import { hasEngineStack, readSitesFrom, readStack, stackBudget, stackSites, unreadError } from "#helpers/stack-read";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
 import { scopeOverrideTexts } from "#helpers/async-resource-context";
 
@@ -1129,6 +1129,15 @@ function runtime_scriptKey(path, location) {
 }
 
 /**
+ * What changes where code is placed, counted: every change to the files a leaf was built from, to who owns an instance, to
+ * the scripts known for a file, and to the instances alive. What {@link runtime_siteClass} remembers is dropped when it
+ * moves (see {@link placementStamp}).
+ * @type {number}
+ * @private
+ */
+let placementEpoch = 0;
+
+/**
  * The scripts each location's code was learned to run in, by script key (#597): from the frame a leaf's own function
  * runs in when slothlet enters it. The loader's record of the sources files were loaded from is read beside it (see
  * {@link runtime_knowsScript}). The newest few are kept per key, and an instance's keys go when it shuts down.
@@ -1152,6 +1161,7 @@ setCallerCheck((entry) => runtime_registeredScript(entry, true)?.location ?? nul
  * @private
  */
 function runtime_rememberScript(key, hash) {
+	placementEpoch++;
 	let hashes = MapMethods.get(SCRIPT_HASHES, key);
 	if (!hashes) MapMethods.set(SCRIPT_HASHES, key, (hashes = []));
 	rememberNewest(hashes, hash);
@@ -1226,6 +1236,7 @@ const RETIRED_COMMONJS = new Set();
  * forgetInstanceScripts(instanceID);
  */
 function forgetInstanceScripts(instanceID) {
+	placementEpoch++;
 	if (instanceID == null) return;
 	for (const key of mapKeys(SCRIPT_HASHES)) if (scriptKeyInstance(key) === String(instanceID)) MapMethods.delete(SCRIPT_HASHES, key);
 	for (const location of setValues(runtime_commonJSLocations(instanceID))) SetMethods.add(RETIRED_COMMONJS, location);
@@ -3855,6 +3866,7 @@ function runtime_packageRootOf(path) {
  * recordInstanceOwner(instance);
  */
 function recordInstanceOwner(slothlet) {
+	placementEpoch++;
 	if (!isNode) return;
 	for (const frame of framesOf(runtime_captureFrames(32))) {
 		if (isFrameworkPath(frame.path) || StringMethods.startsWith(frame.path, "node:") || SetMethods.has(PACKAGE_ENTRIES, frame.path))
@@ -5543,7 +5555,7 @@ function runtime_leavesAtLocation(path, line, running = null, location = null, f
 		if (tag && id !== tag) continue;
 		const slothlet = WeakRefMethods.deref(reference);
 		if (!slothlet) {
-			MapMethods.delete(LIVE_INSTANCES, id);
+			(MapMethods.delete(LIVE_INSTANCES, id), placementEpoch++);
 			continue;
 		}
 		// What a shut-down instance made has no standing while its permission system was on; with it off the code is
@@ -5802,6 +5814,153 @@ function hostCodeStart(instanceID, stack = null) {
 	}
 	if (override !== null) return override;
 	return host ? true : none;
+}
+
+/**
+ * What the placement of a file's code depends on, beyond {@link placementEpoch}, as a number that only grows: the files
+ * the instances' import graphs and CommonJS sets hold. The instances that run and check permissions are folded into
+ * `bits`, which is compared as it is.
+ * @type {{sum: number, bits: number}}
+ * @private
+ */
+const PLACEMENT_STAMP = { sum: 0, bits: 0 };
+
+/**
+ * Read what the placement of code depends on now, into {@link PLACEMENT_STAMP}.
+ * @returns {void}
+ * @private
+ */
+function placementStamp() {
+	let sum = placementEpoch;
+	let bits = 1;
+	for (const reference of mapValues(LIVE_INSTANCES)) {
+		const slothlet = WeakRefMethods.deref(reference);
+		if (!slothlet) {
+			sum++;
+			continue;
+		}
+		const id = slothlet.instanceID;
+		sum += (instanceImporters(id)?.edges ?? 0) + (instanceLadderImporters(id)?.edges ?? 0) + (instanceCommonJSVersion(id)?.count ?? 0);
+		bits = bits * 4 + (runtime_instanceRuns(slothlet) ? 1 : 0) + (runtime_checksPermissions(slothlet) ? 2 : 0);
+	}
+	PLACEMENT_STAMP.sum = sum;
+	PLACEMENT_STAMP.bits = bits;
+}
+
+/**
+ * What {@link runtime_siteClass} remembers: for each instance the stamp it was read at, and for each file the script it
+ * was read for and the class of the code there.
+ * @type {Map<string, {sum: number, bits: number, files: Map<string, {hash: string|null, kind: number}>}>}
+ * @private
+ */
+const SITE_CLASSES = new Map();
+
+/** The code at a site is passed over by the walk: slothlet's, Node's, a package's or a helper's own. @private */
+const SITE_PASS = 0;
+/** The code at a site is the host's own. @private */
+const SITE_HOST = 1;
+/** The code at a site is slothlet's, whose answer is the function's name. @private */
+const SITE_FRAMEWORK = 2;
+/** The code at a site is a module's, evaluated, foreign or of a file no one places: the full walk tells it. @private */
+const SITE_TOLD = 3;
+
+/**
+ * How the walk of {@link hostCodeStart} treats the code at a V8 call site, told by its file and script alone, with no
+ * frame converted for a file already placed: the code is passed over (slothlet's own frames that enter no call, Node's own
+ * scripts, files of packages and helpers, which act for whoever called them), is the host's, or is one the full walk has
+ * to place (a module's code, evaluated code, foreign code, a frame that enters a call). What it answers for a file and
+ * script is kept until something that places code changes (see {@link placementStamp}); only the host's and the passed
+ * over are kept.
+ * @param {object} site - A V8 call site.
+ * @param {Map<string, {hash: string|null, kind: number}>} files - What is known for the instance.
+ * @param {string} instanceID - The instance.
+ * @param {object} slothlet - The instance.
+ * @returns {number} {@link SITE_PASS}, {@link SITE_HOST} or {@link SITE_TOLD}.
+ * @private
+ */
+function runtime_siteClass(site, files, instanceID, slothlet) {
+	const fileName = site.getFileName?.();
+	if (typeof fileName !== "string" || fileName === "") {
+		// A site with no file is one the walk does not see (a built-in's), unless it names code the engine evaluated.
+		return site.isEval?.() || (site.getScriptNameOrSourceURL?.() ?? null) !== null ? SITE_TOLD : SITE_PASS;
+	}
+	if (site.isEval?.() || site.getScriptNameOrSourceURL?.() !== fileName) return SITE_TOLD;
+	const hash = site.getScriptHash?.() ?? null;
+	let known = MapMethods.get(files, fileName);
+	if (known === undefined || known.hash !== hash) {
+		const kind = runtime_classOfFile(site, instanceID, slothlet);
+		if (kind === SITE_TOLD) return SITE_TOLD;
+		known = { hash, kind };
+		MapMethods.set(files, fileName, known);
+	}
+	if (known.kind !== SITE_FRAMEWORK) return known.kind;
+	// A frame of slothlet's own for a function that enters a call or that stands for a built-in member.
+	const name = site.getFunctionName?.() ?? site.getMethodName?.() ?? "";
+	return runtime_entryKind(name) !== null ? SITE_TOLD : SITE_PASS;
+}
+
+/**
+ * The class of the code in a file, as the walk of {@link hostCodeStart} places a frame of it (see
+ * {@link runtime_siteClass}): the frame is converted here, once, with the placement the full walk does.
+ * @param {object} site - A V8 call site in the file.
+ * @param {string} instanceID - The instance.
+ * @param {object} slothlet - The instance.
+ * @returns {number} {@link SITE_PASS}, {@link SITE_HOST}, {@link SITE_FRAMEWORK} or {@link SITE_TOLD}.
+ * @private
+ */
+function runtime_classOfFile(site, instanceID, slothlet) {
+	const frame = generatorSteps(runtime_siteFrames([site], false, 0, 1)).next().value;
+	// A frame the walk does not see, or code compiled under another script's name.
+	if (frame === undefined) return SITE_TOLD;
+	if (isFrameworkPath(frame.path)) return SITE_FRAMEWORK;
+	if (StringMethods.startsWith(frame.path, "node:")) return runtime_isNodeScript(frame) ? SITE_PASS : SITE_TOLD;
+	if (frame.evaluated || isForeignScript(frame) || runtime_leafFileCopyOf(frame) !== null) return SITE_TOLD;
+	if (runtime_frameInstanceTag(frame.line) !== null) return SITE_TOLD;
+	if (runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame)?.length) return SITE_TOLD;
+	return runtime_actsForCaller(slothlet, frame) ? SITE_PASS : SITE_HOST;
+}
+
+/**
+ * What {@link runtime_siteClass} remembers for an instance, dropped when what places code has changed since it was kept
+ * (call {@link placementStamp} first).
+ * @param {string} instanceID - The instance.
+ * @returns {Map<string, {hash: string|null, kind: number}>} The classes by file.
+ * @private
+ */
+function runtime_siteMemo(instanceID) {
+	let memo = MapMethods.get(SITE_CLASSES, instanceID);
+	if (memo === undefined || memo.sum !== PLACEMENT_STAMP.sum || memo.bits !== PLACEMENT_STAMP.bits) {
+		memo = { sum: PLACEMENT_STAMP.sum, bits: PLACEMENT_STAMP.bits, files: new Map() };
+		MapMethods.set(SITE_CLASSES, instanceID, memo);
+	}
+	return memo.files;
+}
+
+/**
+ * Whether the host's own code started the code running now, told by the scripts on the stack alone: the same answer as
+ * `hostCodeStart(instanceID) === true`, read from the call sites below a function, with no frame converted for a file
+ * already placed. A stack with a frame that has to be placed (a module's code, evaluated or foreign code, a frame that
+ * enters a call) says nothing here, and neither does one with no frame of the host's: the full walk answers those.
+ * @param {string} instanceID - The instance.
+ * @param {Function} skip - The function asking, whose frame and the frames it called are left out of the read.
+ * @returns {boolean} True when the host's code started it; false when the stack does not say so.
+ * @internal
+ */
+function hostStartedByNames(instanceID, skip) {
+	const reference = MapMethods.get(LIVE_INSTANCES, instanceID);
+	const slothlet = reference ? WeakRefMethods.deref(reference) : null;
+	if (!slothlet) return false;
+	const sites = readSitesFrom(skip);
+	if (sites === null) return false;
+	placementStamp();
+	const files = runtime_siteMemo(instanceID);
+	let host = false;
+	for (let index = 0; index < sites.length; index++) {
+		const kind = runtime_siteClass(sites[index], files, instanceID, slothlet);
+		if (kind === SITE_TOLD) return false;
+		if (kind === SITE_HOST) host = true;
+	}
+	return host;
 }
 
 /**
@@ -6101,36 +6260,24 @@ function scopeEnteredByCode() {
 
 /**
  * Whether every frame of the stack is the host's plain code: no frame is a file an instance built a leaf from or loaded as
- * its own (a tagged import, a CommonJS file), a package's file, or evaluated code. The names of the files alone are
- * read, with none of the placement a full read does, so a stack of the host's own code is told at a fraction of that
- * cost. False whenever a frame cannot be told that way (a frame with no file, a stack longer than the capture), where
- * the full read decides.
+ * its own (a tagged import, a CommonJS file), a package's file, or evaluated code. Told by the same walk that tells the
+ * host's call (see {@link hostStartedByNames}), for every instance alive, from the scripts on the stack alone. False
+ * whenever a frame cannot be told that way, where the full read decides.
+ * @param {Function} skip - The function asking, whose frame and the frames it called are left out of the read.
  * @returns {boolean} True when nothing but the host's code (and slothlet's and Node's own) is on the stack.
  * @internal
  */
-function onlyHostCode() {
-	const read = readStack(stackSites, { limit: NEAR_FRAMES, skip: onlyHostCode });
-	const sites = read !== null && "value" in read ? read.value : null;
-	if (!Arrays.isArray(sites) || sites.length >= NEAR_FRAMES) return false;
-	const slothlets = [];
-	for (let ofIndex = 0, ofList = mapValues(LIVE_INSTANCES); ofIndex < ofList.length; ofIndex++) {
-		const slothlet = WeakRefMethods.deref(ofList[ofIndex]);
-		if (slothlet) listPush(slothlets, slothlet);
-	}
-	for (let index = 0; index < sites.length; index++) {
-		const site = sites[index];
-		const fileName = site.getFileName?.();
-		if (typeof fileName !== "string" || fileName === "") return false;
-		if (StringMethods.startsWith(fileName, "node:")) continue;
-		const path = runtime_loadedPath(site);
-		if (path === null) return false;
-		if (isFrameworkPath(path)) continue;
-		if (runtime_frameInstanceTag(fileName) !== null || StringMethods.includes(path, "/node_modules/")) return false;
-		for (let at = 0; at < slothlets.length; at++) {
-			const slothlet = slothlets[at];
-			if (runtime_leavesAtFile(slothlet, path, null, null).length || SetMethods.has(runtime_commonJSLocations(slothlet.instanceID), path))
-				return false;
-		}
+function onlyHostCode(skip) {
+	const sites = readSitesFrom(skip);
+	if (sites === null) return false;
+	placementStamp();
+	for (const reference of mapValues(LIVE_INSTANCES)) {
+		const slothlet = WeakRefMethods.deref(reference);
+		if (!slothlet) continue;
+		const instanceID = slothlet.instanceID;
+		const files = runtime_siteMemo(instanceID);
+		for (let index = 0; index < sites.length; index++)
+			if (runtime_siteClass(sites[index], files, instanceID, slothlet) === SITE_TOLD) return false;
 	}
 	return true;
 }
@@ -6830,6 +6977,7 @@ const LEAF_FILE_REFERENCES = new WeakMap();
  * @private
  */
 function pruneCollectedLeafFileRef(held) {
+	placementEpoch++;
 	const slothlet = WeakRefMethods.deref(held.instance);
 	if (!slothlet) return;
 	const files = WeakMapMethods.get(LEAF_FILES, slothlet);
@@ -6881,6 +7029,7 @@ function registerLeafFileCollected(wrapper, slothlet, recorded) {
  * @internal
  */
 function registerLeafFile(wrapper, at = undefined) {
+	placementEpoch++;
 	const filePath = at ?? wrapper?.____slothletInternal?.filePath;
 	const slothlet = wrapper?.____slothlet;
 	if (!filePath || !slothlet || typeof WeakRef !== "function") return;
@@ -6889,8 +7038,10 @@ function registerLeafFile(wrapper, at = undefined) {
 		!(MapMethods.get(LIVE_INSTANCES, slothlet.instanceID) == null
 			? undefined
 			: WeakRefMethods.deref(MapMethods.get(LIVE_INSTANCES, slothlet.instanceID)))
-	)
+	) {
 		MapMethods.set(LIVE_INSTANCES, slothlet.instanceID, new WeakRef(slothlet));
+		placementEpoch++;
+	}
 	let files = WeakMapMethods.get(LEAF_FILES, slothlet);
 	if (!files) WeakMapMethods.set(LEAF_FILES, slothlet, (files = new Map()));
 	if (at !== undefined) WeakMapMethods.set(LEAF_SOURCE_FILES, wrapper, at);
@@ -6958,6 +7109,7 @@ function registerLeafFile(wrapper, at = undefined) {
  * dropLeafFileReferences(replacedWrapper);
  */
 function dropLeafFileReferences(wrapper) {
+	placementEpoch++;
 	const slothlet = wrapper?.____slothlet;
 	if (!slothlet) return;
 	const files = WeakMapMethods.get(LEAF_FILES, slothlet);
@@ -6989,6 +7141,7 @@ function dropLeafFileReferences(wrapper) {
  * releaseLeafFileRefs(removedWrapper);
  */
 function releaseLeafFileRefs(wrapper) {
+	placementEpoch++;
 	const slothlet = wrapper?.____slothlet;
 	if (!slothlet || !runtime_checksPermissions(slothlet)) return;
 	dropLeafFileReferences(wrapper);
@@ -8026,6 +8179,7 @@ export function internals(consumer) {
 		loadOnStack,
 		hostCodeRunning,
 		hostCodeStart,
+		hostStartedByNames,
 		makingLeaf,
 		microtaskMadeByNode,
 		onlyHostCode,

@@ -82,7 +82,7 @@ export class Resolver extends ComponentBase {
 	 * @private
 	 */
 	#read(options) {
-		const read = readStack(stackSites, options);
+		const read = readStack(stackSites, { limit: 10, ...options });
 		if (!Arrays.isArray(read?.value))
 			throw new TypeError("slothlet could not read the call stack with its own formatter to resolve a relative path.");
 		return read.value;

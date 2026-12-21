@@ -2807,7 +2807,7 @@ export class AsyncContextManager {
 			if (type === "PROMISE" && this.#jobStarter() === undefined) return;
 		}
 		// Nothing of an instance's or a package's on the stack: the host's own code made it, and its job is the host's.
-		if (onlyHostCode()) {
+		if (onlyHostCode(this.#markScopeJob)) {
 			// What it hands Node is still a job's the code that started the job it runs in started (a host listener a module's
 			// timer fires).
 			const starter = this.#jobStack.length === 0 ? undefined : this.#jobStarter();
