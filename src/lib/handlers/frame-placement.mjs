@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T23:02:21-08:00 (1797750141)
+ *	@Last modified time: 2026-12-20T01:57:34-08:00 (1797760654)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5601,47 +5601,118 @@ function makingLeaf(instanceID) {
 }
 
 /**
- * Whether the code running now is the host's own (#1524): the innermost frame below slothlet's own and Node's, past the
- * frames of helpers and packages (which act for whoever called them), is code no leaf and no file of the instance
- * accounts for. Who makes the call counts: host code a module's code called (a module's subclass that overrides an
- * `AsyncResource` method and calls the method it covers, say) is still the host's. False for a module's code, evaluated
- * code, code inside a call slothlet entered, and when the frames say nothing.
+ * The names of the `AsyncResource` methods a module's subclass may override and call the method it covers from (see
+ * {@link hostCodeRunning}): the frame of such an override is passed over when the host's own code called it.
+ * @type {RegExp}
+ * @private
+ */
+const SCOPE_OVERRIDE = /(?:^|[\s.])(?:runInAsyncScope|bind)$/;
+
+/**
+ * Who started the code running now, for the instance (#1524): the host's code, when nothing of a module's called it.
+ * The innermost frame below slothlet's own and Node's, past the frames of helpers and packages (which act for whoever
+ * called them), is code no leaf and no file of the instance accounts for, and so is every frame further out in the same
+ * synchronous stack, down to where the stack ends: a host function a module's code calls (directly, through `.call()`,
+ * `.bind()` or `Reflect.apply()`, as a getter or a `Proxy` trap, or kept and called later) runs as far as that module
+ * may (#717, #726), in a resource's scope as outside it. The one frame of a module's passed over is its subclass's
+ * override of `runInAsyncScope()` or `bind()` that the host's own code called (a frame of the host's further out): the
+ * host's function it runs is the host's.
  * @param {string} instanceID - The instance.
- * @returns {boolean} True for the host's code.
+ * @returns {true|{caller: object|null}} `true` for the host's own code. Otherwise `caller`: for host code a module's
+ *   code called, the leaf whose code called it (null when no single leaf stands for that code), and null for a module's
+ *   code, evaluated code, code inside a call slothlet entered, and when the frames say nothing or cannot be read in full.
  * @internal
  */
-function hostCodeRunning(instanceID) {
+function hostCodeStart(instanceID) {
+	const none = { caller: null };
 	const reference = MapMethods.get(LIVE_INSTANCES, instanceID);
 	const slothlet = reference ? WeakRefMethods.deref(reference) : null;
-	if (!slothlet) return false;
-	for (const frame of framesOf(runtime_captureFrames(NEAR_FRAMES))) {
+	if (!slothlet) return none;
+	let frames;
+	try {
+		frames = runtime_captureFrames(NEAR_FRAMES);
+		// Every frame down to where the stack ends decides: a stack cut off is read in full.
+		if (frames.truncated) frames = runtime_captureFrames(Infinity);
+	} catch {
+		// The stack could not be read with slothlet's own formatter: the code is not taken for the host's.
+		return none;
+	}
+	if (frames.truncated) return none;
+	// Whether a frame of the host's own code was found, and whether a module's override frame waits for the host's frame
+	// that called it (the override's leaf, should none come).
+	let host = false;
+	let override = null;
+	// Once a module's code is found to have called the host's: the first frame further out that a single leaf stands
+	// for names the leaf (code of the module's file outside every export, which several leaves share, says none).
+	let calling = false;
+	// The leaf a module's frame runs in: the one whose source range holds it, or the one whose code called it there (see
+	// runtime_narrowToLeaf).
+	const leafOf = (leaves, frame, index) =>
+		leaves?.length > 1 ? runtime_narrowToLeaf(leaves, frame, runtime_framesAfter(frames, index)) : leaves;
+	let index = -1;
+	for (const frame of framesOf(frames)) {
+		index++;
+		if (calling) {
+			if (isFrameworkPath(frame.path) || StringMethods.startsWith(frame.path, "node:")) continue;
+			const leaves = leafOf(runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame), frame, index);
+			if (leaves?.length === 1) return { caller: leaves[0] };
+			if (leaves?.length) continue;
+			return none;
+		}
 		if (isFrameworkPath(frame.path)) {
-			if (frame.enter) return false;
+			// Code inside a call slothlet entered is that call's. Further out, a call slothlet entered for whoever runs the
+			// code (a pinned resource's scope, say) says nothing of who that is: the frames below it do.
+			if (frame.enter && !host) return none;
 			continue;
 		}
 		if (StringMethods.startsWith(frame.path, "node:")) {
 			// Code compiled under a `node:` name is no one's.
-			if (!runtime_isNodeScript(frame)) return false;
+			if (!runtime_isNodeScript(frame)) return none;
 			continue;
 		}
-		if (
-			frame.evaluated ||
-			isForeignScript(frame) ||
-			runtime_frameInstanceTag(frame.line) !== null ||
-			runtime_leafFileCopyOf(frame) !== null
-		)
-			return false;
+		if (frame.evaluated || isForeignScript(frame) || runtime_leafFileCopyOf(frame) !== null) return none;
+		// A frame of a file an instance loaded under its tag is a module's code, as a leaf's is.
+		const tagged = runtime_frameInstanceTag(frame.line) !== null;
 		const leaves = runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame);
-		if (leaves?.length) return false;
+		if (tagged || leaves?.length) {
+			if (!host) return none;
+			// A module's code called the host's: the host's code runs as far as that code may. The module's override of a
+			// resource's method is passed over when the host's own code called it.
+			const narrowed = leafOf(leaves, frame, index);
+			const caller = narrowed?.length === 1 ? narrowed[0] : null;
+			if (override !== null) return override.caller !== null ? override : caller !== null ? { caller } : none;
+			if (RegExpMethods.exec(SCOPE_OVERRIDE, frame.head ?? "") !== null) {
+				override = { caller };
+				continue;
+			}
+			if (caller !== null) return { caller };
+			calling = true;
+			continue;
+		}
 		if (runtime_isInstanceFile(frame.path) || runtime_helperOwner(frame, null)) continue;
 		if (
 			(StringMethods.includes(frame.path, "/node_modules/") && !isInstanceOwnerFile(slothlet, frame.path)) ||
 			SetMethods.size(runtime_packageImportingLeaves(slothlet, frame.path))
 		)
 			continue;
-		return true;
+		// The host's code.
+		host = true;
+		override = null;
 	}
-	return false;
+	if (override !== null) return override;
+	return host ? true : none;
+}
+
+/**
+ * Whether the code running now is the host's own (#1524): the host's code started it, and nothing of a module's called
+ * it (see {@link hostCodeStart}). False for a module's code, evaluated code, code inside a call slothlet entered,
+ * host code a module's code called, and when the frames say nothing or cannot be read in full.
+ * @param {string} instanceID - The instance.
+ * @returns {boolean} True for the host's code.
+ * @internal
+ */
+function hostCodeRunning(instanceID) {
+	return hostCodeStart(instanceID) === true;
 }
 
 /**
@@ -7727,6 +7798,7 @@ export function internals(consumer) {
 		leafOfCopy,
 		loadOnStack,
 		hostCodeRunning,
+		hostCodeStart,
 		makingLeaf,
 		outerCallerCeiling,
 		ownReceiver,

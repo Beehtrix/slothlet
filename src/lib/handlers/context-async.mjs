@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T23:02:19-08:00 (1797750139)
+ *	@Last modified time: 2026-12-20T01:57:33-08:00 (1797760653)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -142,6 +142,7 @@ const {
 	enterCall,
 	handedCallArguments,
 	hostCodeRunning,
+	hostCodeStart,
 	makingLeaf,
 	ownReceiver,
 	resolveSupplier,
@@ -193,6 +194,15 @@ const HOST_VIEW = Symbol("slothlet.hostView");
  * @private
  */
 const HOST_OUTSIDE = Symbol("slothlet.hostOutside");
+
+/**
+ * Marks the stand-in the host's code acts in where a module's code called it in a resource's scope (see
+ * {@link AsyncContextManager#outsideView}): the host's function runs as the leaf whose code called it (#726), and so
+ * does what it runs after its own `await`, where nothing of that leaf's is on the stack any more.
+ * @type {symbol}
+ * @private
+ */
+const HOST_CALLED = Symbol("slothlet.hostCalled");
 
 /**
  * The async resources code that entered a flow by itself made there (a promise, a timer, an immediate, a microtask, an
@@ -1535,8 +1545,16 @@ export class AsyncContextManager {
 		// A function bound to a resource of the flow, which the flow's own code handed Node: the flow, as the bind meant.
 		if (answer.outside && answer.begun && scoped && this.#jobHook !== null && this.#flowJobBelow(resource, store)) return store;
 		// The host's code in the scope of a resource another module's call made inside a module's run: the host, outside
-		// every flow, as it is where nothing of anyone's is in place (#1524).
-		if (answer.outside && answer.host === true) return this.#hostOutside(instanceID);
+		// every flow, as it is where nothing of anyone's is in place (#1524). Host code a module's code called there runs
+		// only as far as that code may (#726): as the leaf whose code called it, as that code runs there.
+		let reader = answer.outside ? answer.reader : null;
+		let called = false;
+		if (answer.outside && answer.host === true) {
+			const started = this.#hostStart(instanceID);
+			if (started === true) return this.#hostOutside(instanceID);
+			reader = started.caller;
+			called = true;
+		}
 		if (answer.outside) {
 			// Code that entered a resource's scope runs in the run that was ambient around the entry (#1524): its own
 			// run when its module opened one, the caller's when the call was made inside one — the live runtime's
@@ -1553,7 +1571,7 @@ export class AsyncContextManager {
 					return ambient;
 				}
 			}
-			const view = this.outsideView(store, instanceID, answer.reader, scoped ? (this.#madeBy(store, resource) ?? true) : false);
+			const view = this.outsideView(store, instanceID, reader, scoped ? (this.#madeBy(store, resource) ?? true) : false, called);
 			if (view !== undefined) this.#adopt(view);
 			return view;
 		}
@@ -2330,6 +2348,22 @@ export class AsyncContextManager {
 	}
 
 	/**
+	 * Who started the code running now (see `hostCodeStart` in `handlers/frame-placement`): `true` for the host's own
+	 * code, otherwise the leaf whose code called the host's code (null when none stands for it).
+	 * @param {string} instanceID - The instance.
+	 * @returns {true|{caller: object|null}} The answer.
+	 * @private
+	 */
+	#hostStart(instanceID) {
+		this.#telling = true;
+		try {
+			return hostCodeStart(instanceID);
+		} finally {
+			this.#telling = false;
+		}
+	}
+
+	/**
 	 * The host's stand-in for a module's flow (see {@link AsyncContextManager#hostInScope}): the flow's store, its
 	 * context and keys, with no module's call in it and the host's standing (the trusted-root mark the instance's own
 	 * store carries). Made once per flow (and maker, see {@link AsyncContextManager#madeBy}) and context. Code running in
@@ -2471,8 +2505,11 @@ export class AsyncContextManager {
 			this.#telling = false;
 		}
 		if (answer === null || !answer.outside) return flow;
-		if (answer.host === true) return this.#hostOutside(instanceID);
-		return this.outsideView(flow, instanceID, answer.reader, true);
+		if (answer.host !== true) return this.outsideView(flow, instanceID, answer.reader, true);
+		// The host's own code is the host's; host code a module's code called runs as the leaf whose code called it.
+		const started = this.#hostStart(instanceID);
+		if (started === true) return this.#hostOutside(instanceID);
+		return this.outsideView(flow, instanceID, started.caller, true, true);
 	}
 
 	/**
@@ -2508,9 +2545,21 @@ export class AsyncContextManager {
 			this.#telling = false;
 		}
 		if (answer === null) return view;
-		if (answer.outside && answer.host === true) return this.#hostOutside(instanceID);
+		let reader = answer.outside ? answer.reader : null;
+		let called = false;
+		if (answer.outside && answer.host === true) {
+			// The host's own code is the host's. Host code a module's code called runs as the leaf whose code called it, and
+			// so does what it runs after its own `await` in the stand-in it was told in: the frames show the host's code
+			// alone there, with nothing of the leaf's any more.
+			const started = this.#hostStart(instanceID);
+			if (started === true) return view[HOST_CALLED] === true ? view : this.#hostOutside(instanceID);
+			reader = started.caller;
+			called = true;
+		}
 		if (answer.outside)
-			return answer.reader === view.currentWrapper ? view : this.outsideView(flow, instanceID, answer.reader, scoped ? told : false);
+			return reader === view.currentWrapper && (view[HOST_CALLED] === true) === called
+				? view
+				: this.outsideView(flow, instanceID, reader, scoped ? told : false, called);
 		return answer.found ? flow : view;
 	}
 
@@ -2540,10 +2589,12 @@ export class AsyncContextManager {
 	 * @param {boolean|object} [scoped=false] - Whether the code was told in a resource's scope (see {@link SCOPE_VIEW}):
 	 *   true, or the maker recorded for the resource when it is not the call the flow names (see
 	 *   {@link AsyncContextManager#madeBy}), which the stand-in is told against again.
+	 * @param {boolean} [called=false] - Whether the code is the host's, which the leaf's code called (see
+	 *   {@link HOST_CALLED}).
 	 * @returns {object|undefined} The stand-in; undefined when the instance has no store.
 	 * @internal
 	 */
-	outsideView(store, instanceID, reader, scoped = false) {
+	outsideView(store, instanceID, reader, scoped = false, called = false) {
 		const base = MapMethods.get(this.instances, instanceID);
 		if (!base) return undefined;
 		const made = scoped !== false && scoped !== true && scoped !== null && typeof scoped === "object" ? scoped : null;
@@ -2553,6 +2604,15 @@ export class AsyncContextManager {
 		if (!views) {
 			views = new Map();
 			WeakMapMethods.set(cache, key, views);
+		}
+		// The stand-ins for the host's code a leaf's code called are kept apart from the leaf's own.
+		if (called) {
+			let calledViews = MapMethods.get(views, HOST_CALLED);
+			if (!calledViews) {
+				calledViews = new Map();
+				MapMethods.set(views, HOST_CALLED, calledViews);
+			}
+			views = calledViews;
 		}
 		let view = MapMethods.get(views, reader);
 		if (view === undefined || view.instanceID !== base.instanceID || view.context !== base.context) {
@@ -2567,6 +2627,7 @@ export class AsyncContextManager {
 			if (!reader) Objects.defineProperty(view, OUTSIDE_FLOW, { __proto__: null, value: true });
 			Objects.defineProperty(view, FLOW_OF, { __proto__: null, value: store });
 			if (scoped) Objects.defineProperty(view, SCOPE_VIEW, { __proto__: null, value: made ?? true });
+			if (called) Objects.defineProperty(view, HOST_CALLED, { __proto__: null, value: true });
 			MapMethods.set(views, reader, view);
 		}
 		return view;

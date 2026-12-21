@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T23:02:20-08:00 (1797750140)
+ *	@Last modified time: 2026-12-20T01:57:33-08:00 (1797760653)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1024,6 +1024,13 @@ export class LiveContextManager {
 	#runningHost = false;
 
 	/**
+	 * The instance whose host standing the promise job running now carries on (see
+	 * {@link LiveContextManager#runningHost}), or null.
+	 * @type {string|null}
+	 */
+	#runningHostFamily = null;
+
+	/**
 	 * Whether the promises a `run()` / `scope()` makes are counted as its work (see `watchRuns` in
 	 * `helpers/flow-stores`): while any run is live and the promise hooks are installed.
 	 * @type {boolean}
@@ -1134,12 +1141,14 @@ export class LiveContextManager {
 					}
 					// The host's own code, run in a resource's scope with the host's standing, or a job that carries it on: what
 					// runs after its `await` carries that standing on, unless a module's call is running synchronously now.
-					let host = (scope !== null && scope.host !== null) || manager.#runningHost;
+					const hostScope = scope !== null && scope.host !== null;
+					let host = hostScope || manager.#runningHost;
 					if (host && manager.#syncDepth > 0 && flow !== null) {
 						const entered = MapMethods.get(manager.instances, flow)?.__enteredCalls;
 						const top = entered?.[entered.length - 1];
 						if (top !== undefined && top !== HOST_ENTRY) host = false;
 					}
+					const hostFamily = hostScope ? scope.family : manager.#runningHostFamily;
 					// A run() / scope() flow's promise holds the flow's store, so a job of it can still run there once the
 					// run() has returned and its store has left the instances (see reopenFlowStore).
 					const flowStore = flow === null ? undefined : MapMethods.get(manager.instances, flow);
@@ -1182,8 +1191,10 @@ export class LiveContextManager {
 						);
 						return;
 					}
-					if (host) {
-						promiseFlow.stamp(promise, { flow, starter: null, store: held, generation: counted, host: true });
+					// Only a promise the host's own code makes carries the standing on: the code of a module's that called the
+					// host's code, and goes on in the scope once it has returned, runs as that module after its `await`.
+					if (host && manager.#hostCodeNow(hostFamily)) {
+						promiseFlow.stamp(promise, { flow, starter: null, store: held, generation: counted, host: true, family: hostFamily });
 						return;
 					}
 					let starter = manager.#runningStarter;
@@ -1233,6 +1244,7 @@ export class LiveContextManager {
 						if (record.host === true) {
 							manager.#jobHost[manager.#jobDepth - 1] = manager.#enterHost();
 							manager.#runningHost = true;
+							manager.#runningHostFamily = record.family;
 						}
 						// A reaction of a promise counted toward a load's generation counts toward the same generation (see init).
 						manager.#countingGeneration = record.generation ?? null;
@@ -1245,6 +1257,7 @@ export class LiveContextManager {
 				after() {
 					manager.#runningStarter = null;
 					manager.#runningHost = false;
+					manager.#runningHostFamily = null;
 					if (manager.#jobDepth > 0) {
 						const host = manager.#jobHost[manager.#jobDepth - 1];
 						if (host !== null && host !== undefined) {
@@ -1299,6 +1312,7 @@ export class LiveContextManager {
 		this.#jobReopened.length = 0;
 		this.#jobHost.length = 0;
 		this.#runningHost = false;
+		this.#runningHostFamily = null;
 		stop();
 	}
 
@@ -1664,7 +1678,7 @@ export class LiveContextManager {
 		}
 
 		const suspended = this.#suspendedFor(store);
-		if (SetMethods.size(suspended) === 0) return this.#baselineIdentity(store);
+		if (SetMethods.size(suspended) === 0) return this.#restingIdentity(store);
 		// A suspended call's own caller is the one recorded when it entered: the store's caller field is
 		// restored in settle order too, so once calls overlap it can name another call's caller.
 		//
@@ -1720,7 +1734,29 @@ export class LiveContextManager {
 		// suspended call's own. The host answer stands for who calls in (#601); the marker says the
 		// calls are in flight, so a read of `self` under this identity is refused rather than handed
 		// the host's exemption (#726).
-		return { ...this.#baselineIdentity(store), callsInFlight: true };
+		const resting = this.#restingIdentity(store);
+		return resting.currentWrapper ? resting : { ...resting, callsInFlight: true };
+	}
+
+	/**
+	 * The identity of the code running in a store's resting flow (see {@link LiveContextManager#baselineIdentity}), held
+	 * to the module call that started the promise job running now (see {@link LiveContextManager#runningFlowStarter})
+	 * where the resting flow is the host's: code a module's call ran that picks up after its own `await` once the call
+	 * has returned (a host async function the call awaited, #1782) is still that call's, as the async runtime's store
+	 * carries it. A host function a module's code calls runs only as far as both are allowed (#726), after its `await`s
+	 * as before them.
+	 * @param {object} store - Instance context store.
+	 * @returns {{currentWrapper: object|null, callerWrapper: object, ceiling?: object, callerCeiling?: object, unresolved?: boolean}} The identity.
+	 * @private
+	 */
+	#restingIdentity(store) {
+		const baseline = this.#baselineIdentity(store);
+		if (baseline.currentWrapper || baseline.unresolved) return baseline;
+		const starter = this.#runningStarter;
+		const wrapper = starter?.wrapper;
+		if (!wrapper || !WeakSetMethods.has(trustedRootOwn.genuineWrappers, wrapper) || wrapper.____slothlet !== store.slothlet)
+			return baseline;
+		return this.#recordIdentity(starter, store.callerWrapper, store.callerCeiling);
 	}
 
 	/**
@@ -3072,6 +3108,24 @@ export class LiveContextManager {
 		}
 		scope.swapped = true;
 		this.#applyScopeState(scope, "before");
+	}
+
+	/**
+	 * Whether the code running now is the host's own (see `hostCodeRunning` in `handlers/frame-placement`), for the
+	 * instance a scope or a promise job carries the host's standing for: a promise only that code makes carries the
+	 * standing on (see {@link LiveContextManager#holdFlowHooks}). False when the stack cannot be read in full.
+	 * @param {string|null} family - The instance (null when the scope names none: then false).
+	 * @returns {boolean} True for the host's own code.
+	 * @private
+	 */
+	#hostCodeNow(family) {
+		const telling = this.#tellingScope;
+		this.#tellingScope = true;
+		try {
+			return hostCodeRunning(family);
+		} finally {
+			this.#tellingScope = telling;
+		}
 	}
 
 	/**
