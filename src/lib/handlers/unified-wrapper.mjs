@@ -723,7 +723,7 @@ var M;
 /** Bindings of the layers this file's own code uses, taken from the method table when the chain is registered. */
 let isPrototypeHandle,
 	isModuleProxy,
-	isModuleStandIn,
+	standInOriginal,
 	RUN_VIEWS,
 	HOST_FRONTS,
 	SELF_MEMBER_VIEWS,
@@ -1327,7 +1327,7 @@ class UnifiedWrapper extends TrapsLayer(
 			isSlothletValue = methods.is.slothletValue;
 			FRAMEWORK_VIEW_TARGETS = methods.rules.FRAMEWORK_VIEW_TARGETS;
 			isModuleProxy = methods.is.moduleProxy;
-			isModuleStandIn = methods.is.moduleStandIn;
+			standInOriginal = methods.is.standInOriginal;
 			prototypeChain = methods.prototype.chain;
 			isPosition = methods.is.position;
 			elementAt = methods.nodes.elementAt;
@@ -1898,7 +1898,11 @@ function frontsModuleCode(value) {
 	// reads it. The unwrap is a WeakMap lookup that leaves any other value as it is.
 	if (isCompositionLayer(fronted)) fronted = layerUnderlying(fronted);
 	fronted = runtime_unwrapClassInstance(fronted);
-	return isModuleProxy(fronted) || isModuleStandIn(fronted);
+	if (isModuleProxy(fronted)) return true;
+	// A stand-in fronts module code only when what it was made of does: a stand-in of a plain
+	// instance (permissions on hand one out for a module's class instance) runs none of it.
+	const made = standInOriginal(fronted);
+	return made !== undefined && made !== fronted && frontsModuleCode(made);
 }
 
 /**

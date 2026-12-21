@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T21:44:50-08:00 (1797745490)
+ *	@Last modified time: 2026-12-20T20:50:07-08:00 (1797828607)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1881,6 +1881,20 @@ function isSlothletValue(value) {
 function isModuleStandIn(value) {
 	const underlying = isCompositionLayer(value) ? layerUnderlying(value) : value;
 	return util.types.isProxy(underlying) && (WeakMapMethods.has(STAND_IN_RECORDS, underlying) || runtime_isWrappedClassInstance(underlying));
+}
+
+/**
+ * The value a stand-in was made of, directly or behind a composition layer, or `undefined` when the value is no
+ * stand-in. A stand-in made of a value with no Proxy behind it, a plain class instance above all, runs none of a
+ * module's code when it is listed, so a caller decides from what this returns.
+ * @param {*} value - The value.
+ * @returns {*} What the stand-in was made of, or undefined.
+ * @private
+ */
+function standInOriginal(value) {
+	const underlying = isCompositionLayer(value) ? layerUnderlying(value) : value;
+	if (value === null || (typeof value !== "object" && typeof value !== "function") || !util.types.isProxy(underlying)) return undefined;
+	return WeakMapMethods.get(STAND_IN_RECORDS, underlying)?.original;
 }
 
 /**
@@ -3766,6 +3780,7 @@ export function ValuesLayer(Base) {
 					sharedValue: isSharedValue,
 					slothletValue: isSlothletValue,
 					moduleStandIn: isModuleStandIn,
+					standInOriginal,
 					moduleProxy: isModuleProxy,
 					moduleProxyRoute,
 					builtinFunction: isBuiltinFunction,

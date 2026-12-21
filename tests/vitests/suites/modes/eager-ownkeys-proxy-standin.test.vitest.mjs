@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T13:55:28-08:00 (1797717328)
+ *	@Last modified time: 2026-12-20T20:53:25-08:00 (1797828805)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -99,6 +99,7 @@ describe("A wrapped class instance fronting its constructor's Proxy", () => {
 		await api.slothlet.api.add("ns.inner.sub", { exports: { ok: () => "ok" } }, { id: "m1" });
 		await api.slothlet.api.remove("m1");
 		const ns = await api.ns;
+		expect(ns.inner).toBeDefined();
 		expect(ns.inner.sub).toBeUndefined();
 		const factory = await api.factory;
 		expect(factory.state.ownKeys).toBe(0);
