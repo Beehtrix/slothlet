@@ -5173,7 +5173,10 @@ function releaseModuleLoads(slothlet) {
 	const loads = WeakMapMethods.get(MODULE_LOADS, slothlet);
 	if (loads === undefined) return;
 	WeakMapMethods.delete(MODULE_LOADS, slothlet);
-	for (const bucket of mapValues(loads)) for (const release of setValues(bucket)) release();
+	for (let ofIndex = 0, ofList = mapValues(loads); ofIndex < ofList.length; ofIndex++) {
+		const bucket = ofList[ofIndex];
+		for (const release of setValues(bucket)) release();
+	}
 }
 
 /**
@@ -5869,8 +5872,8 @@ const PLACEMENT_STAMP = { sum: 0, bits: 0 };
 function placementStamp() {
 	let sum = placementEpoch;
 	let bits = 1;
-	for (const reference of mapValues(LIVE_INSTANCES)) {
-		const slothlet = WeakRefMethods.deref(reference);
+	for (let ofIndex = 0, ofList = mapValues(LIVE_INSTANCES); ofIndex < ofList.length; ofIndex++) {
+		const slothlet = WeakRefMethods.deref(ofList[ofIndex]);
 		if (!slothlet) {
 			sum++;
 			continue;
@@ -6311,8 +6314,8 @@ function onlyHostCode(skip) {
 	const sites = readSitesFrom(skip);
 	if (sites === null) return false;
 	placementStamp();
-	for (const reference of mapValues(LIVE_INSTANCES)) {
-		const slothlet = WeakRefMethods.deref(reference);
+	for (let ofIndex = 0, ofList = mapValues(LIVE_INSTANCES); ofIndex < ofList.length; ofIndex++) {
+		const slothlet = WeakRefMethods.deref(ofList[ofIndex]);
 		if (!slothlet) continue;
 		const instanceID = slothlet.instanceID;
 		const files = runtime_siteMemo(instanceID);
