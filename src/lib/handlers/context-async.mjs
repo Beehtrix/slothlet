@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
+ *	@Last modified time: 2026-12-20T10:43:49-08:00 (1797792229)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1491,13 +1491,6 @@ export class AsyncContextManager {
 	#permissionInstances = 0;
 
 	/**
-	 * What the scope of a resource was told to be in the stretch of synchronous code it was entered for: the stretch, the
-	 * scope, and the stand-in the jobs made there are marked with (null for none).
-	 * @type {{stretch: number, scope: object|null, view: object|null}}
-	 */
-	#scopeTold = { stretch: -1, scope: null, view: null };
-
-	/**
 	 * What the last stretch told at a resource's making was told: its count, the store running, and the stand-in store
 	 * (or the store itself, for the flow's code).
 	 * @type {{stretch: number, store: object, active: object|undefined}|null}
@@ -2680,16 +2673,6 @@ export class AsyncContextManager {
 		if (scope === resource || AsyncResource === null || WeakSetMethods.has(MICROTASKS, scope) || !inheritsFrom(scope, AsyncResource))
 			return;
 		if (isScopeResource(resource)) return;
-		// Told once per scope and stretch of synchronous code: what every resource made there is marked with.
-		const told = this.#scopeTold;
-		if (told.stretch === this.#stretch && told.scope === scope) {
-			if (told.view !== null) {
-				WeakMapMethods.set(OUTSIDE_JOBS, resource, told.view);
-				this.#jobsMarked = true;
-			}
-			return;
-		}
-		this.#scopeTold = { stretch: this.#stretch, scope, view: null };
 		// Nothing of an instance's or a package's on the stack: the host's own code made it, and its job is the host's.
 		if (onlyHostCode()) {
 			// What it hands Node is still a job's the code that started the job it runs in started (a host listener a module's
@@ -2697,7 +2680,6 @@ export class AsyncContextManager {
 			const starter = this.#jobStack.length === 0 ? undefined : this.#jobStarter();
 			if (starter !== undefined) {
 				WeakMapMethods.set(OUTSIDE_JOBS, resource, starter);
-				this.#scopeTold.view = starter;
 				this.#jobsMarked = true;
 			}
 			return;
@@ -2723,7 +2705,6 @@ export class AsyncContextManager {
 				}
 				if (view !== null && view !== undefined) {
 					WeakMapMethods.set(OUTSIDE_JOBS, resource, view);
-					this.#scopeTold.view = view;
 					this.#jobsMarked = true;
 					return;
 				}
