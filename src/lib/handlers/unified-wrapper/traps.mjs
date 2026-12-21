@@ -2748,6 +2748,7 @@ export function TrapsLayer(Base) {
 							// a built-in's (a Map's `get`) is the language's, not the module's.
 							enforceCodeMember(wrapper, layerMethodOriginal(proxied) ?? proxied, kept);
 							wrapper.___checkpointCodeHandout(proxied);
+							enforceReadGate(wrapper, prop, proxied, kept, access);
 							return proxied;
 						}
 
@@ -2841,7 +2842,9 @@ export function TrapsLayer(Base) {
 
 						// If ____impl is already set and is a custom proxy, delegate even during inFlight.
 						if (wrapperInternal.impl && typeof wrapperInternal.impl === "object" && util.types.isProxy(wrapperInternal.impl)) {
-							return wrapper.___readImplMember(prop);
+							const proxied = wrapper.___readImplMember(prop);
+							enforceReadGate(wrapper, prop, proxied, kept, access);
+							return proxied;
 						}
 						return wrapper.___createWaitingProxy([prop]);
 					}
@@ -2857,7 +2860,9 @@ export function TrapsLayer(Base) {
 						// Return the value directly - don't wrap it
 						// This preserves custom proxy behavior for array access, computed properties, etc.
 						// A module's own Proxy answers as that module, whoever reads it (#597).
-						return wrapper.___readImplMember(prop);
+						const proxied = wrapper.___readImplMember(prop);
+						enforceReadGate(wrapper, prop, proxied, kept, access);
+						return proxied;
 					}
 
 					// Check if the property exists on impl before caching
