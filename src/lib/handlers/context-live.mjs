@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T08:43:35-08:00 (1797785015)
+ *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -274,6 +274,16 @@ class HostCallback {
  */
 function isHostEntry(entry) {
 	return entry === HOST_ENTRY || inheritsFrom(entry, HostCallback);
+}
+
+/**
+ * The record of the module call that set a host callback off, when a module's call did (see {@link HostCallback}).
+ * @param {*} entry - An entry of a store's synchronously entered stack.
+ * @returns {object|null} The record, or null for any other entry and for a callback the host itself set off.
+ * @private
+ */
+function startedBy(entry) {
+	return inheritsFrom(entry, HostCallback) && entry.by ? entry.by : null;
 }
 
 /**
@@ -1174,7 +1184,7 @@ export class LiveContextManager {
 					if (host && manager.#syncDepth > 0 && flow !== null) {
 						const entered = MapMethods.get(manager.instances, flow)?.__enteredCalls;
 						const top = entered?.[entered.length - 1];
-						if (top !== undefined && !isHostEntry(top)) host = false;
+						if (top !== undefined && (!isHostEntry(top) || startedBy(top) !== null)) host = false;
 					}
 					const hostFamily = hostScope ? scope.family : manager.#runningHostFamily;
 					// A run() / scope() flow's promise holds the flow's store, so a job of it can still run there once the
@@ -1229,7 +1239,9 @@ export class LiveContextManager {
 					if (manager.#syncDepth > 0) {
 						const entered = MapMethods.get(manager.instances, flow)?.__enteredCalls;
 						const top = entered?.[entered.length - 1];
-						if (isHostEntry(top) || top === UNATTRIBUTED_ENTRY) starter = null;
+						const by = startedBy(top);
+						if (by !== null) starter = by.wrapper ? by : null;
+						else if (isHostEntry(top) || top === UNATTRIBUTED_ENTRY) starter = null;
 						else if (top?.wrapper) starter = top;
 					}
 					if (starter) {
@@ -2044,8 +2056,15 @@ export class LiveContextManager {
 			return { wrapper: identity.currentWrapper, ceiling: identity.ceiling ?? null, inFlight };
 		}
 		for (let index = entered.length - 1; index >= 0; index--) {
-			if (isHostEntry(entered[index])) return { wrapper: null, inFlight };
+			// A host callback a module's call set off registers as that call: what its code starts runs as far as the call may.
+			const by = startedBy(entered[index]);
+			if (by === null && isHostEntry(entered[index])) return { wrapper: null, inFlight };
 			if (entered[index] === UNATTRIBUTED_ENTRY) return { wrapper: null, inFlight, ambiguous: true };
+			if (by !== null) {
+				const identity = this.#recordIdentity(by, null, null);
+				if (identity.unresolved) return { wrapper: null, inFlight, ambiguous: true };
+				return { wrapper: by.wrapper, ceiling: identity.ceiling ?? null, inFlight };
+			}
 			if (entered[index]) {
 				// Code a caller handed the entered call registers as that caller, under the call's ceiling (#597): the call
 				// executing is what the registration belongs to, whoever wrote the code that registers — a then getter the
@@ -3143,6 +3162,29 @@ export class LiveContextManager {
 	}
 
 	/**
+	 * The record of the module call that was running synchronously where a resource's scope was entered, below the pin the
+	 * scope put in place (see {@link LiveContextManager#scopeOf}): the call whose pinned timer or listener runs the scope.
+	 * Null where the host runs it (or nothing does).
+	 * @param {object} scope - The scope.
+	 * @returns {object|null} The record.
+	 * @private
+	 */
+	#callBelowScope(scope) {
+		for (let at = 0; at < scope.touched.length; at++) {
+			const touched = scope.touched[at];
+			if (touched.store.instanceID !== scope.family) continue;
+			const entered = touched.before.entered;
+			for (let index = entered.length - 1; index >= 0; index--) {
+				const entry = entered[index];
+				if (!entry) continue;
+				if (entry === HOST_ENTRY || entry === UNATTRIBUTED_ENTRY) return null;
+				return inheritsFrom(entry, HostCallback) ? entry.by : entry;
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * Tell the innermost resource scope by the code running in it, once that code reads anything (see
 	 * {@link LiveContextManager#pinScope}): code of anyone but the module the scope was pinned to takes the pin back
 	 * out, so it and the rest of the scope's synchronous code run as whatever was running where the resource was used.
@@ -3176,7 +3218,10 @@ export class LiveContextManager {
 		}
 		if (host) {
 			scope.own = true;
-			scope.host = this.#enterHost();
+			// A module's pinned timer or listener the resource's scope runs inside started this code: it keeps that call's
+			// identity, as a host listener a module's call set off does (see {@link HostCallback}).
+			const by = this.#callBelowScope(scope);
+			scope.host = this.#enterHost(by === null ? HOST_ENTRY : new HostCallback(by));
 			return;
 		}
 		// Put in place by the scope's own code: the pin stands for everything else, as for any callback.

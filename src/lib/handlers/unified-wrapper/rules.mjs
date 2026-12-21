@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T08:43:35-08:00 (1797785015)
+ *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1553,8 +1553,7 @@ function hostRunDefiner(slothlet, unaccounted = false, resolved = null, held = r
 	// Code of a file several running instances hold, with nothing naming which of them is running, or code at a file of
 	// theirs running in a script that is not the file's: it names some module's file, so it is not run as the host's.
 	if (definer?.shared || definer?.foreign) {
-		// The async runtime's store names the call such code runs in; with none it keeps the standing it has.
-		if (contextManager.carriesFlowCaller !== false) return null;
+		// Nothing says which module's code it is, on either runtime: it is refused, not run as the host.
 		throw new SlothletError("PERMISSION_DENIED", { caller: null, target: segmentsOf("self") });
 	}
 	const leaf = definer?.wrapper;

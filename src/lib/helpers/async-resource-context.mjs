@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T08:43:35-08:00 (1797785015)
+ *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -316,7 +316,7 @@ export function isResourcePatch(value) {
  * The source text of each override of `runInAsyncScope()` or `bind()` found on the prototype chain of an
  * `AsyncResource` below Node's own `AsyncResource.prototype` (a subclass's, see {@link noteScopeOverrides}), by name.
  * The frame walk tells a frame of such an override by its place in its source (see `runtime_isScopeOverride` in
- * `handlers/frame-placement`): a function of the same name anywhere else is not one. Capped: a process that makes
+ * `handlers/frame-placement`): a function of the same name with a different source is not one (an identical copy cannot be told apart). Capped: a process that makes
  * unboundedly many classes with distinct overrides starts over.
  * @type {{runInAsyncScope: Set<string>, bind: Set<string>}}
  * @private

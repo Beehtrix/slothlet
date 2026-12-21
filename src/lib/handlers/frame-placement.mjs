@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T08:43:35-08:00 (1797785015)
+ *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5651,8 +5651,9 @@ const SCOPE_OVERRIDE_PLACES = new Map();
  * Whether a module's frame runs an override of `runInAsyncScope()` or `bind()` that an `AsyncResource` of a subclass
  * resolves the name to (see `noteScopeOverrides` in `helpers/async-resource-context`), told by the frame's place in
  * its source, not by its name: the function the frame runs in starts where the text of such an override sits in the
- * source, and the frame runs inside that text. A function of the same name anywhere else (put on a host object, held
- * as a resource's own property, a method of a class that is no resource's) is not one.
+ * source, and the frame runs inside that text. A function of the same name whose source sits elsewhere (a different
+ * body, a method of a class that is no resource's) is not one. A function with exactly the same text, put on a host
+ * object or written twice in the file, cannot be told from the override by the frame alone and is taken as one.
  * @param {object} frame - A frame of a module's code.
  * @returns {boolean} True for such an override's frame.
  * @private
@@ -6096,6 +6097,57 @@ function scopeEnteredByCode() {
 	/* v8 ignore if */
 	if (read === null) return true;
 	return read.value !== 0;
+}
+
+/**
+ * Whether every frame of the stack is the host's plain code: no frame is a file an instance built a leaf from or loaded as
+ * its own (a tagged import, a CommonJS file), a package's file, or evaluated code. The names of the files alone are
+ * read, with none of the placement a full read does, so a stack of the host's own code is told at a fraction of that
+ * cost. False whenever a frame cannot be told that way (a frame with no file, a stack longer than the capture), where
+ * the full read decides.
+ * @returns {boolean} True when nothing but the host's code (and slothlet's and Node's own) is on the stack.
+ * @internal
+ */
+function onlyHostCode() {
+	const read = readStack(stackSites, { limit: NEAR_FRAMES, skip: onlyHostCode });
+	const sites = read !== null && "value" in read ? read.value : null;
+	if (!Arrays.isArray(sites) || sites.length >= NEAR_FRAMES) return false;
+	const slothlets = [];
+	for (let ofIndex = 0, ofList = mapValues(LIVE_INSTANCES); ofIndex < ofList.length; ofIndex++) {
+		const slothlet = WeakRefMethods.deref(ofList[ofIndex]);
+		if (slothlet) listPush(slothlets, slothlet);
+	}
+	for (let index = 0; index < sites.length; index++) {
+		const site = sites[index];
+		const fileName = site.getFileName?.();
+		if (typeof fileName !== "string" || fileName === "") return false;
+		if (StringMethods.startsWith(fileName, "node:")) continue;
+		const path = runtime_loadedPath(site);
+		if (path === null) return false;
+		if (isFrameworkPath(path)) continue;
+		if (runtime_frameInstanceTag(fileName) !== null || StringMethods.includes(path, "/node_modules/")) return false;
+		for (let at = 0; at < slothlets.length; at++) {
+			const slothlet = slothlets[at];
+			if (runtime_leavesAtFile(slothlet, path, null, null).length || SetMethods.has(runtime_commonJSLocations(slothlet.instanceID), path))
+				return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Whether the async resource being made now is the one Node makes for a `queueMicrotask()` callback: Node's own code
+ * makes it, below the call that queued the callback. A type string says nothing, as any code can pass `"Microtask"` as
+ * the type of a resource of its own.
+ * @returns {boolean} True for Node's own microtask resource; false for any other, and where the stack cannot be read.
+ * @internal
+ */
+function microtaskMadeByNode() {
+	const read = readStack(stackSites, { limit: 8, skip: microtaskMadeByNode });
+	const sites = read !== null && "value" in read ? read.value : null;
+	if (!Arrays.isArray(sites)) return false;
+	for (let index = 0; index < sites.length; index++) if (sites[index].getFileName?.() === "node:internal/process/task_queues") return true;
+	return false;
 }
 
 /**
@@ -7967,6 +8019,8 @@ export function internals(consumer) {
 		hostCodeRunning,
 		hostCodeStart,
 		makingLeaf,
+		microtaskMadeByNode,
+		onlyHostCode,
 		readNearStack,
 		outerCallerCeiling,
 		ownReceiver,

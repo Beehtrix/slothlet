@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T08:43:34-08:00 (1797785014)
+ *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -143,6 +143,8 @@ const {
 	hostCodeRunning,
 	hostCodeStart,
 	makingLeaf,
+	microtaskMadeByNode,
+	onlyHostCode,
 	ownReceiver,
 	resolveSupplier,
 	runningOutsideFlow,
@@ -1483,6 +1485,19 @@ export class AsyncContextManager {
 	#stretch = 0;
 
 	/**
+	 * How many instances with permissions on this manager holds (see {@link AsyncContextManager#markScopeJob}).
+	 * @type {number}
+	 */
+	#permissionInstances = 0;
+
+	/**
+	 * What the scope of a resource was told to be in the stretch of synchronous code it was entered for: the stretch, the
+	 * scope, and the stand-in the jobs made there are marked with (null for none).
+	 * @type {{stretch: number, scope: object|null, view: object|null}}
+	 */
+	#scopeTold = { stretch: -1, scope: null, view: null };
+
+	/**
 	 * What the last stretch told at a resource's making was told: its count, the store running, and the stand-in store
 	 * (or the store itself, for the flow's code).
 	 * @type {{stretch: number, store: object, active: object|undefined}|null}
@@ -2013,9 +2028,11 @@ export class AsyncContextManager {
 	#jobMade(resource, type) {
 		try {
 			if (this.store === null) return;
-			// A resource of a subclass: its overrides of `runInAsyncScope()` and `bind()` are noted, so their frames are told
-			// apart from functions that only share the names (see `runtime_isScopeOverride` in `handlers/frame-placement`).
-			if (type === "Microtask") WeakSetMethods.add(MICROTASKS, resource);
+			// Node's own resource for a `queueMicrotask()` callback, told by what makes it: the type is a string any code can
+			// pass. Any other resource of a subclass has its overrides of `runInAsyncScope()` and `bind()` noted, so their
+			// frames are told apart from functions that only share the names (see `runtime_isScopeOverride` in
+			// `handlers/frame-placement`).
+			if (type === "Microtask" && microtaskMadeByNode()) WeakSetMethods.add(MICROTASKS, resource);
 			else if (type !== "PROMISE" && isScopeResource(resource)) noteScopeOverrides(resource);
 			const store = this.store.getStore();
 			// Inside a job such code made, what it makes in the flow it stood outside of (or in its stand-in) is its too;
@@ -2044,9 +2061,9 @@ export class AsyncContextManager {
 			// Recorded for the resource's own callback: the store it is made in, or a scope anyone can enter.
 			if (type === "PROMISE") new PromiseFlow(resource, store);
 			else {
-				const scope = type !== "Microtask" && AsyncResource !== null && inheritsFrom(resource, AsyncResource);
+				const scope = !WeakSetMethods.has(MICROTASKS, resource) && AsyncResource !== null && inheritsFrom(resource, AsyncResource);
 				WeakMapMethods.set(MADE_IN, resource, scope ? this.#scopeRecord(store) : store);
-				if (MapMethods.has(JOB_SLOTS, type)) {
+				if (MapMethods.has(JOB_SLOTS, type) && (type !== "Microtask" || WeakSetMethods.has(MICROTASKS, resource))) {
 					const slot = MapMethods.get(JOB_SLOTS, type);
 					WeakMapMethods.set(JOB_CALLBACK, resource, { slot, fn: slot === null ? null : resource[slot], entries: 0 });
 				}
@@ -2387,7 +2404,7 @@ export class AsyncContextManager {
 		// A job a module's code handed Node set the host's code off (a timer of the module's running a host emitter's
 		// `emit()`): the module started it, so the flow stays the module's.
 		const starter = this.#jobStarter();
-		if (starter !== undefined) return starter.currentWrapper === store.currentWrapper ? undefined : starter;
+		if (starter !== undefined) return starter;
 		const view = this.#hostView(store, this.#madeBy(store, resource));
 		// What the host's code hands Node in the scope (a timer, a listener's flow) stays the host's in the flow.
 		this.#adopt(view);
@@ -2624,7 +2641,9 @@ export class AsyncContextManager {
 	#markViewJob(resource, view) {
 		const flow = view[FLOW_OF];
 		if (flow === undefined || flow === null || typeof flow !== "object" || isScopeResource(resource)) return;
-		if (this.#hostStart(storeInstanceID(flow)) !== true) WeakMapMethods.set(VIEW_JOBS, resource, view);
+		// The host's own code made it: its job is the host's, unless the host's code runs as a leaf's here (host code that leaf's
+		// code started, see HOST_CALLED), whose later work that leaf started too.
+		if (view[HOST_CALLED] === true || this.#hostStart(storeInstanceID(flow)) !== true) WeakMapMethods.set(VIEW_JOBS, resource, view);
 	}
 
 	/**
@@ -2653,9 +2672,36 @@ export class AsyncContextManager {
 	 * @private
 	 */
 	#markScopeJob(resource) {
-		if (MapMethods.size(this.instances) === 0) return;
+		// Only an instance with permissions on has an identity to refuse a stand-in's code (and the stack reads below cost more
+		// than the promise they are for).
+		if (this.#permissionInstances === 0) return;
 		const scope = executionAsyncResource?.();
-		if (scope === resource || AsyncResource === null || !inheritsFrom(scope, AsyncResource) || isScopeResource(resource)) return;
+		// Node's own resource for a `queueMicrotask()` callback is no scope any code holds.
+		if (scope === resource || AsyncResource === null || WeakSetMethods.has(MICROTASKS, scope) || !inheritsFrom(scope, AsyncResource))
+			return;
+		if (isScopeResource(resource)) return;
+		// Told once per scope and stretch of synchronous code: what every resource made there is marked with.
+		const told = this.#scopeTold;
+		if (told.stretch === this.#stretch && told.scope === scope) {
+			if (told.view !== null) {
+				WeakMapMethods.set(OUTSIDE_JOBS, resource, told.view);
+				this.#jobsMarked = true;
+			}
+			return;
+		}
+		this.#scopeTold = { stretch: this.#stretch, scope, view: null };
+		// Nothing of an instance's or a package's on the stack: the host's own code made it, and its job is the host's.
+		if (onlyHostCode()) {
+			// What it hands Node is still a job's the code that started the job it runs in started (a host listener a module's
+			// timer fires).
+			const starter = this.#jobStack.length === 0 ? undefined : this.#jobStarter();
+			if (starter !== undefined) {
+				WeakMapMethods.set(OUTSIDE_JOBS, resource, starter);
+				this.#scopeTold.view = starter;
+				this.#jobsMarked = true;
+			}
+			return;
+		}
 		this.#telling = true;
 		try {
 			for (let ofIndex = 0, ofList = mapEntriesToArray(this.instances); ofIndex < ofList.length; ofIndex++) {
@@ -2666,10 +2712,18 @@ export class AsyncContextManager {
 				if (leaf !== null) view = this.outsideView(base, instanceID, leaf, false, false);
 				else {
 					const started = hostCodeStart(instanceID);
-					if (started !== true && started.caller !== null) view = this.outsideView(base, instanceID, started.caller, false, true);
+					if (started !== true) {
+						if (started.caller !== null) view = this.outsideView(base, instanceID, started.caller, false, true);
+					} else {
+						// The host's own code, in a scope a module's job entered (a host listener a module's timer fires): what it
+						// hands Node is that module's too, as the job it runs in is.
+						const starter = this.#jobStarter();
+						if (starter !== undefined && storeInstanceID(starter) === instanceID) view = starter;
+					}
 				}
 				if (view !== null && view !== undefined) {
 					WeakMapMethods.set(OUTSIDE_JOBS, resource, view);
+					this.#scopeTold.view = view;
 					this.#jobsMarked = true;
 					return;
 				}
@@ -2939,6 +2993,15 @@ export class AsyncContextManager {
 			}
 		);
 		MapMethods.set(this.instances, instanceID, store);
+		// Told apart from instances with permissions off, which have no identity to refuse (see markScopeJob).
+		const permissions = config?.permissions;
+		if (
+			permissions &&
+			(permissions.mode === undefined || permissions.mode === true || permissions.mode === "on" || permissions.mode === "strict")
+		) {
+			store.__countsPermissions = true;
+			this.#permissionInstances++;
+		}
 		// In every permission mode the jobs code that entered a flow by itself makes there are told apart for as long as
 		// the instance lives (see holdJobHook): a `run()` / `scope()` is isolated whether permissions are on or not.
 		this.holdJobHook();
@@ -3835,6 +3898,10 @@ export class AsyncContextManager {
 			if (store[OUTSIDE_FLOW] === true) return { currentWrapper: null, unresolved: true, unaccounted: true };
 			return { currentWrapper: store.currentWrapper, ceiling: store.currentCeiling ?? undefined };
 		}
+		// The host's code a module's code started (the stand-in {@link HOST_CALLED} marks): the frames were read when the stand-in
+		// was told, and the code runs as far as that leaf may, whatever the stack says now (a job of the leaf's, with no
+		// frame of the leaf's below it).
+		if (store[HOST_CALLED] === true) return { currentWrapper: record.wrapper, ceiling: record.ceiling ?? undefined };
 		const supplier = resolveSupplier(record);
 		// Code no call accounts for: no caller, and unresolved, so only a node a module kept can settle it, as that
 		// module (#597, #661), as the live manager answers it.
@@ -3946,6 +4013,10 @@ export class AsyncContextManager {
 		store.self = {};
 		store.context = {};
 
+		if (store.__countsPermissions === true) {
+			store.__countsPermissions = false;
+			this.#permissionInstances--;
+		}
 		// Remove from instances map
 		MapMethods.delete(this.instances, instanceID);
 		forgetInstanceWeakly(store);
