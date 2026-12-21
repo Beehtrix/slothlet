@@ -33,24 +33,20 @@ export const big = Object.fromEntries(Array.from({ length: 1000 }, (_, index) =>
 /** An object no row's write touches. */
 export const other = { o: 1 };
 
-/** The reads the counting accessors saw: one entry per read, holding the object it ran on. */
-const readsLog = [];
+/** A node two readers write and serialize, one of them denied one of its members. */
+export const shared = { x: 7, secret: "s" };
 
-/** An object whose members count the reads made of them. */
-export const gated = {
-	get a() {
-		readsLog.push(this);
-		return 1;
-	},
-	get b() {
-		readsLog.push(this);
-		return 2;
-	}
+/** A node holding a Proxy whose only key exists in its traps alone. */
+export const trapped = {
+	p: new Proxy(
+		{},
+		{
+			ownKeys: () => ["g"],
+			getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
+			get: () => 5
+		}
+	)
 };
 
-/** The reads the counting accessors saw since the last check; checking clears them. */
-export const reads = () => {
-	const seen = readsLog.slice();
-	readsLog.length = 0;
-	return seen;
-};
+/** A node with an own `__proto__` key, as JSON.parse makes one. */
+export const proto = JSON.parse('{"__proto__":{"x":1},"a":1}');

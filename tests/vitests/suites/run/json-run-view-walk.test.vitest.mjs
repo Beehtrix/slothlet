@@ -19,9 +19,11 @@
  * @description
  * A `toJSON` the run wrote is the node's answer, a class instance member serializes through its prototype's `toJSON`,
  * a nested run shows what the run it was opened in wrote as well as its own, a node holding itself throws a
- * `TypeError`, a member the reader may not read is left out, a run that changed nothing at the node serializes it
- * without reading a member of it through the view, and one that wrote at it reads each member once. The expected
- * values are plain JavaScript's on the same data.
+ * `TypeError`, a member the reader may not read is left out, and a result one reader keeps is never refilled by the
+ * next reader's, the next run's or the next call's walk (#1441). A run that changed nothing at the node answers it
+ * without reading a member of it, and one that wrote at it is answered once per member, counted by the walk itself.
+ * A Proxy member whose keys exist only in its traps, and an own `__proto__` key, serialize as plain JS does. The
+ * expected values are plain JavaScript's on the same data.
  *
  * Fixture: `api_tests/api_test_run_json_walk`.
  * @module tests/vitests/suites/run/json-run-view-walk
@@ -30,6 +32,7 @@
 import path from "node:path";
 import { describe, it, expect, afterEach } from "vitest";
 import slothlet from "@cldmv/slothlet";
+import { ____jsonWalkReads } from "#helpers/json-walk-reads";
 
 const BASE = path.resolve("api_tests/api_test_run_json_walk/api");
 
@@ -127,32 +130,106 @@ describe.each(CONFIGS)("JSON.stringify of a node in a run ($mode, $runtime, deny
 		expect(got).toBe("TypeError");
 	});
 
-	it(
-		"R: a run that changed nothing at a node reads no member of it through the view, and one that wrote at it reads each member once",
-		{ timeout: 120000 },
-		async () => {
-			const api = await build();
-			// A run that wrote at the node: the walk reads every member through the view, once each.
-			const wrote = await api.slothlet.context.run({}, async () => {
-				await api.user.put("gated", "w", 1);
-				return api.user.dump("gated");
-			});
-			const written = await api.data.reads();
-			// A run that changed nothing at the node: the node's own serializer answers. Its reads are one per member too,
-			// but not one of them goes through the view the written walk read through.
-			const kept = await api.slothlet.context.run({}, async () => {
-				// A write elsewhere leaves the node as it was.
-				await api.user.put("other", "p", 1);
-				return api.user.dump("gated");
-			});
-			const untouched = await api.data.reads();
-			const view = written[0];
-			expect(wrote).toBe(JSON.stringify({ a: 1, b: 2, w: 1 }));
-			expect(kept).toBe(JSON.stringify({ a: 1, b: 2 }));
-			expect(written.length).toBe(2);
-			expect(written.every((receiver) => receiver === view)).toBe(true);
-			expect(untouched.length).toBe(2);
-			expect(untouched.every((receiver) => receiver !== view)).toBe(true);
-		}
-	);
+	// The members one serialization answers for, counted by the walk itself: no timing.
+	const reads = async (fn) => {
+		const before = ____jsonWalkReads();
+		const result = await fn();
+		return { result, reads: ____jsonWalkReads() - before };
+	};
+	const entries = (count) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`k${index}`, index]));
+
+	it("R: a node the run changed nothing at or below reads no member of it", { timeout: 120000 }, async () => {
+		const api = await build();
+		const got = await api.slothlet.context.run({}, async () => {
+			// A write elsewhere leaves the node as it was.
+			await api.user.put("other", "p", 1);
+			return reads(() => api.user.dump("big"));
+		});
+		expect(got.reads).toBe(0);
+		expect(got.result).toBe(JSON.stringify(entries(1000)));
+	});
+
+	it("R: a node the run wrote a member of is answered once per member, the one it wrote included", { timeout: 120000 }, async () => {
+		const api = await build();
+		const got = await api.slothlet.context.run({}, async () => {
+			await api.user.put("big", "added", 1);
+			return reads(() => api.user.dump("big"));
+		});
+		expect(got.reads).toBe(1001);
+		expect(got.result).toBe(JSON.stringify({ ...entries(1000), added: 1 }));
+	});
+
+	it("R: a node the module kept is answered the same, untouched and written", { timeout: 120000 }, async () => {
+		const api = await build();
+		await api.user.keep("big");
+		const plain = entries(1000);
+		const untouched = await api.slothlet.context.run({}, async () => {
+			await api.user.put("other", "p", 1);
+			return reads(() => api.user.dumpKept());
+		});
+		expect(untouched.reads).toBe(0);
+		expect(untouched.result).toBe(JSON.stringify(plain));
+		const written = await api.slothlet.context.run({}, async () => {
+			await api.user.put("big", "added", 1);
+			return reads(() => api.user.dumpKept());
+		});
+		expect(written.reads).toBe(1001);
+		expect(written.result).toBe(JSON.stringify({ ...plain, added: 1 }));
+	});
+
+	// A result one reader keeps (#1441): a fresh result on every call, so what one call answered is never the next
+	// reader's, the next run's or the next call's walk.
+	it("R: a kept result across two readers, one denied a member, keeps its own answer", { timeout: 120000 }, async () => {
+		const api = await slothlet({
+			base: BASE,
+			mode,
+			runtime,
+			silent: true,
+			permissions: { policy: "allow", rules: [{ caller: "guest.**", target: "data.shared.secret", effect: "deny" }] }
+		});
+		opened.push(api);
+		const kept = await api.slothlet.context.run({}, () => api.guest.touch("g", 1));
+		await api.slothlet.context.run({}, () => api.user.touch("z", 1));
+		expect(JSON.stringify(kept)).toBe(JSON.stringify({ x: 7, g: 1 }));
+	});
+
+	it("R: a kept result across two runs keeps its own answer", { timeout: 120000 }, async () => {
+		const api = await build();
+		const kept = await api.slothlet.context.run({}, () => api.user.touch("g", 1));
+		await api.slothlet.context.run({}, () => api.user.touch("z", 1));
+		expect(JSON.stringify(kept)).toBe(JSON.stringify({ x: 7, secret: "s", g: 1 }));
+	});
+
+	it("R: a kept result across two calls in one run keeps its own answer", { timeout: 120000 }, async () => {
+		const api = await build();
+		const kept = await api.slothlet.context.run({}, () => api.user.twice("g", "z"));
+		expect(JSON.stringify(kept)).toBe(JSON.stringify({ x: 7, secret: "s", g: 1 }));
+	});
+
+	it("R: a kept result through a JSON.stringify replacer keeps its own answer", { timeout: 120000 }, async () => {
+		const api = await build();
+		const kept = await api.slothlet.context.run({}, () => api.user.replaced("g", "z"));
+		expect(JSON.stringify(kept)).toBe(JSON.stringify({ x: 7, secret: "s", g: 1 }));
+	});
+
+	it("R: a Proxy member whose keys exist only in its traps serializes as plain JS does", { timeout: 120000 }, async () => {
+		const api = await build();
+		const got = await api.slothlet.context.run({}, async () => {
+			const untouched = await api.user.dump("trapped");
+			await api.user.put("trapped", "z", 1);
+			return [untouched, await api.user.dump("trapped")];
+		});
+		const trapped = new Proxy(
+			{},
+			{ ownKeys: () => ["g"], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }), get: () => 5 }
+		);
+		expect(got[0]).toBe(JSON.stringify({ p: trapped }));
+		expect(got[1]).toBe(JSON.stringify({ p: trapped, z: 1 }));
+	});
+
+	it("R: a node with an own __proto__ key serializes the key as plain JS does", { timeout: 120000 }, async () => {
+		const api = await build();
+		const got = await api.slothlet.context.run({}, () => api.user.dump("proto"));
+		expect(got).toBe(JSON.stringify(JSON.parse('{"__proto__":{"x":1},"a":1}')));
+	});
 });

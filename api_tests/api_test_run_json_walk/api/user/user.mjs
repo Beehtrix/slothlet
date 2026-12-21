@@ -84,3 +84,69 @@ export const bench = async (path) => {
 	}
 	return best;
 };
+
+/**
+ * Write a member of the shared node and answer its JSON walk.
+ * @param {string} name - The member.
+ * @param {number} value - The value.
+ * @returns {Promise<object>} What the walk answered.
+ */
+export const touch = async (name, value) => {
+	const node = await at("shared");
+	node[name] = value;
+	return node.toJSON();
+};
+
+/**
+ * Write one member of the shared node, answer its JSON walk, write another and answer the walk again: the first
+ * walk's result is what a reader keeps, and the second call's answer is the next call's.
+ * @param {string} first - The first member.
+ * @param {string} second - The second member.
+ * @returns {Promise<object>} The first walk's result.
+ */
+export const twice = async (first, second) => {
+	const node = await at("shared");
+	node[first] = 1;
+	const kept = node.toJSON();
+	node[second] = 1;
+	node.toJSON();
+	return kept;
+};
+
+/**
+ * Write one member of the shared node, serialize it through a replacer that keeps the object it is handed, write
+ * another and answer the walk again.
+ * @param {string} first - The first member.
+ * @param {string} second - The second member.
+ * @returns {Promise<object>} The object the replacer was handed.
+ */
+export const replaced = async (first, second) => {
+	const node = await at("shared");
+	node[first] = 1;
+	const seen = [];
+	JSON.stringify(node, (key, value) => {
+		if (key === "") seen.push(value);
+		return value;
+	});
+	node[second] = 1;
+	node.toJSON();
+	return seen[0];
+};
+
+/** The node a call kept, for a later call to serialize. */
+let kept;
+
+/**
+ * Keep the node at a path.
+ * @param {string} path - The node's path below `data`.
+ * @returns {Promise<void>}
+ */
+export const keep = async (path) => {
+	kept = await at(path);
+};
+
+/**
+ * Serialize the node kept.
+ * @returns {Promise<string>} The JSON text.
+ */
+export const dumpKept = async () => JSON.stringify(kept);
