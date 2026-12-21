@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T06:19:00-08:00 (1797689940)
+ *	@Last modified time: 2026-12-21T02:59:50-08:00 (1797850790)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -105,6 +105,19 @@ const { enrollFront, objectRoute } = brandRecordInternals("lib/handlers/unified-
  * @returns {void}
  */
 const enforceReadGate = (wrapper, prop, resolvedValue, kept, access) => enforceRead(wrapper, prop, resolvedValue, undefined, kept, access);
+
+/**
+ * The read gate for the member a lazy node hands back that its view does not gate: it decides what a module reads and
+ * leaves the host's read as it is, as the view's gate does for an eager node.
+ * @param {object} wrapper - The node the read went through.
+ * @param {string|symbol} prop - The member read.
+ * @param {unknown} resolvedValue - The value the read resolved to, before gating.
+ * @param {unknown} kept - The captured access a keeping node handed this read, or null.
+ * @param {object|null} access - This read's own access record, or null.
+ * @returns {void}
+ */
+const enforceModuleReadGate = (wrapper, prop, resolvedValue, kept, access) =>
+	enforceRead(wrapper, prop, resolvedValue, undefined, kept, access, true);
 
 /**
  * How many node-into-node delegations are running now, and the bound past which a chain of nodes holding
@@ -2748,7 +2761,8 @@ export function TrapsLayer(Base) {
 							// a built-in's (a Map's `get`) is the language's, not the module's.
 							enforceCodeMember(wrapper, layerMethodOriginal(proxied) ?? proxied, kept);
 							wrapper.___checkpointCodeHandout(proxied);
-							enforceReadGate(wrapper, prop, proxied, kept, access);
+							// A member the module's own Proxy does not have is not gated: a lazy read, which the view does not gate, is.
+							if (proxied !== undefined && wrapperInternal.mode === "lazy") enforceModuleReadGate(wrapper, prop, proxied, kept, access);
 							return proxied;
 						}
 
@@ -2843,7 +2857,8 @@ export function TrapsLayer(Base) {
 						// If ____impl is already set and is a custom proxy, delegate even during inFlight.
 						if (wrapperInternal.impl && typeof wrapperInternal.impl === "object" && util.types.isProxy(wrapperInternal.impl)) {
 							const proxied = wrapper.___readImplMember(prop);
-							enforceReadGate(wrapper, prop, proxied, kept, access);
+							// A member the module's own Proxy does not have is not gated: a lazy read, which the view does not gate, is.
+							if (proxied !== undefined && wrapperInternal.mode === "lazy") enforceModuleReadGate(wrapper, prop, proxied, kept, access);
 							return proxied;
 						}
 						return wrapper.___createWaitingProxy([prop]);
@@ -2860,9 +2875,7 @@ export function TrapsLayer(Base) {
 						// Return the value directly - don't wrap it
 						// This preserves custom proxy behavior for array access, computed properties, etc.
 						// A module's own Proxy answers as that module, whoever reads it (#597).
-						const proxied = wrapper.___readImplMember(prop);
-						enforceReadGate(wrapper, prop, proxied, kept, access);
-						return proxied;
+						return wrapper.___readImplMember(prop);
 					}
 
 					// Check if the property exists on impl before caching

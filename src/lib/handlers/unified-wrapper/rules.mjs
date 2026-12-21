@@ -1232,11 +1232,14 @@ function enforceNodeReportRead(wrapper, nodePath, callerOverride) {
  *   same module under different `context.run({...}, …)` scopes — never share one
  *   snapshot; this keeps conditional rules evaluating against the correct context.
  *   Omitted for synchronous getTrap reads, which read the live context directly.
+ * @param {{wrapper: object, reader: object}|null} [kept] - The access a node a module kept is making.
+ * @param {object|null} [access] - The access the read is part of.
+ * @param {boolean} [moduleOnly=false] - Decide only what a module reads: the host's read is allowed as it is.
  * @returns {void}
  * @throws {SlothletError} PERMISSION_DENIED when the read is denied by a rule.
  * @private
  */
-function enforceRead(wrapper, prop, resolvedValue, callerOverride, kept = null, access = null) {
+function enforceRead(wrapper, prop, resolvedValue, callerOverride, kept = null, access = null, moduleOnly = false) {
 	const pm = wrapper.____slothlet.handlers?.permissionManager;
 	// Cheap short-circuit first: skip all classification work when gating is off.
 	if (!pm || !pm.isEnabled() || !pm.isReadGatingEnabled()) return;
@@ -1245,7 +1248,7 @@ function enforceRead(wrapper, prop, resolvedValue, callerOverride, kept = null, 
 	if (isBuiltinFunctionMember(wrapper, prop)) return;
 
 	const targetPath = memberPathOf(wrapper, prop);
-	const decision = readGateDecision(wrapper, targetPath, callerOverride, kept, access);
+	const decision = readGateDecision(wrapper, targetPath, callerOverride, kept, access, null, "read", moduleOnly);
 	if (decision.allowed) return;
 	throw new wrapper.____SlothletError("PERMISSION_DENIED", {
 		caller: decision.caller,
@@ -1272,10 +1275,20 @@ function enforceRead(wrapper, prop, resolvedValue, callerOverride, kept = null, 
  *   when the read is answered after the access that made it has ended (see {@link pinReader}).
  * @param {"read"|"call"} [operation="read"] - The operation decided, by the rules whose access level covers it: a
  *   read, or the call running a getter is.
+ * @param {boolean} [moduleOnly=false] - Decide only what a module reads: a host read is allowed.
  * @returns {{allowed: boolean, caller: string|null}} Verdict and the resolved caller path.
  * @private
  */
-function readGateDecision(wrapper, targetPath, callerOverride, kept = null, access = null, pinned = null, operation = "read") {
+function readGateDecision(
+	wrapper,
+	targetPath,
+	callerOverride,
+	kept = null,
+	access = null,
+	pinned = null,
+	operation = "read",
+	moduleOnly = false
+) {
 	// #283: slothlet's OWN reserved marker keys (____isVersionDispatcher/____logicalPath) are framework
 	// machinery, not a consumer's module-private member. When they are carried by a branded
 	// framework-internal wrapper (a version dispatcher, or a wrapper it merged into), exempt reads of
@@ -1295,6 +1308,8 @@ function readGateDecision(wrapper, targetPath, callerOverride, kept = null, acce
 		callerOverride === undefined ? (pinned ?? accessEntry(access, wrapper)) : null
 	);
 	if (decision.verdict === "allow") {
+		// A read that decides only what a module reads leaves the host's answer as it is.
+		if (moduleOnly) return { allowed: true, caller: null };
 		// Host-initiated, normally exempt — but a module-private target still routes through
 		// enforcement so the `permissions.private.host` policy applies and is audited (#260).
 		const hostPm = wrapper.____slothlet.handlers.permissionManager;
