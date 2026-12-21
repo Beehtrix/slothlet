@@ -1423,6 +1423,8 @@ const api = await slothlet({
 });
 ```
 
+The members of the api root are checked the same way when a module reads them, whether or not they are listed: a member the host defined on the root as non-enumerable, or one that holds an accessor or a symbol key, is refused to a reader no rule allows. A rule names a symbol member by its description, as `target: "Symbol(desc)"`. A member under one of the framework's protocol symbols (a well-known `Symbol.*` or `nodejs.util.inspect.custom`) is read unchecked, as plain JavaScript reads it. An accessor made non-configurable, or on a root that was sealed or frozen, still hands a refused reader its own getter and setter through `Object.getOwnPropertyDescriptor` ([#1921](https://github.com/CLDMV/slothlet/issues/1921)).
+
 To gate **calls only** and leave data-value reads unchecked, opt out with `gating.read: false`:
 
 ```javascript
