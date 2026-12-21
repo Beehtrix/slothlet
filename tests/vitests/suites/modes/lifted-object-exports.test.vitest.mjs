@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-12T17:51:29-08:00 (1797126689)
+ *	@Last modified time: 2026-12-21T15:44:12-08:00 (1797896652)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -59,6 +59,9 @@ const ownExport = (key) => globalThis.lifted_own?.[key];
 const forgetOwn = () => {
 	delete globalThis.lifted_own;
 };
+
+// What the last row kept does not stay on the worker once the file ends.
+afterAll(forgetOwn);
 
 /**
  * The same answers with the path of a node written without the folder it sits in.
@@ -556,6 +559,10 @@ const REFUSED = "COLLISION_ERROR";
 // What each pair answers per collision mode, written out. The first file loads first: it keeps the slot under merge, skip and
 // warn (warn merges as merge does), the second takes it under merge-replace and replace, and `error` refuses the build. A
 // value that stays a value (a string, a Map, a function) takes no members from the other file in a merge.
+// Merge-replace of two array nodes keeps the first one's overlapping elements, where the same pair of objects overwrites them.
+// That is the existing node-against-node merge (#1992), not this change, so the cell pins no answer for the value.
+const UNPINNED = Symbol("unpinned");
+
 const DUPS = [
 	[
 		"dup-obj-obj",
@@ -641,7 +648,7 @@ const DUPS = [
 		[1, 2],
 		{
 			merge: arrayAnswer([1, 2]),
-			"merge-replace": arrayAnswer([1, 2]),
+			"merge-replace": UNPINNED,
 			replace: arrayAnswer([3]),
 			skip: arrayAnswer([1, 2]),
 			warn: arrayAnswer([1, 2]),
@@ -676,6 +683,8 @@ describe.each(setupsByPermissions)(
 					const expected = answers[collision];
 					if (expected === REFUSED) {
 						expect(refused).toBe(REFUSED);
+					} else if (expected === UNPINNED) {
+						expect(refused).toBeNull();
 					} else {
 						expect(refused).toBeNull();
 						const answer = summary(api.ns.dup);
@@ -693,6 +702,12 @@ describe.each(setupsByPermissions)(
 					if (typeof first === "function") {
 						expect([first(), Object.keys(first)]).toEqual(["f", []]);
 					} else expect(JSON.parse(JSON.stringify(first))).toEqual(original);
+					// The second file's own function is never written into either.
+					if (name === "dup-obj-fn" && refused === null) {
+						const second = ownExport("dup-obj-fn:second");
+						expect(typeof second).toBe("function");
+						expect(Object.keys(second)).toEqual([]);
+					}
 				} finally {
 					await api?.shutdown?.();
 				}
