@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T20:22:49-08:00 (1797740569)
+ *	@Last modified time: 2026-12-20T14:10:44-08:00 (1797804644)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -105,7 +105,7 @@ const {
 	nodeAtPath
 } = unifiedWrapperInternals("lib/builders/api_builder");
 const { markCallerLocked } = callerPinningInternals("lib/builders/api_builder");
-const { runtime_codeWritersOnStack } = framePlacementInternals("lib/builders/api_builder");
+const { runtime_codeWritersOnStack, runtime_resumedCall } = framePlacementInternals("lib/builders/api_builder");
 const { markSlothletProxy } = frameworkInternalsInternals("lib/builders/api_builder");
 // A run's views of raw objects are slothlet's own, as its views of nodes are: handed on as they are wherever they go.
 setViewMarker(markSlothletProxy);
@@ -330,6 +330,29 @@ function runTeardownAsHost(slothlet, fn) {
  */
 function runtime_scopeIdentity(slothlet, currentStore) {
 	const identity = slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID);
+	// The code opening the scope is held to a tie (#756): several calls of one file wait and the stack cannot say
+	// which of them picked up to open it. Among the waiting calls, the frames place the resumed job's own leaf frame
+	// — the one call of the tie that picked up (#1639): the scope is seeded with that call's identity, its own
+	// ceiling included (the call's record's, held to the flow's starter), with the callers the frames place further
+	// out. Never the tie's first candidate, which is only the order the calls started waiting put there, and would
+	// tell the scope's callback as a pending leaf of its file (#1639); and never the definer of the opening code
+	// alone, which a plain same-file call the resumed job makes can be another export's (#1639). Where zero or
+	// several of the waiting calls are placed — or the frames tell nothing of the running instance's — the tie
+	// answers as it did.
+	if (identity?.tied) {
+		const resumed = runtime_resumedCall(identity.tiedCalls ?? null, slothlet.contextManager?.runningInstanceID?.() ?? null);
+		if (resumed) {
+			return {
+				currentWrapper: resumed.wrapper,
+				currentCeiling: Reflect.apply(combineCeilings, undefined, concatLists([resumed.ceiling ?? null], resumed.callers)) ?? null,
+				// The record stands for whatever call it is: the store reads it back with the seed's ceiling, not instead
+				// of it (#1639), so code running inside the scope is told apart from the call's own by its definer (#597) —
+				// code another module handed out through a global or a return included — and the ceiling the seed is held
+				// to, the call's own held to the flow's starter and the callers, is never re-derived away.
+				record: resumed.record && resumed.record.wrapper === resumed.wrapper ? resumed.record : null
+			};
+		}
+	}
 	if (identity?.ceiling) return { currentWrapper: identity.currentWrapper, currentCeiling: identity.ceiling, record: null };
 	const resolved = identity !== undefined && identity !== null && !identity.unresolved;
 	// The scope stays inside the running call: code that call was handed and runs inside the scope is still told
