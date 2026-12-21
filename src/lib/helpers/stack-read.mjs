@@ -233,7 +233,7 @@ const SITES_BUDGET = 1024;
  * Make a realm of slothlet's own to read stacks from (see the module description): a `vm` context with an ordinary
  * global object, whose `Error` binding and `Error.prepareStackTrace` (slothlet's formatter) are fixed in place. Kept
  * only when its formatter is handed the engine's call sites.
- * @returns {{Error: ErrorConstructor, stackGetter: Function|null, captureStackTrace: Function}|null} The realm, or null
+ * @returns {{Error: ErrorConstructor, Object: ObjectConstructor, stackGetter: Function|null, captureStackTrace: Function}|null} The realm, or null
  *   when none can be made.
  * @private
  */
@@ -260,6 +260,7 @@ function makeRealm() {
 		});
 		const realm = {
 			Error: OwnError,
+			Object: global.Object,
 			stackGetter: Objects.getOwnPropertyDescriptor(new OwnError(), "stack")?.get ?? null,
 			captureStackTrace: OwnError.captureStackTrace
 		};
@@ -274,7 +275,7 @@ function makeRealm() {
  * The realm of slothlet's own the stack is read from (see {@link makeRealm}); null where none can be made, and the
  * global `Error` is read instead. Its call sites reach its globals, so code handed them could fix its frame budget in
  * place: a read that finds it so makes a new realm.
- * @type {{Error: ErrorConstructor, stackGetter: Function|null, captureStackTrace: Function}|null}
+ * @type {{Error: ErrorConstructor, Object: ObjectConstructor, stackGetter: Function|null, captureStackTrace: Function}|null}
  * @private
  */
 let PRIVATE = makeRealm();
@@ -328,7 +329,7 @@ function budgetFixed(realm) {
 /**
  * Read a stack from a realm of slothlet's own (see {@link PRIVATE}): its `prepareStackTrace` is slothlet's formatter,
  * fixed in place, and only its frame budget is held for the read.
- * @param {{Error: ErrorConstructor, stackGetter: Function|null, captureStackTrace: Function}} realm - The realm.
+ * @param {{Error: ErrorConstructor, Object: ObjectConstructor, stackGetter: Function|null, captureStackTrace: Function}} realm - The realm.
  * @param {function(Error, Array<object>): unknown} format - Makes the result from the error and its call sites.
  * @param {{limit?: number, error?: Error, skip?: Function}} options - What {@link readStack} takes.
  * @returns {{value: unknown}|null} The formatted result, or null when the read cannot be trusted.
@@ -344,14 +345,22 @@ function readPrivate(realm, format, { limit, error, skip }) {
 			return null;
 		}
 		budget = Objects.getOwnPropertyDescriptor(realm.Error, "stackTraceLimit")?.value;
-		const target = error ?? new realm.Error();
+		// A read below a function captures onto a plain object of the realm (its `prepareStackTrace` formats it): an error made
+		// for it would capture the whole stack once more.
+		const plain = error === undefined && skip;
+		const target = error ?? (plain ? new realm.Object() : new realm.Error());
 		if (skip) Reflect.apply(realm.captureStackTrace, realm.Error, [target, skip]);
 		reading = target;
 		formatted = null;
 		formatter = format;
-		const stack = realm.stackGetter
-			? Reflect.apply(realm.stackGetter, target, [])
-			: Objects.getOwnPropertyDescriptor(target, "stack")?.value;
+		const own = plain ? Objects.getOwnPropertyDescriptor(target, "stack") : undefined;
+		const stack = plain
+			? own?.get
+				? Reflect.apply(own.get, target, [])
+				: own?.value
+			: realm.stackGetter
+				? Reflect.apply(realm.stackGetter, target, [])
+				: Objects.getOwnPropertyDescriptor(target, "stack")?.value;
 		return formatted !== null && formatted.value === stack ? formatted : null;
 	} finally {
 		reading = previous.reading;
