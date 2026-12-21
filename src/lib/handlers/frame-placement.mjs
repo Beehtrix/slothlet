@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
+ *	@Last modified time: 2026-12-20T10:48:54-08:00 (1797792534)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -6138,15 +6138,23 @@ function onlyHostCode() {
 /**
  * Whether the async resource being made now is the one Node makes for a `queueMicrotask()` callback: Node's own code
  * makes it, below the call that queued the callback. A type string says nothing, as any code can pass `"Microtask"` as
- * the type of a resource of its own.
+ * the type of a resource of its own, and code that runs in a `queueMicrotask()` or `process.nextTick()` callback has Node's
+ * queue frames below it. So the walk goes from the inside: past slothlet's own frames and Node's `async_hooks`, the first
+ * frame left decides, and it must be Node's own `queueMicrotask()` in its queue file.
  * @returns {boolean} True for Node's own microtask resource; false for any other, and where the stack cannot be read.
  * @internal
  */
 function microtaskMadeByNode() {
-	const read = readStack(stackSites, { limit: 8, skip: microtaskMadeByNode });
+	const read = readStack(stackSites, { limit: 16, skip: microtaskMadeByNode });
 	const sites = read !== null && "value" in read ? read.value : null;
 	if (!Arrays.isArray(sites)) return false;
-	for (let index = 0; index < sites.length; index++) if (sites[index].getFileName?.() === "node:internal/process/task_queues") return true;
+	for (let index = 0; index < sites.length; index++) {
+		const name = sites[index].getFileName?.();
+		if (name === "node:internal/async_hooks" || name === "node:async_hooks") continue;
+		const path = runtime_loadedPath(sites[index]);
+		if (path !== null && isFrameworkPath(path)) continue;
+		return name === "node:internal/process/task_queues" && sites[index].getFunctionName?.() === "queueMicrotask";
+	}
 	return false;
 }
 
