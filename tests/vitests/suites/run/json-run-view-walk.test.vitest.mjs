@@ -2,12 +2,12 @@
  *
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/run/json-run-view-walk.test.vitest.mjs
- *	@Date: 2026-12-14T00:00:00-0800
+ *	@Date: 2026-12-13T20:11:54-08:00 (1797221514)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T00:00:00-0800
+ *	@Last modified time: 2026-12-20T05:11:59-08:00 (1797772319)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -19,8 +19,9 @@
  * @description
  * A `toJSON` the run wrote is the node's answer, a class instance member serializes through its prototype's `toJSON`,
  * a nested run shows what the run it was opened in wrote as well as its own, a node holding itself throws a
- * `TypeError`, a member the reader may not read is left out, and a run that changed nothing at the node serializes it
- * about as fast as outside a run. The expected values are plain JavaScript's on the same data.
+ * `TypeError`, a member the reader may not read is left out, a run that changed nothing at the node serializes it
+ * without reading a member of it through the view, and one that wrote at it reads each member once. The expected
+ * values are plain JavaScript's on the same data.
  *
  * Fixture: `api_tests/api_test_run_json_walk`.
  * @module tests/vitests/suites/run/json-run-view-walk
@@ -126,22 +127,32 @@ describe.each(CONFIGS)("JSON.stringify of a node in a run ($mode, $runtime, deny
 		expect(got).toBe("TypeError");
 	});
 
-	it("R: a run that changed nothing at a node serializes it about as fast as outside a run", { timeout: 120000 }, async () => {
-		const api = await build();
-		await api.user.bench("big");
-		let outside = Infinity;
-		let inside = Infinity;
-		for (let round = 0; round < 3; round++) {
-			outside = Math.min(outside, await api.user.bench("big"));
-			inside = Math.min(
-				inside,
-				await api.slothlet.context.run({}, async () => {
-					// A write elsewhere leaves the node as it was.
-					await api.user.put("other", "p", 1);
-					return api.user.bench("big");
-				})
-			);
+	it(
+		"R: a run that changed nothing at a node reads no member of it through the view, and one that wrote at it reads each member once",
+		{ timeout: 120000 },
+		async () => {
+			const api = await build();
+			// A run that wrote at the node: the walk reads every member through the view, once each.
+			const wrote = await api.slothlet.context.run({}, async () => {
+				await api.user.put("gated", "w", 1);
+				return api.user.dump("gated");
+			});
+			const written = await api.data.reads();
+			// A run that changed nothing at the node: the node's own serializer answers. Its reads are one per member too,
+			// but not one of them goes through the view the written walk read through.
+			const kept = await api.slothlet.context.run({}, async () => {
+				// A write elsewhere leaves the node as it was.
+				await api.user.put("other", "p", 1);
+				return api.user.dump("gated");
+			});
+			const untouched = await api.data.reads();
+			const view = written[0];
+			expect(wrote).toBe(JSON.stringify({ a: 1, b: 2, w: 1 }));
+			expect(kept).toBe(JSON.stringify({ a: 1, b: 2 }));
+			expect(written.length).toBe(2);
+			expect(written.every((receiver) => receiver === view)).toBe(true);
+			expect(untouched.length).toBe(2);
+			expect(untouched.every((receiver) => receiver !== view)).toBe(true);
 		}
-		expect(inside).toBeLessThan(outside * 6 + 50);
-	});
+	);
 });
