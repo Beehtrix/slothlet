@@ -53,16 +53,20 @@ function loadGate() {
 		release = resolve;
 	});
 	let wake = null;
+	let arrivedFlag = false;
 	const gate = {
 		done,
 		arrive: () => {
+			arrivedFlag = true;
 			wake?.();
 			wake = null;
 		},
 		arrived: () =>
-			new Promise((resolve) => {
-				wake = resolve;
-			})
+			arrivedFlag
+				? Promise.resolve()
+				: new Promise((resolve) => {
+						wake = resolve;
+					})
 	};
 	globalThis.__liveLoadGate = gate;
 	return { release, gate };
@@ -112,6 +116,7 @@ describe("browser: a reload while a load is held at a gate the test controls (#1
 					expect(await api.near.plain.call()).toBe("RESULT by null");
 				} finally {
 					release?.();
+					globalThis.__liveLoadGate = null;
 					await api.shutdown();
 				}
 			}
@@ -140,6 +145,7 @@ describe("browser: a reload while a load is held at a gate the test controls (#1
 				expect(await api.slothlet.context.run({ k: 1 }, () => api.x.ctx("none", "tick"))).toBe(1);
 			} finally {
 				release?.();
+				globalThis.__liveLoadGate = null;
 				await api.shutdown();
 			}
 		});
@@ -161,6 +167,7 @@ describe("browser: a reload while a load is held at a gate the test controls (#1
 			expect(await api.g.hold.v).toBe("loaded");
 		} finally {
 			release?.();
+			globalThis.__liveLoadGate = null;
 			await api.shutdown();
 		}
 	});
