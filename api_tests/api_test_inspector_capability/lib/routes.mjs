@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:06:09-08:00 (1797793569)
+ *	@Last modified time: 2026-12-21T09:26:43-08:00 (1797874003)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -442,5 +442,9 @@ export const routes = {
 	// An id that is no number: module code is refused it whatever it would stand for.
 	debugProcessString: () => process._debugProcess("abc"),
 	debugProcessUndefined: () => process._debugProcess(undefined),
-	underscoreKillObjectPid: ({ other, signals }) => process._kill({ valueOf: () => other }, signals.SIGUSR1)
+	underscoreKillObjectPid: ({ other, signals }) => process._kill({ valueOf: () => other }, signals.SIGUSR1),
+	// A process id the host hands in, for the rows about which ids a module's call is refused and which it is not.
+	killGivenPid: ({ pid, signals }) => process.kill(pid, signals.SIGUSR1),
+	underscoreKillGivenPid: ({ pid, signals }) => process._kill(pid, signals.SIGUSR1),
+	debugProcessGivenPid: ({ pid }) => process._debugProcess(pid)
 };

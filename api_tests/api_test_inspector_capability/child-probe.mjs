@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:51:20-08:00 (1797796280)
+ *	@Last modified time: 2026-12-21T09:26:43-08:00 (1797874003)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -19,15 +19,21 @@
  * the routes as module code of its own spy, and reports what each answered as JSON on its last standard-output line.
  *
  * It also tries the host's `process.kill` calls whose conversion plain Node answers differently, and answers both what
- * the wrapper did and what plain Node did with the same call, made from here. Run as
+ * the wrapper did and what plain Node did with the same call, made from here; and, run apart (`parity` as `debug`, a
+ * child of its own, detached so it leads its own session), the host's `process.kill`, `process._kill` and
+ * `process._debugProcess` calls whose effect is a signal, each beside plain Node's own, each side with a helper of the
+ * child's in another process group. Run as
  * `node --conditions=slothlet-dev child-probe.mjs <mode> <runtime> <attribution> <hook enabled> [debug]`, where `debug`
  * names a `process._debugProcess` argument the host hands it instead of trying the routes (Node's own code aborts on a
- * non-number one, and how the child ends is the answer).
+ * non-number one, and how the child ends is the answer), or is `parity` for those comparisons.
  *
  * @module api_tests/api_test_inspector_capability/child-probe
  */
 
 import inspector from "node:inspector";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { constants } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import slothlet from "@cldmv/slothlet";
@@ -38,7 +44,10 @@ const [mode, runtime, attribution, hookEnabled, debug] = process.argv.slice(2);
 // The host's own `process`, as it was before any wrapper was installed: what plain Node does is answered by these.
 const plain = {
 	pid: process.pid,
-	kill: process.kill.bind(process)
+	kill: process.kill.bind(process),
+	_kill: process._kill.bind(process),
+	_debugProcess: process._debugProcess.bind(process),
+	signal: constants.signals.SIGUSR1
 };
 
 /** The routes tried here as module code of the spy module; the thread ones are Linux's. */
@@ -97,6 +106,25 @@ const KILL_CASES = {
 	}
 };
 
+/** The host's signal calls whose effect is a signal, each made beside plain Node's own, in this child. */
+const PARITY_CASES = {
+	debugInfinity: { fn: "_debugProcess", args: () => [Infinity] },
+	debug1e20: { fn: "_debugProcess", args: () => [1e20] },
+	debug2e63: { fn: "_debugProcess", args: () => [2 ** 63] },
+	debugNegativeInfinity: { fn: "_debugProcess", args: () => [-Infinity] },
+	debugNaN: { fn: "_debugProcess", args: () => [NaN] },
+	killInfinity: { fn: "kill", args: () => [Infinity] },
+	kill1e20: { fn: "kill", args: () => [1e20] },
+	kill2e63: { fn: "kill", args: () => [2 ** 63] },
+	killNegativeInfinity: { fn: "kill", args: () => [-Infinity] },
+	killNaN: { fn: "kill", args: () => [NaN] },
+	underscoreKillInfinity: { fn: "_kill", args: () => [Infinity, plain.signal] },
+	underscoreKill1e20: { fn: "_kill", args: () => [1e20, plain.signal] },
+	underscoreKill2e63: { fn: "_kill", args: () => [2 ** 63, plain.signal] },
+	underscoreKillNegativeInfinity: { fn: "_kill", args: () => [-Infinity, plain.signal] },
+	underscoreKillNaN: { fn: "_kill", args: () => [NaN, plain.signal] }
+};
+
 const OPEN = { caller: "**", target: "**", effect: "allow" };
 const DENY_VAULT = [
 	{ caller: "spy.**", target: "vault.**", effect: "deny" },
@@ -152,6 +180,51 @@ if (debug === undefined) {
 	out.inspectorOn = typeof inspector.url() !== "undefined";
 	for (const [name, make] of Object.entries(KILL_CASES))
 		out.kill[name] = { plain: answered(() => plain.kill(...make())), wrapped: answered(() => process.kill(...make())) };
+} else if (debug === "parity") {
+	// The host's calls whose effect is a signal, each made beside plain Node's own: once through the functions
+	// captured before slothlet loaded and once through the wrappers, each side with a helper of its own in another
+	// process group, whose end answers whether anything left this child's own group. A signal this child's own group
+	// receives arrives before the SIGUSR2 sent after the call: the barrier waits for it, with nothing timed.
+	let strays = 0;
+	process.on("SIGUSR1", () => {
+		strays++;
+	});
+	for (const [whose, send] of [
+		["plain", plain],
+		["wrapped", process]
+	]) {
+		const helper = spawn(process.execPath, ["-e", "process.on('SIGUSR1', () => process.exit(7)); process.stdin.resume()"], {
+			stdio: ["pipe", "ignore", "ignore"],
+			detached: true
+		});
+		await once(helper, "spawn");
+		const cases = {};
+		for (const [name, make] of Object.entries(PARITY_CASES)) {
+			const before = strays;
+			let answer;
+			try {
+				answer = { ok: true, value: send[make.fn](...make.args()) };
+			} catch (error) {
+				answer = { ok: false, code: error?.code ?? error?.name ?? String(error), message: error?.message ?? "" };
+			}
+			await new Promise((resolve) => {
+				const alive = setInterval(() => {}, 2 ** 30);
+				process.once("SIGUSR2", () => {
+					clearInterval(alive);
+					resolve();
+				});
+				process.kill(process.pid, "SIGUSR2");
+			});
+			cases[name] = { ...answer, strays: strays - before };
+		}
+		// Untouched, the helper ends when this side closes its stdin; reached by one of the calls, it ended earlier.
+		helper.stdin.end();
+		out[whose] = {
+			cases,
+			helper: helper.exitCode !== null || helper.signalCode !== null ? [helper.exitCode, helper.signalCode] : await once(helper, "exit")
+		};
+	}
+	out.inspectorOn = typeof inspector.url() !== "undefined";
 } else {
 	// The host's call, as given: Node's own code takes it from here (and aborts on a non-number).
 	process._debugProcess(debug === "undefined" ? undefined : debug);

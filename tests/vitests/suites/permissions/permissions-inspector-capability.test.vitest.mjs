@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:51:20-08:00 (1797796280)
+ *	@Last modified time: 2026-12-21T09:35:38-08:00 (1797874538)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -26,15 +26,18 @@
  * an evaluation and a `callFunctionOn` calling the denied leaf, reading the denied leaf's own value and another
  * module's from what the inspector shows of their leaves, pausing in another module's leaf, `inspector.open`,
  * `inspector.url`, `process.binding("inspector")`, `process._debugProcess` on the process's own id and `SIGUSR1` sent
- * to it with `process.kill` (by name, by number, and to the process group) or with `process._kill`, a process id or a
- * signal given as an object (Node converts each, and the value checked is the one passed on), a post on a
- * `node:inspector/promises` session the host connected, and `process.binding` given a name that is not a string (for
+ * to it with `process.kill` (by name, by number, and to the process group) or with `process._kill`, a process id that
+ * is no plain 32-bit integer (a number past the range, a fraction, a string of digits, an object, a BigInt), a post on
+ * a `node:inspector/promises` session the host connected, and `process.binding` given a name that is not a string (for
  * the inspector, and for Node's contextify binding under `capability:code`). Each is refused with
  * `PERMISSION_CAPABILITY_REFUSED`; `process.kill(pid, 0)` and a signal to another process are not the inspector and
- * stay open, and through Node's own `process.kill` they reach `process._kill` with the values that were checked. The host is not
- * restricted, a rule on `capability:loader` opens the routes for the leaf it names, and with the permission system off
- * or disabled nothing is refused. `process._debugProcess`, `process.kill` and `process._kill` are replaced by
- * recording stand-ins for each test, so no signal is sent (one test sends a real SIGTERM to a child it started);
+ * stay open. The host is not restricted, a rule on `capability:loader` opens the routes for the leaf it names, and
+ * with the permission system off or disabled nothing is refused and a module's signal calls hand Node exactly what
+ * they were given. The host's `process.kill`, `process._kill` and `process._debugProcess` go to Node untouched, and
+ * the calls whose effect is a signal are compared byte for byte with plain Node's, in a child of their own, beside a
+ * helper in another process group (on Linux). `process._debugProcess`, `process.kill` and `process._kill` are
+ * replaced by recording stand-ins for each test, so no signal is sent (one test sends a real SIGTERM to a child it
+ * started);
  * `inspector.open` listens on a free loopback port and is closed at once. The routes whose signal would reach this
  * process — one to the process's own id while `process.pid` answers something else, to a thread id of it (Linux), and
  * the host's `process.kill` calls plain Node answers differently — are tried by a child of the worker (see
@@ -150,6 +153,12 @@ const UNRESTRICTED_ROUTES = [...OPENED_ROUTES, ...CONTEXTIFY_ROUTES];
 
 /** The id of a process that is not this one, for signals that are not sent (see the stand-ins). */
 const OTHER = process.pid === 2147483646 ? 2147483645 : 2147483646;
+
+/** The process ids that are no plain 32-bit integer, refused to module code. */
+const NON_INT32_PIDS = [Infinity, 1e20, 2 ** 63, 1.5, "1", { valueOf: () => process.pid }, 1n];
+
+/** The ids whose signal calls are compared with plain Node's in the child, and handed to Node as given. */
+const GIVEN_PIDS = [Infinity, 1e20, 2 ** 63, -Infinity, NaN];
 
 const REFUSED = { ok: false, code: "PERMISSION_CAPABILITY_REFUSED" };
 const OPEN = { caller: "**", target: "**", effect: "allow" };
@@ -398,40 +407,41 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			expect(signalled).toEqual([["kill", process.pid, 0]]);
 		});
 
-		it("Node's own process.kill goes through process._kill with the values checked, once each", async () => {
-			process.kill = realKill;
+		it("module code is refused a process id that is no plain 32-bit integer, and nothing is sent", async () => {
 			await build();
-			const SENT = { ok: true, value: true };
-			expect(
-				await tryAll([
-					"killZero",
-					"killTerm",
-					"killShiftingPid",
-					"killShiftingSignal",
-					"killUsr1",
-					"killArrayPid",
-					"killObjectPid",
-					"killNumberPid",
-					"killObjectSignal",
-					"killStringSignal"
-				])
-			).toEqual({
-				killZero: SENT,
-				killTerm: SENT,
-				// Node reads the id twice, and refuses one whose two readings differ.
-				killShiftingPid: { ok: false, code: "ERR_INVALID_ARG_TYPE" },
-				// Node reads the signal's name twice too; the name it looks up, the second, is the inspector's.
-				killShiftingSignal: REFUSED,
-				killUsr1: REFUSED,
-				killArrayPid: REFUSED,
-				killObjectPid: REFUSED,
-				killNumberPid: REFUSED,
-				killObjectSignal: REFUSED,
-				killStringSignal: REFUSED
+			const refusals = {};
+			for (let index = 0; index < NON_INT32_PIDS.length; index++) {
+				const pid = NON_INT32_PIDS[index];
+				refusals[`kill ${index}`] = await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("killGivenPid", { pid }));
+				refusals[`_kill ${index}`] = await withSuppressedSlothletErrorOutput(() =>
+					api.spy.probe.attempt("underscoreKillGivenPid", { pid })
+				);
+				refusals[`_debugProcess ${index}`] = await withSuppressedSlothletErrorOutput(() =>
+					api.spy.probe.attempt("debugProcessGivenPid", { pid })
+				);
+			}
+			expect(refusals).toEqual(Object.fromEntries(Object.keys(refusals).map((name) => [name, REFUSED])));
+			expect(signalled).toEqual([]);
+		});
+
+		it("a signal to another process's id is not the inspector's and stays open", async () => {
+			await build();
+			expect(await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("killGivenPid", { pid: OTHER }))).toEqual({
+				ok: true,
+				value: true
+			});
+			expect(await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("underscoreKillGivenPid", { pid: OTHER }))).toEqual({
+				ok: true,
+				value: 0
+			});
+			expect(await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("debugProcessGivenPid", { pid: OTHER }))).toEqual({
+				ok: true,
+				value: undefined
 			});
 			expect(signalled).toEqual([
-				["_kill", process.pid, 0],
-				["_kill", OTHER, constants.signals.SIGTERM]
+				["kill", OTHER, constants.signals.SIGUSR1],
+				["_kill", OTHER, constants.signals.SIGUSR1],
+				["debug", OTHER]
 			]);
 		});
 
@@ -468,45 +478,6 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			expect(outcomes).toEqual(expected(REFUSED_ROUTES, null));
 		});
 
-		it("the host's process._kill converts the id before the signal, as Node does", async () => {
-			await build();
-			const first = new Error("id");
-			const second = new Error("signal");
-			let caught;
-			try {
-				process._kill(
-					{
-						valueOf() {
-							throw first;
-						}
-					},
-					{
-						valueOf() {
-							throw second;
-						}
-					}
-				);
-			} catch (error) {
-				caught = error;
-			}
-			expect(caught).toBe(first);
-			expect(signalled).toEqual([]);
-		});
-
-		it("the host's process._debugProcess takes a number as Node's native code does: truncated, saturated to 64 bits, wrapped to 32", async () => {
-			await build();
-			for (const value of [Infinity, 1e20, 2 ** 63, 3.9, -3.9, NaN, 2 ** 33 + 5]) process._debugProcess(value);
-			expect(signalled).toEqual([
-				["debug", -1],
-				["debug", -1],
-				["debug", -1],
-				["debug", 3],
-				["debug", -3],
-				["debug", 0],
-				["debug", 5]
-			]);
-		});
-
 		it("a rule on capability:loader opens the routes for exactly the leaf it names", async () => {
 			await build({
 				policy: "deny",
@@ -520,6 +491,25 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			await build({ mode, policy: "deny", rules: [OPEN, ...DENY_VAULT], caller: { attribution } });
 			expect(await tryAll(UNRESTRICTED_ROUTES)).toEqual(expected(UNRESTRICTED_ROUTES, null));
 		});
+
+		it.each([["off"], ["disabled"]])(
+			"with the permission system %s a module's signal calls hand Node exactly what was given",
+			async (mode) => {
+				await build({ mode, policy: "deny", rules: [OPEN, ...DENY_VAULT], caller: { attribution } });
+				for (const pid of GIVEN_PIDS) {
+					await api.spy.probe.attempt("killGivenPid", { pid });
+					await api.spy.probe.attempt("underscoreKillGivenPid", { pid });
+					await api.spy.probe.attempt("debugProcessGivenPid", { pid });
+				}
+				expect(signalled).toEqual(
+					GIVEN_PIDS.flatMap((pid) => [
+						["kill", pid, constants.signals.SIGUSR1],
+						["_kill", pid, constants.signals.SIGUSR1],
+						["debug", pid]
+					])
+				);
+			}
+		);
 
 		it.each([
 			["refused by default", [], { inline: REFUSED, routes: expected(TOP_ROUTES, REFUSED) }],
@@ -622,3 +612,62 @@ describe.each(CONFIGS)("Permissions > the inspector routes that signal this proc
 		});
 	});
 });
+
+/** The host's signal calls whose effect is a signal, compared byte for byte with plain Node's in the child. */
+const PARITY_CASES = [
+	["process._debugProcess(Infinity)", "debugInfinity"],
+	["process._debugProcess(1e20)", "debug1e20"],
+	["process._debugProcess(2**63)", "debug2e63"],
+	["process._debugProcess(-Infinity)", "debugNegativeInfinity"],
+	["process._debugProcess(NaN)", "debugNaN"],
+	["process.kill(Infinity)", "killInfinity"],
+	["process.kill(1e20)", "kill1e20"],
+	["process.kill(2**63)", "kill2e63"],
+	["process.kill(-Infinity)", "killNegativeInfinity"],
+	["process.kill(NaN)", "killNaN"],
+	["process._kill(Infinity, SIGUSR1)", "underscoreKillInfinity"],
+	["process._kill(1e20, SIGUSR1)", "underscoreKill1e20"],
+	["process._kill(2**63, SIGUSR1)", "underscoreKill2e63"],
+	["process._kill(-Infinity, SIGUSR1)", "underscoreKillNegativeInfinity"],
+	["process._kill(NaN, SIGUSR1)", "underscoreKillNaN"]
+];
+
+/** Whether the comparison child can run: its calls' effect is a signal, told apart only on Linux. */
+const HAS_SIGNAL_PARITY = process.platform === "linux";
+
+(HAS_SIGNAL_PARITY ? describe : describe.skip).each(CONFIGS)(
+	"Permissions > the host's signal calls beside plain Node, in a child of their own (Linux) > $name",
+	({ config }) => {
+		describe.each(["precise", "fast"])("attribution %s", (attribution) => {
+			/**
+			 * Run the comparison child: its own session leader, run detached, each side with a helper of its own in
+			 * another process group.
+			 * @returns {object} The child's report.
+			 */
+			const parityProbe = () => {
+				const run = spawnSync(
+					process.execPath,
+					["--conditions=slothlet-dev", PROBE, config.mode, config.runtime, attribution, String(config.hook?.enabled !== false), "parity"],
+					{ cwd: process.cwd(), env: process.env, encoding: "utf8", timeout: 120000, detached: true }
+				);
+				expect(run.status, run.stderr).toBe(0);
+				return JSON.parse(run.stdout.trim().split("\n").pop());
+			};
+
+			let report;
+
+			beforeAll(() => {
+				report = parityProbe();
+			});
+
+			it.each(PARITY_CASES)("%s answers what plain Node answers, byte for byte", (_label, name) => {
+				expect(report.wrapped.cases[name]).toEqual(report.plain.cases[name]);
+			});
+
+			it("what the calls do to a process outside the child's own group is the same wrapped and plain, and the inspector stayed off", () => {
+				expect(report.wrapped.helper).toEqual(report.plain.helper);
+				expect(report.inspectorOn).toBe(false);
+			});
+		});
+	}
+);

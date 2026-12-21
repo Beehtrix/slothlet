@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T02:27:57-08:00 (1797762477)
+ *	@Last modified time: 2026-12-21T09:26:43-08:00 (1797874003)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -49,7 +49,8 @@ export async function attempt(route, extra = {}) {
 				signals: constants.signals,
 				hostSession: extra.hostSession,
 				hostPromisesSession: extra.hostPromisesSession,
-				other: extra.other
+				other: extra.other,
+				pid: extra.pid
 			})
 		};
 	} catch (error) {
