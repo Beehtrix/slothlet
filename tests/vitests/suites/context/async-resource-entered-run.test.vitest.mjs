@@ -2,12 +2,12 @@
  *
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/context/async-resource-entered-run.test.vitest.mjs
- *	@Date: 2026-12-18T00:00:00-08:00 (1797580800)
+ *	@Date: 2026-12-18T06:03:27-08:00 (1797602607)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:01:49-08:00 (1797721309)
+ *	@Last modified time: 2026-12-19T15:55:44-08:00 (1797724544)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -20,8 +20,11 @@
  * @description
  * The contract (#1477, #1524) is that code which is not the resource maker's runs as its own call in a run a module
  * opened around the entry — its own run, or the one the caller's call was made inside — and the maker's own code keeps
- * the resource's pinned run. A run the host opened never carries in, and work the scope's code hands Node later runs
- * outside it, as the flow-self contract pins. Before #1524 the async runtime read nothing for these entries
+ * the resource's pinned run. A run the host opened never carries in, as the flow-self contract pins (the live runtime
+ * differs there, see CONTEXT-PROPAGATION.md). Code that put
+ * itself in a run it is not part of (through a snapshot of the host's run) reads nothing of that run in a scope it
+ * enters. The run carries on after an `await` in the scope and into a timer or promise chain the scope's code starts.
+ * Before #1524 the async runtime read nothing for these entries
  * (`context.user` undefined): the code was pushed outside every run. The expected values are the pinned answers: the
  * carries from live-resource-entry-after-run's live rows and the refusals from the flow-self suites. A resource made
  * outside every run (by the host at its top level, or by a module's call outside every run) carries the run around the
@@ -30,7 +33,8 @@
  * open reads nothing too: the ambient a run carries in is the entering entry's own, not the resource's last one, and
  * the entry that opened the run keeps it across its own `await` — while the maker's own code keeps the resource's
  * pinned run instead. The async runtime's wrapper over `runInAsyncScope()` answers `name` and `length` as Node's own
- * method, and is gone, Node's own method back in place, once the last async instance shuts down.
+ * method, and is gone, Node's own method back in place, once the last async instance shuts down; a method put over
+ * it later does not change what a resource of the live runtime's class reads on the async runtime.
  *
  * Fixture (written to tmp/): `guest.enter(res)` opens `run({ user: "visitor" })` around the entry;
  * `guest.nested(res)` opens a visitor run and an inner run around it; `guest.spawn()` makes a resource inside its
@@ -41,7 +45,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import path from "node:path";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import slothlet from "@cldmv/slothlet";
@@ -87,6 +91,43 @@ beforeAll(() => {
 		'\treturn self.slothlet.context.run({ user: "visitor" }, () => res.runInAsyncScope(() => context.user ?? null));',
 		"}",
 		"/**",
+		" * The same, read after an `await` inside the scope.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the scope read.",
+		" */",
+		"export function enterAwait(res) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
+		"\t\tres.runInAsyncScope(async () => {",
+		"\t\t\tawait null;",
+		"\t\t\treturn context.user ?? null;",
+		"\t\t})",
+		"\t);",
+		"}",
+		"/**",
+		" * The same, read in a timer started inside the scope.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the timer read.",
+		" */",
+		"export function enterTimer(res) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
+		"\t\tres.runInAsyncScope(() => new Promise((resolve) => setTimeout(() => resolve(context.user ?? null), 0)))",
+		"\t);",
+		"}",
+		"/**",
+		" * The same, read in a promise chain started inside the scope.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the chain read.",
+		" */",
+		"export function enterChain(res) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
+		"\t\tres.runInAsyncScope(() =>",
+		"\t\t\tPromise.resolve()",
+		"\t\t\t\t.then(() => null)",
+		"\t\t\t\t.then(() => context.user ?? null)",
+		"\t\t)",
+		"\t);",
+		"}",
+		"/**",
 		" * The same, with what `metadata.self()` names for code inside the scope.",
 		" * @param {*} res - The resource.",
 		" * @returns {Promise<*>} What the scope read and the self path.",
@@ -126,6 +167,15 @@ beforeAll(() => {
 		"\treturn res.runInAsyncScope(() => context.user ?? null);",
 		"}",
 		"/**",
+		" * Run code of the module's own through a snapshot another flow made, entering a resource there.",
+		" * @param {Function} snapshot - The snapshot.",
+		" * @param {*} res - The resource.",
+		" * @returns {*} What the scope read.",
+		" */",
+		"export function viaSnapshot(snapshot, res) {",
+		"\treturn snapshot(() => res.runInAsyncScope(() => context.user ?? null));",
+		"}",
+		"/**",
 		" * Run a function another module handed in inside the module's own run.",
 		" * @param {Function} fn - The handed function.",
 		" * @param {*} res - The resource.",
@@ -154,6 +204,17 @@ beforeAll(() => {
 		"\treturn res.runInAsyncScope(() => context.user ?? null);",
 		"}",
 		"/**",
+		" * Enter a resource without a run around the entry, read after an `await` inside the scope.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the scope read.",
+		" */",
+		"export function enterAwait(res) {",
+		"\treturn res.runInAsyncScope(async () => {",
+		"\t\tawait null;",
+		"\t\treturn context.user ?? null;",
+		"\t});",
+		"}",
+		"/**",
 		" * A function another module can hand in, which enters a resource.",
 		" * @returns {Function} The function.",
 		" */",
@@ -169,7 +230,15 @@ beforeAll(() => {
 		"}"
 	]);
 	write("api/third/third.mjs", [
+		'import { AsyncLocalStorage } from "node:async_hooks";',
 		'import { self, context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * A snapshot made inside the module's own run.",
+		" * @returns {Promise<Function>} The snapshot.",
+		" */",
+		"export function snap() {",
+		'\treturn self.slothlet.context.run({ user: "third" }, () => AsyncLocalStorage.snapshot());',
+		"}",
 		"/**",
 		" * Enter a resource inside the module's own run.",
 		" * @param {*} res - The resource.",
@@ -369,15 +438,22 @@ describe.each(MATRIX)("code entering a resource of a run on the async runtime > 
 	});
 });
 
-describe.each(MODES.flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime }))))(
-	"code entering a resource made outside every run > $runtime / $mode",
-	({ mode, runtime }) => {
+describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ runtime, ...entry }))))(
+	"code entering a resource made outside every run > $runtime / $mode / $name",
+	({ runtime, mode, permissions }) => {
 		let api;
 
 		beforeAll(async () => {
-			api = await slothlet({ base: path.join(ROOT, "api"), runtime, mode, silent: true });
+			api = await slothlet({
+				base: path.join(ROOT, "api"),
+				runtime,
+				mode,
+				silent: true,
+				...(permissions ? { permissions } : {})
+			});
 			await api.guest;
 			await api.other;
+			await api.third;
 		});
 
 		afterAll(async () => {
@@ -401,6 +477,54 @@ describe.each(MODES.flatMap((mode) => ["async", "live"].map((runtime) => ({ mode
 			const res = new Resource("job");
 			expect(await api.other.enter(res)).toBe(null);
 		});
+
+		it("a resource the host made outside every run carries the run around the entry after an await", async () => {
+			const Resource = currentAsyncResource();
+			expect(await api.guest.enterAwait(new Resource("job"))).toBe("visitor");
+		});
+
+		it("a resource the host made outside every run carries the run around the entry into a timer of the scope", async () => {
+			const Resource = currentAsyncResource();
+			expect(await api.guest.enterTimer(new Resource("job"))).toBe("visitor");
+		});
+
+		it("a resource the host made outside every run carries the run around the entry into a promise chain of the scope", async () => {
+			const Resource = currentAsyncResource();
+			expect(await api.guest.enterChain(new Resource("job"))).toBe("visitor");
+		});
+
+		it("a resource a module's call made outside every run carries the run around the entry after an await", async () => {
+			const res = await api.other.make();
+			expect(await api.guest.enterAwait(res)).toBe("visitor");
+		});
+
+		it("a resource a module's call made outside every run carries the run around the entry into a timer of the scope", async () => {
+			const res = await api.other.make();
+			expect(await api.guest.enterTimer(res)).toBe("visitor");
+		});
+
+		it("entering code with no run around the entry reads nothing after an await", async () => {
+			const Resource = currentAsyncResource();
+			expect(await api.other.enterAwait(new Resource("job"))).toBe(null);
+		});
+
+		it.runIf(runtime === "async")(
+			"module code that put itself in the host's run through a snapshot reads nothing in a scope it enters",
+			async () => {
+				const Resource = currentAsyncResource();
+				const snapshot = await api.slothlet.context.run({ user: "mallory" }, () => AsyncLocalStorage.snapshot());
+				expect(await api.guest.viaSnapshot(snapshot, new Resource("job"))).toBe(null);
+			}
+		);
+
+		it.runIf(runtime === "async")(
+			"module code that put itself in another module's run through a snapshot reads nothing in a scope it enters",
+			async () => {
+				const Resource = currentAsyncResource();
+				const snapshot = await api.third.snap();
+				expect(await api.guest.viaSnapshot(snapshot, new Resource("job"))).toBe(null);
+			}
+		);
 	}
 );
 
@@ -444,6 +568,24 @@ describe.each(
 		});
 		expect(await apis[runtime].guest.enter(res)).toBe("visitor");
 	});
+
+	it.each(["async", "live"])(
+		"a resource of the class in place carries the run around the entry on %s with a method put over Node's",
+		async (runtime) => {
+			const prototype = NodeAsyncResource.prototype;
+			const descriptor = Object.getOwnPropertyDescriptor(prototype, "runInAsyncScope");
+			const covered = prototype.runInAsyncScope;
+			prototype.runInAsyncScope = function runInAsyncScope(...args) {
+				return Reflect.apply(covered, this, args);
+			};
+			try {
+				const Resource = currentAsyncResource();
+				expect(await apis[runtime].guest.enter(new Resource("job"))).toBe("visitor");
+			} finally {
+				Object.defineProperty(prototype, "runInAsyncScope", descriptor);
+			}
+		}
+	);
 
 	it.each(["async", "live"])("the maker module's own code keeps the resource's pinned run on %s", async (runtime) => {
 		const res = await apis[runtime].guest.spawn();

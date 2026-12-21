@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:00:13-08:00 (1797721213)
+ *	@Last modified time: 2026-12-19T15:54:28-08:00 (1797724468)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -179,21 +179,40 @@ const SYNC_BUILTIN_ESM_EXPORTS = runtime_builtin("node:module")?.syncBuiltinESME
 const NODE_RUN_IN_ASYNC_SCOPE = ASYNC_HOOKS?.AsyncResource?.prototype?.runInAsyncScope;
 
 /**
- * The `runInAsyncScope()` a resource of the patched class calls through: the one in place on Node's class while it is
- * slothlet's own wrapper there (the async runtime's, see `wrapScopeEntry` in `handlers/context-async`), so a process
- * that runs instances of both runtimes tells an entry of such a resource on the async runtime as it tells one of Node's
- * class; otherwise the method taken before (see `belowRun` in {@link enableAsyncResourcePatching}). Read from the
- * prototype's own descriptor, so a getter someone put there is never run, and code that put any other method there is
- * never handed a pinned runner.
- * @param {object} prototype - Node's class's prototype.
+ * The async runtime's wrapper over Node's `runInAsyncScope()` while it is in place, with the method it covers (see
+ * `wrapScopeEntry` in `handlers/context-async`, which sets both through {@link internals}). Kept here, not read off
+ * the class's prototype, so a method someone puts over the wrapper later changes nothing for a resource of the patched
+ * class. Null while no async instance runs.
+ * @type {{wrapper: Function, below: Function}|null}
+ * @private
+ */
+let scopeEntryRunner = null;
+
+/**
+ * Record the async runtime's wrapper over Node's `runInAsyncScope()`, or that it is gone (see {@link scopeEntryRunner}).
+ * @param {?Function} wrapper - The wrapper; null once it is taken off.
+ * @param {?Function} below - The method it covers; null once it is taken off.
+ * @returns {void}
+ * @private
+ */
+function setScopeEntryRunner(wrapper, below) {
+	scopeEntryRunner = typeof wrapper === "function" && typeof below === "function" ? { wrapper, below } : null;
+}
+
+/**
+ * The `runInAsyncScope()` a resource of the patched class calls through: the async runtime's wrapper while one is in
+ * place over the method taken before (see {@link scopeEntryRunner}), so a process that runs instances of both runtimes
+ * tells an entry of such a resource on the async runtime as it tells one of Node's class, whatever method was put on
+ * the class's prototype since; otherwise the method taken before (see `belowRun` in
+ * {@link enableAsyncResourcePatching}). A wrapper over any other method is never called: what it covers would be handed
+ * a pinned runner.
  * @param {Function} taken - The method taken before.
  * @returns {Function} The method to call.
  * @private
  */
-function runtime_scopeRunner(prototype, taken) {
-	const descriptor = Reflect.getOwnPropertyDescriptor(prototype, "runInAsyncScope");
-	const installed = descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
-	return isOwnActiveLayer(installed) ? installed : taken;
+function runtime_scopeRunner(taken) {
+	const runner = scopeEntryRunner;
+	return runner !== null && runner.below === taken && isOwnActiveLayer(runner.wrapper) ? runner.wrapper : taken;
 }
 
 /**
@@ -282,8 +301,9 @@ function enableAsyncResourcePatching() {
 		// it is now: called through this reference, so code that replaces the method on the class's prototype later is
 		// never handed a pinned runner.
 		const belowRun = Below === Original && NODE_RUN_IN_ASYNC_SCOPE ? NODE_RUN_IN_ASYNC_SCOPE : Below.prototype.runInAsyncScope;
-		// Node's own class: slothlet's own wrapper there, while one is in place, is called through (see runtime_scopeRunner).
-		const nodePrototype = Below === Original ? Below.prototype : null;
+		// Node's own class: the async runtime's wrapper over its method, while one is in place, is called through (see
+		// runtime_scopeRunner).
+		const overNode = Below === Original;
 		/**
 		 * `AsyncResource`, remembering the caller that made each resource.
 		 */
@@ -309,7 +329,7 @@ function enableAsyncResourcePatching() {
 				// While the patches are on, whichever layer of them is in place: a restart takes them off and puts a new layer
 				// on, and a resource made before it keeps the caller that made it, as a snapshot made then does.
 				const pinned = isPatchingEnabled ? WeakMapMethods.get(RESOURCE_PINS, this) : undefined;
-				const run = nodePrototype === null ? belowRun : runtime_scopeRunner(nodePrototype, belowRun);
+				const run = overNode ? runtime_scopeRunner(belowRun) : belowRun;
 				if (!pinned || typeof fn !== "function") return Reflect.apply(run, this, concatLists([fn, thisArg], args));
 				return runtime_armed(fn, () => Reflect.apply(run, this, [pinned, undefined, fn, thisArg, args]));
 			}
@@ -373,9 +393,9 @@ function disableAsyncResourcePatching() {
  * @internal
  */
 export function internals(consumer) {
-	if (!mayTakeInternals(consumer, ["slothlet", "lib/patches/async-resource"]))
+	if (!mayTakeInternals(consumer, ["slothlet", "lib/patches/async-resource", "lib/handlers/context-async"]))
 		throw ownBindingsRefusal("lib/helpers/async-resource-context", import.meta.url);
-	return { disableAsyncResourcePatching, enableAsyncResourcePatching };
+	return { disableAsyncResourcePatching, enableAsyncResourcePatching, setScopeEntryRunner };
 }
 
 /**

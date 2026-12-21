@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:00:05-08:00 (1797721205)
+ *	@Last modified time: 2026-12-19T15:54:24-08:00 (1797724464)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -95,7 +95,7 @@ import {
 } from "#helpers/intrinsics";
 import { GENERATION_DONE, GENERATION_EPOCH, GENERATION_RECORD } from "#helpers/flow-stores";
 import { SlothletError } from "#errors";
-import { hasEngineStack, readStack, stackBudget, unreadError } from "#helpers/stack-read";
+import { hasEngineStack, readStack, stackBudget, stackSites, unreadError } from "#helpers/stack-read";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
 
 // This file's share of #helpers/builtins-join's internal bindings (taken once, as it loads).
@@ -858,7 +858,7 @@ function* runtime_siteFrames(callSites, lean, skip = 0, stop = Infinity) {
 		// read as evaluated code below.
 		if (lean && location && fileName !== null && (sourceURL === null || sourceURL === fileName) && !site.isEval?.()) {
 			const described = runtime_comparableLocation(location);
-			if (isFrameworkPath(described.path)) {
+			if (isFrameworkPath(described.path) && !runtime_compiledUnder(site, described.path)) {
 				yield { path: described.path, enter: runtime_entryKind(site.getFunctionName?.() ?? site.getMethodName?.() ?? "") };
 				gap = false;
 				continue;
@@ -882,7 +882,10 @@ function* runtime_siteFrames(callSites, lean, skip = 0, stop = Infinity) {
 			async: Boolean(site.isAsync?.()),
 			// Evaluated code, or code naming a source it was not loaded from (a `//# sourceURL`): its location
 			// is whatever the evaluating code chose, so it cannot attribute anything to anyone (#597).
-			evaluated: evaluated || (sourceURL !== null && fileName !== null && sourceURL !== fileName),
+			// So is code compiled under the name of the file whose wrappers stand for a built-in member (see
+			// runtime_compiledUnder).
+			evaluated:
+				evaluated || (sourceURL !== null && fileName !== null && sourceURL !== fileName) || runtime_compiledUnder(site, described.path),
 			// The script the frame runs in — the SHA-256 of the source it was compiled from, on every Node slothlet
 			// supports: code compiled under another module's location runs in a script of its own, with its
 			// own hash (#597).
@@ -966,6 +969,52 @@ const AS_BUILTIN = Objects.freeze({
 let asBuiltinPath;
 
 /**
+ * The script the file {@link AS_BUILTIN} names was loaded as (its V8 script hash), read from that file's own frame as
+ * it takes this file's bindings while it loads (see {@link internals}), which it does once, before any other code can
+ * reach it. Null until then, and where the engine reports no script hash: no frame is then passed over as the
+ * wrapper's.
+ * @type {string|null}
+ * @private
+ */
+let asBuiltinScript = null;
+
+/**
+ * Learn the script the file {@link AS_BUILTIN} names was loaded as (see {@link asBuiltinScript}), from the frame of
+ * that file that is taking this file's bindings now.
+ * @returns {void}
+ * @private
+ */
+function runtime_learnAsBuiltinScript() {
+	const read = readStack(stackSites, { limit: 4, skip: runtime_learnAsBuiltinScript });
+	const sites = read !== null && "value" in read ? read.value : null;
+	if (!Arrays.isArray(sites)) return;
+	const file = FRAMEWORK_DIR + AS_BUILTIN.file;
+	for (let index = 0; index < sites.length; index++) {
+		if (runtime_loadedPath(sites[index]) !== file) continue;
+		const hash = sites[index].getScriptHash?.();
+		if (typeof hash === "string" && hash !== "") asBuiltinScript = hash;
+		return;
+	}
+}
+
+/**
+ * Whether a V8 call site runs code compiled under the name of the file {@link AS_BUILTIN} names, not loaded from it
+ * (`vm.runInThisContext` with that `filename`, say): a script other than the one that file was loaded as (see
+ * {@link asBuiltinScript}). Its location is whatever the compiling code chose, so it is read as evaluated code.
+ * @param {object} site - A V8 call site.
+ * @param {string} path - The comparable path of the site's location.
+ * @returns {boolean} True for such a frame; false where the file's script is not known.
+ * @private
+ */
+function runtime_compiledUnder(site, path) {
+	if (asBuiltinScript === null) return false;
+	if (asBuiltinPath === undefined) asBuiltinPath = FRAMEWORK_DIR + AS_BUILTIN.file;
+	if (path !== asBuiltinPath) return false;
+	const hash = site.getScriptHash?.();
+	return typeof hash === "string" && hash !== asBuiltinScript;
+}
+
+/**
  * Whether a V8 call site is a frame of slothlet's own wrapper over a built-in member: a function of the file
  * {@link AS_BUILTIN} names, under one of its names. It runs for the built-in it wraps and acts for no one more than
  * that built-in does, so its frame is passed over as a built-in's is: the frames around it read as they would around
@@ -978,6 +1027,9 @@ let asBuiltinPath;
 function runtime_standsForBuiltin(site, path) {
 	if (asBuiltinPath === undefined) asBuiltinPath = FRAMEWORK_DIR + AS_BUILTIN.file;
 	if (path !== asBuiltinPath) return false;
+	// Only the script that file was loaded as: code compiled under its name (`vm.runInThisContext` with that
+	// `filename`, say) runs in a script of its own.
+	if (asBuiltinScript === null || site.getScriptHash?.() !== asBuiltinScript) return false;
 	const name = site.getFunctionName?.();
 	if (typeof name !== "string") return false;
 	for (let index = 0; index < AS_BUILTIN.names.length; index++) if (AS_BUILTIN.names[index] === name) return true;
@@ -7448,6 +7500,8 @@ export function internals(consumer) {
 		])
 	)
 		throw ownBindingsRefusal("lib/handlers/frame-placement", import.meta.url);
+	// The file whose wrappers stand for a built-in member: the script it was loaded as is read from its frame here.
+	if (consumer === "lib/handlers/context-async") runtime_learnAsBuiltinScript();
 	return {
 		attributeResult,
 		createFramePlacer,
