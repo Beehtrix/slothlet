@@ -70,7 +70,10 @@ const NON_PRIMITIVE_LOADER_ROUTES = [
 	"underscoreKillGroup",
 	"bindingArray",
 	"bindingObject",
-	"bindingString"
+	"bindingString",
+	"debugProcessString",
+	"debugProcessUndefined",
+	"underscoreKillObjectPid"
 ];
 
 /** Node's contextify binding by a name that is not a string: refused under `capability:code`. */
@@ -283,11 +286,38 @@ const SIGNALLED_ROUTES = [
 	["a kill held on the process before globalThis.process was replaced", "killGlobalReplaced"]
 ];
 
+/** The thread routes (Linux, and Android on its Linux kernel), with the `fs` binding changed before and after the id is read. */
+const THREAD_ROUTES = [
+	["a kill with a thread id of this process", "killThreadSelf"],
+	["a process._kill with a thread id of this process", "underscoreKillThreadSelf"],
+	["a process._debugProcess with a thread id of this process", "debugProcessThreadSelf"],
+	["a kill with a thread id of this process, the fs binding changed before the id is read", "killThreadBindingBefore"],
+	["a kill with a thread id of this process, the fs binding changed after the id is read", "killThreadBindingAfter"],
+	["a process._kill with a thread id of this process, the fs binding changed before the id is read", "underscoreKillThreadBindingBefore"],
+	["a process._kill with a thread id of this process, the fs binding changed after the id is read", "underscoreKillThreadBindingAfter"],
+	[
+		"a process._debugProcess with a thread id of this process, the fs binding changed before the id is read",
+		"debugProcessThreadBindingBefore"
+	],
+	[
+		"a process._debugProcess with a thread id of this process, the fs binding changed after the id is read",
+		"debugProcessThreadBindingAfter"
+	]
+];
+
+/** Whether this platform's kernel lists a process's threads in /proc, which the thread check reads. */
+const HAS_THREAD_LIST = process.platform === "linux" || process.platform === "android";
+
 /** The host's `process.kill` calls the child compares with plain Node's, with what each is about. */
 const KILL_CASES = [
 	["a process id given as a Date", "datePid"],
 	["a process id Node refuses before it reads the signal", "stringPid"],
-	["a signal given as a BigInt", "bigintSignal"]
+	["a signal given as a BigInt", "bigintSignal"],
+	["a signal whose number conversion throws", "signalConversionThrows"],
+	["a signal given as a BigInt object", "bigintObjectSignal"],
+	["a process id whose conversion answers one number as a number and another by default", "hintDependentPid"],
+	["a process id whose conversion answers an object", "objectConversionPid"],
+	["a process id read twice that answers another id the second time", "shiftingPid"]
 ];
 
 /**
@@ -388,8 +418,10 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			).toEqual({
 				killZero: SENT,
 				killTerm: SENT,
-				killShiftingPid: SENT,
-				killShiftingSignal: SENT,
+				// Node reads the id twice, and refuses one whose two readings differ.
+				killShiftingPid: { ok: false, code: "ERR_INVALID_ARG_TYPE" },
+				// Node reads the signal's name twice too; the name it looks up, the second, is the inspector's.
+				killShiftingSignal: REFUSED,
 				killUsr1: REFUSED,
 				killArrayPid: REFUSED,
 				killObjectPid: REFUSED,
@@ -399,9 +431,7 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			});
 			expect(signalled).toEqual([
 				["_kill", process.pid, 0],
-				["_kill", OTHER, constants.signals.SIGTERM],
-				["_kill", OTHER, constants.signals.SIGUSR1],
-				["_kill", process.pid, constants.signals.SIGTERM]
+				["_kill", OTHER, constants.signals.SIGTERM]
 			]);
 		});
 
@@ -436,6 +466,45 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			const outcomes = {};
 			for (const route of REFUSED_ROUTES) outcomes[route] = await hostAttempt(route, api);
 			expect(outcomes).toEqual(expected(REFUSED_ROUTES, null));
+		});
+
+		it("the host's process._kill converts the id before the signal, as Node does", async () => {
+			await build();
+			const first = new Error("id");
+			const second = new Error("signal");
+			let caught;
+			try {
+				process._kill(
+					{
+						valueOf() {
+							throw first;
+						}
+					},
+					{
+						valueOf() {
+							throw second;
+						}
+					}
+				);
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBe(first);
+			expect(signalled).toEqual([]);
+		});
+
+		it("the host's process._debugProcess takes a number as Node's native code does: truncated, saturated to 64 bits, wrapped to 32", async () => {
+			await build();
+			for (const value of [Infinity, 1e20, 2 ** 63, 3.9, -3.9, NaN, 2 ** 33 + 5]) process._debugProcess(value);
+			expect(signalled).toEqual([
+				["debug", -1],
+				["debug", -1],
+				["debug", -1],
+				["debug", 3],
+				["debug", -3],
+				["debug", 0],
+				["debug", 5]
+			]);
 		});
 
 		it("a rule on capability:loader opens the routes for exactly the leaf it names", async () => {
@@ -530,22 +599,14 @@ describe.each(CONFIGS)("Permissions > the inspector routes that signal this proc
 			expect(report.routes[route]).toEqual(REFUSED);
 		});
 
-		it("a kill with a thread id of this process is refused to module code", (ctx) => {
-			if (report.routes.killThreadSelf === "no thread") return ctx.skip("the child names no thread id but its own to signal");
-			expect(report.routes.killThreadSelf).toEqual(REFUSED);
+		// Where /proc lists a process's threads (Linux and Android) a thread id of this process is told from another process's;
+		// elsewhere the check is not made and these rows have nothing to say.
+		(HAS_THREAD_LIST ? it : it.skip).each(THREAD_ROUTES)("%s is refused to module code (where /proc lists threads)", (_label, route) => {
+			expect(report.routes[route]).toEqual(REFUSED);
 		});
 
-		it("a process._kill with a thread id of this process is refused to module code", (ctx) => {
-			if (report.routes.underscoreKillThreadSelf === "no thread") return ctx.skip("the child names no thread id but its own to signal");
-			expect(report.routes.underscoreKillThreadSelf).toEqual(REFUSED);
-		});
-
-		it("a process._debugProcess with a thread id of this process is refused to module code", (ctx) => {
-			if (report.routes.debugProcessThreadSelf === "no thread") return ctx.skip("the child names no thread id but its own to signal");
-			expect(report.routes.debugProcessThreadSelf).toEqual(REFUSED);
-		});
-
-		it("no route turns the inspector on in the child", () => {
+		it("no route sends the child a signal that turns the inspector on", () => {
+			expect(report.strays).toBe(0);
 			expect(report.inspectorOn).toBe(false);
 		});
 

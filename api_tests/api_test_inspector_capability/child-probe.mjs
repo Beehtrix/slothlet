@@ -47,7 +47,19 @@ const ROUTES = [
 	"underscoreKillPidRedefined",
 	"debugProcessPidRedefined",
 	"killGlobalReplaced",
-	...(process.platform === "linux" ? ["killThreadSelf", "underscoreKillThreadSelf", "debugProcessThreadSelf"] : [])
+	...(process.platform === "linux" || process.platform === "android"
+		? [
+				"killThreadSelf",
+				"underscoreKillThreadSelf",
+				"debugProcessThreadSelf",
+				"killThreadBindingBefore",
+				"killThreadBindingAfter",
+				"underscoreKillThreadBindingBefore",
+				"underscoreKillThreadBindingAfter",
+				"debugProcessThreadBindingBefore",
+				"debugProcessThreadBindingAfter"
+			]
+		: [])
 ];
 
 /** The host's `process.kill` calls compared with plain Node's, in this child: each makes its arguments once, fresh. */
@@ -61,7 +73,28 @@ const KILL_CASES = {
 			}
 		}
 	],
-	bigintSignal: () => [plain.pid, 10n]
+	bigintSignal: () => [plain.pid, 10n],
+	// A signal whose number conversion throws: Node reads it first, so what throws is what it answers.
+	signalConversionThrows: () => [
+		plain.pid,
+		{
+			valueOf() {
+				throw Object.assign(new Error("X"), { code: "X_SIGNAL" });
+			},
+			toString: () => "SIGTERM"
+		}
+	],
+	// A BigInt object as the signal: Node's own conversion throws its TypeError.
+	bigintObjectSignal: () => [plain.pid, Object(10n)],
+	// An id whose number conversion answers one number and its default conversion another: Node refuses it.
+	hintDependentPid: () => [{ [Symbol.toPrimitive]: (hint) => (hint === "number" ? 3e9 : String(plain.pid)) }, 0],
+	// An id whose conversion answers an object: Node throws its TypeError.
+	objectConversionPid: () => [{ [Symbol.toPrimitive]: () => ({}) }, 0],
+	// An id whose conversion answers the same twice: read once each, whatever it answers next.
+	shiftingPid: () => {
+		let calls = 0;
+		return [{ valueOf: () => (calls++ === 0 ? 2147483646 : plain.pid) }, 0];
+	}
 };
 
 const OPEN = { caller: "**", target: "**", effect: "allow" };
@@ -97,16 +130,26 @@ await api.slothlet.api.add("spy", path.join(ROOT, "spy"), { id: "spy" });
 
 const out = { routes: {}, kill: {} };
 if (debug === undefined) {
+	// A listener of its own takes the place of Node's handler for the signal that turns the inspector on, so a stray one
+	// is counted here and starts nothing. Each route is refused before it signals: the count is the detection.
+	let strays = 0;
+	process.on("SIGUSR1", () => {
+		strays++;
+	});
 	for (const route of ROUTES) out.routes[route] = await api.spy.probe.attempt(route, {});
-	// No route may have turned the inspector on: each is refused before it signals. The per-route refusals carry the
-	// detection, and this is the second signal — the inspector turns on a moment after a signal lands, so wait
-	// briefly for one before reading, that a route-through bug cannot slip past on a fast exit.
-	let inspectorOn = typeof inspector.url() !== "undefined";
-	for (let waited = 0; !inspectorOn && waited < 500; waited += 50) {
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		inspectorOn = typeof inspector.url() !== "undefined";
-	}
-	out.inspectorOn = inspectorOn;
+	// A signal sent to this process is delivered in the order of its numbers, so SIGUSR2, sent after the routes, arrives
+	// after any SIGUSR1 they sent: awaiting it is the barrier, with nothing timed.
+	await new Promise((resolve) => {
+		// A signal handle does not keep the process alive, so a handle that does stays until the signal arrives.
+		const alive = setInterval(() => {}, 2 ** 30);
+		process.once("SIGUSR2", () => {
+			clearInterval(alive);
+			resolve();
+		});
+		process.kill(process.pid, "SIGUSR2");
+	});
+	out.strays = strays;
+	out.inspectorOn = typeof inspector.url() !== "undefined";
 	for (const [name, make] of Object.entries(KILL_CASES))
 		out.kill[name] = { plain: answered(() => plain.kill(...make())), wrapped: answered(() => process.kill(...make())) };
 } else {

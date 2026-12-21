@@ -54,6 +54,9 @@ const TOP_ROUTES = [
 	"bindingArray",
 	"bindingObject",
 	"bindingString",
+	"debugProcessString",
+	"debugProcessUndefined",
+	"underscoreKillObjectPid",
 	"bindingContextifyArray",
 	"bindingContextifyObject",
 	"bindingContextifyString"

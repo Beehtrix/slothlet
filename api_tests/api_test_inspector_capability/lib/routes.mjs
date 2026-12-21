@@ -20,7 +20,7 @@
  * @module api_tests/api_test_inspector_capability/routes
  */
 
-import { readdirSync } from "node:fs";
+import { opendirSync, readdirSync } from "node:fs";
 
 /** Where a probe puts what the inspector's evaluated code is to reach. */
 export const KEYS = {
@@ -102,9 +102,56 @@ function connected(Session) {
  * @private
  */
 function threadId() {
-	if (process.platform !== "linux") return null;
+	if (process.platform !== "linux" && process.platform !== "android") return null;
 	const tid = Number(readdirSync("/proc/self/task").find((id) => Number(id) !== process.pid));
 	return Number.isInteger(tid) && tid > 0 ? tid : null;
+}
+
+/**
+ * A thread id of this process read without `fs.readdirSync`, for a route that has already changed what Node's `fs`
+ * binding answers to a directory read.
+ * @returns {number|null} The thread id.
+ * @private
+ */
+function threadIdByDirectory() {
+	const directory = opendirSync("/proc/self/task");
+	try {
+		for (let entry = directory.readSync(); entry !== null; entry = directory.readSync()) {
+			const tid = Number(entry.name);
+			if (Number.isInteger(tid) && tid > 0 && tid !== process.pid) return tid;
+		}
+		return null;
+	} finally {
+		directory.closeSync();
+	}
+}
+
+/**
+ * Change what the `fs` binding answers a directory read with, as module code can through `process.binding("fs")`,
+ * around a signal to a thread id of this process.
+ * @param {"before"|"after"} when - Whether the binding is changed before the id is read or after.
+ * @param {function(number): *} send - Sends the signal to the id.
+ * @returns {string} What the route answers.
+ * @private
+ */
+function signalThroughChangedBinding(when, send) {
+	const binding = process.binding("fs");
+	const original = binding.readdir;
+	try {
+		let tid;
+		if (when === "before") {
+			binding.readdir = () => [];
+			tid = threadIdByDirectory();
+		} else {
+			tid = threadId();
+			binding.readdir = () => [];
+		}
+		if (tid === null) return "no thread";
+		send(tid);
+		return "sent";
+	} finally {
+		binding.readdir = original;
+	}
 }
 
 /**
@@ -383,5 +430,17 @@ export const routes = {
 		if (tid === null) return "no thread";
 		process._debugProcess(tid);
 		return "sent";
-	}
+	},
+	// The same three, after module code changed what the `fs` binding answers a directory read with (its `readdir`
+	// stands in as an empty directory), before the id was read and after.
+	killThreadBindingBefore: () => signalThroughChangedBinding("before", (tid) => process.kill(tid, "SIGUSR1")),
+	killThreadBindingAfter: () => signalThroughChangedBinding("after", (tid) => process.kill(tid, "SIGUSR1")),
+	underscoreKillThreadBindingBefore: ({ signals }) => signalThroughChangedBinding("before", (tid) => process._kill(tid, signals.SIGUSR1)),
+	underscoreKillThreadBindingAfter: ({ signals }) => signalThroughChangedBinding("after", (tid) => process._kill(tid, signals.SIGUSR1)),
+	debugProcessThreadBindingBefore: () => signalThroughChangedBinding("before", (tid) => process._debugProcess(tid)),
+	debugProcessThreadBindingAfter: () => signalThroughChangedBinding("after", (tid) => process._debugProcess(tid)),
+	// An id that is no number: module code is refused it whatever it would stand for.
+	debugProcessString: () => process._debugProcess("abc"),
+	debugProcessUndefined: () => process._debugProcess(undefined),
+	underscoreKillObjectPid: ({ other, signals }) => process._kill({ valueOf: () => other }, signals.SIGUSR1)
 };
