@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T04:45:11-08:00 (1797770711)
+ *	@Last modified time: 2026-12-21T02:07:29-08:00 (1797847649)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2963,14 +2963,14 @@ class Slothlet {
 			token.values = null;
 		}
 		// The run's views outlive the record: a view the run handed out answers the run's changes and reads as the run
-		// read the instance after this, and goes with the run once nothing reads it. What `release` drops are the caches
-		// that pin the views by nodes and readers that outlive the run, so the views — and through them the run's own
-		// state — are collected then.
-		const run = record[RUN_SELF];
-		if (run !== null && run !== undefined) {
-			run.release();
-			record[RUN_SELF] = null;
-		}
+		// read the instance after this, and keeps handing out the same views it did in the run. The views chain back to
+		// the run through the per-path view caches it holds, and the caches hold every view, so the run is what holds
+		// them: the caches are reachable from the run alone, and a node or a reader that outlives the run keys a cache
+		// entry without keeping the cache itself. The run is held by this record's own reference, and by a nested run
+		// that outlives it through `run.parent`, on purpose: that link is how the nested run keeps the parent's writes
+		// (`holderOf` and `adopted` walk it). Nulling this reference lets the run, the caches and every view go
+		// together once no such nested run is left (#1775).
+		record[RUN_SELF] = null;
 	}
 
 	/**
