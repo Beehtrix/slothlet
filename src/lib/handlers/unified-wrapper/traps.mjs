@@ -4221,7 +4221,17 @@ export function TrapsLayer(Base) {
 						wrapper.____slothletInternal.impl &&
 						(typeof wrapper.____slothletInternal.impl === "object" || typeof wrapper.____slothletInternal.impl === "function")
 					) {
-						let implDescriptor = onImpl(wrapper, (impl) => (prop in impl ? Objects.getOwnPropertyDescriptor(impl, prop) : null));
+						// A module's own Proxy may report a key its `in` misses: one only its `ownKeys` and
+						// `getOwnPropertyDescriptor` traps answer, its target holding none of it (#1441). Its descriptor is
+						// asked for whatever `in` says, so what its own listing lists is describable too, as it is on the
+						// value itself.
+						let implDescriptor = onImpl(wrapper, (impl) =>
+							util.types.isProxy(impl)
+								? (Objects.getOwnPropertyDescriptor(impl, prop) ?? null)
+								: prop in impl
+									? Objects.getOwnPropertyDescriptor(impl, prop)
+									: null
+						);
 						// A layer reports every member it forwards configurable, as it must; a function's own `prototype`, which the
 						// function holds writable and not configurable, is described as the function holds it (#1644).
 						if (implDescriptor !== null && prop === "prototype" && implDescriptor.configurable && "value" in implDescriptor) {
