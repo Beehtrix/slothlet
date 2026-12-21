@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:55:44-08:00 (1797724544)
+ *	@Last modified time: 2026-12-19T17:34:28-08:00 (1797730468)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -21,8 +21,7 @@
  * The contract (#1477, #1524) is that code which is not the resource maker's runs as its own call in a run a module
  * opened around the entry — its own run, or the one the caller's call was made inside — and the maker's own code keeps
  * the resource's pinned run. A run the host opened never carries in, as the flow-self contract pins (the live runtime
- * differs there, see CONTEXT-PROPAGATION.md). Code that put
- * itself in a run it is not part of (through a snapshot of the host's run) reads nothing of that run in a scope it
+ * still answers the host's run there, tracked in #1755). Code that put itself in a run it is not part of (through a snapshot of the host's run) reads nothing of that run in a scope it
  * enters. The run carries on after an `await` in the scope and into a timer or promise chain the scope's code starts.
  * Before #1524 the async runtime read nothing for these entries
  * (`context.user` undefined): the code was pushed outside every run. The expected values are the pinned answers: the
@@ -36,12 +35,19 @@
  * method, and is gone, Node's own method back in place, once the last async instance shuts down; a method put over
  * it later does not change what a resource of the live runtime's class reads on the async runtime.
  *
- * Fixture (written to tmp/): `guest.enter(res)` opens `run({ user: "visitor" })` around the entry;
- * `guest.nested(res)` opens a visitor run and an inner run around it; `guest.spawn()` makes a resource inside its
- * own run and returns it after the run has returned; `third.hold(res, gate)` opens a `held` run around the entry and
- * holds it across an `await` until the host resolves the gate, telling the host once the entry is open;
- * `other.enter(res)` and `third.enter(res)` enter without a run, `third.visit(res)` inside its own run; `other.make()`
- * and `job.make()` make a resource in the flow the call runs in.
+ * A resource made inside an entered scope holds that entry's run: the maker's own code keeps it there, while another
+ * module's code, with no run around its entry and no store at all, reads nothing of it, as on live.
+ *
+ * Fixture (written to tmp/): `guest.enter(res)` opens `run({ user: "visitor" })` around the entry, and
+ * `guest.enter.await`, `guest.enter.timer` and `guest.enter.chain` read after an `await`, in a timer and in a promise
+ * chain of the scope; `guest.nested(res)` opens a visitor run and an inner run around it; `guest.spawn()` makes a
+ * resource inside its own run and returns it after the run has returned; `guest.hold(res, gate, opened)` opens a
+ * visitor run around the entry, makes a second resource inside the scope and holds the run open across an `await`;
+ * `guest.enter.snapshot(take, res)` enters through a snapshot; `third.hold(res, gate)` opens a `held` run around the
+ * entry and holds it across an `await` until the host resolves the gate, telling the host once the entry is open;
+ * `other.enter(res)`, `other.enter.await(res)` and `third.enter(res)` enter without a run, `third.visit(res)` inside
+ * its own run; `guest.give()`, `other.give()` and `other.later()` hand out a function that enters a resource;
+ * `other.make()` and `job.make()` make a resource in the flow the call runs in.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -83,52 +89,7 @@ beforeAll(() => {
 		'import { AsyncResource } from "node:async_hooks";',
 		'import { self, context } from "@cldmv/slothlet/runtime";',
 		"/**",
-		" * Enter a resource inside the module's own run and answer what its scope read.",
-		" * @param {*} res - The resource.",
-		" * @returns {Promise<*>} What the scope read.",
-		" */",
-		"export function enter(res) {",
-		'\treturn self.slothlet.context.run({ user: "visitor" }, () => res.runInAsyncScope(() => context.user ?? null));',
-		"}",
-		"/**",
-		" * The same, read after an `await` inside the scope.",
-		" * @param {*} res - The resource.",
-		" * @returns {Promise<*>} What the scope read.",
-		" */",
-		"export function enterAwait(res) {",
-		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
-		"\t\tres.runInAsyncScope(async () => {",
-		"\t\t\tawait null;",
-		"\t\t\treturn context.user ?? null;",
-		"\t\t})",
-		"\t);",
-		"}",
-		"/**",
-		" * The same, read in a timer started inside the scope.",
-		" * @param {*} res - The resource.",
-		" * @returns {Promise<*>} What the timer read.",
-		" */",
-		"export function enterTimer(res) {",
-		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
-		"\t\tres.runInAsyncScope(() => new Promise((resolve) => setTimeout(() => resolve(context.user ?? null), 0)))",
-		"\t);",
-		"}",
-		"/**",
-		" * The same, read in a promise chain started inside the scope.",
-		" * @param {*} res - The resource.",
-		" * @returns {Promise<*>} What the chain read.",
-		" */",
-		"export function enterChain(res) {",
-		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
-		"\t\tres.runInAsyncScope(() =>",
-		"\t\t\tPromise.resolve()",
-		"\t\t\t\t.then(() => null)",
-		"\t\t\t\t.then(() => context.user ?? null)",
-		"\t\t)",
-		"\t);",
-		"}",
-		"/**",
-		" * The same, with what `metadata.self()` names for code inside the scope.",
+		" * Enter a resource inside the module's own run and answer what its scope read, with `metadata.self()`'s path.",
 		" * @param {*} res - The resource.",
 		" * @returns {Promise<*>} What the scope read and the self path.",
 		" */",
@@ -167,15 +128,6 @@ beforeAll(() => {
 		"\treturn res.runInAsyncScope(() => context.user ?? null);",
 		"}",
 		"/**",
-		" * Run code of the module's own through a snapshot another flow made, entering a resource there.",
-		" * @param {Function} snapshot - The snapshot.",
-		" * @param {*} res - The resource.",
-		" * @returns {*} What the scope read.",
-		" */",
-		"export function viaSnapshot(snapshot, res) {",
-		"\treturn snapshot(() => res.runInAsyncScope(() => context.user ?? null));",
-		"}",
-		"/**",
 		" * Run a function another module handed in inside the module's own run.",
 		" * @param {Function} fn - The handed function.",
 		" * @param {*} res - The resource.",
@@ -183,6 +135,99 @@ beforeAll(() => {
 		" */",
 		"export function relay(fn, res) {",
 		'\treturn self.slothlet.context.run({ user: "visitor" }, () => fn(res));',
+		"}",
+		"/**",
+		" * Enter a resource inside the module's own run and make a second resource inside the scope, handing it to",
+		" * `opened`, then hold the run open across an `await` until the host resolves `gate`.",
+		" * @param {*} res - The resource.",
+		" * @param {Promise<void>} gate - The promise the host resolves to let the scope resume.",
+		" * @param {Function} opened - Called inside the entry with the second resource, before the `await`.",
+		" * @returns {Promise<*>} What the scope read after the await.",
+		" */",
+		"export function hold(res, gate, opened) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
+		"\t\tres.runInAsyncScope(async () => {",
+		'\t\t\topened(new AsyncResource("inner"));',
+		"\t\t\tawait gate;",
+		"\t\t\treturn context.user ?? null;",
+		"\t\t})",
+		"\t);",
+		"}",
+		"/**",
+		" * A function of the module's own, handed out, which enters a resource.",
+		" * @returns {Function} The function.",
+		" */",
+		"export function give() {",
+		"\treturn (res) => res.runInAsyncScope(() => context.user ?? null);",
+		"}"
+	]);
+	write("api/guest/enter/enter.mjs", [
+		'import { self, context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Enter a resource inside the module's own run and answer what its scope read.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the scope read.",
+		" */",
+		"export default function enter(res) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () => res.runInAsyncScope(() => context.user ?? null));',
+		"}"
+	]);
+	write("api/guest/enter/await.mjs", [
+		'import { self, context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Enter a resource inside the module's own run and answer what its scope read after an `await`.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the scope read.",
+		" */",
+		"export default function (res) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
+		"\t\tres.runInAsyncScope(async () => {",
+		"\t\t\tawait null;",
+		"\t\t\treturn context.user ?? null;",
+		"\t\t})",
+		"\t);",
+		"}"
+	]);
+	write("api/guest/enter/timer.mjs", [
+		'import { self, context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Enter a resource inside the module's own run and answer what a timer started in its scope read.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the timer read.",
+		" */",
+		"export default function timer(res) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
+		"\t\tres.runInAsyncScope(() => new Promise((resolve) => setTimeout(() => resolve(context.user ?? null), 0)))",
+		"\t);",
+		"}"
+	]);
+	write("api/guest/enter/chain.mjs", [
+		'import { self, context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Enter a resource inside the module's own run and answer what a promise chain started in its scope read.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the chain read.",
+		" */",
+		"export default function chain(res) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
+		"\t\tres.runInAsyncScope(() =>",
+		"\t\t\tPromise.resolve()",
+		"\t\t\t\t.then(() => null)",
+		"\t\t\t\t.then(() => context.user ?? null)",
+		"\t\t)",
+		"\t);",
+		"}"
+	]);
+	write("api/guest/enter/snapshot.mjs", [
+		'import { context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Run code of the module's own through a snapshot another flow made, entering a resource there.",
+		" * @param {Function} take - The snapshot.",
+		" * @param {*} res - The resource.",
+		" * @returns {*} What the scope read.",
+		" */",
+		"export default function snapshot(take, res) {",
+		"\treturn take(() => res.runInAsyncScope(() => context.user ?? null));",
 		"}"
 	]);
 	write("api/other/other.mjs", [
@@ -196,25 +241,6 @@ beforeAll(() => {
 		'\treturn new AsyncResource("job");',
 		"}",
 		"/**",
-		" * Enter a resource without a run around the entry.",
-		" * @param {*} res - The resource.",
-		" * @returns {*} What the scope read.",
-		" */",
-		"export function enter(res) {",
-		"\treturn res.runInAsyncScope(() => context.user ?? null);",
-		"}",
-		"/**",
-		" * Enter a resource without a run around the entry, read after an `await` inside the scope.",
-		" * @param {*} res - The resource.",
-		" * @returns {Promise<*>} What the scope read.",
-		" */",
-		"export function enterAwait(res) {",
-		"\treturn res.runInAsyncScope(async () => {",
-		"\t\tawait null;",
-		"\t\treturn context.user ?? null;",
-		"\t});",
-		"}",
-		"/**",
 		" * A function another module can hand in, which enters a resource.",
 		" * @returns {Function} The function.",
 		" */",
@@ -222,11 +248,47 @@ beforeAll(() => {
 		"\treturn (res) => res.runInAsyncScope(() => context.user ?? null);",
 		"}",
 		"/**",
+		" * A function another module can hand in, which enters a resource and reads after an `await` inside the scope.",
+		" * @returns {Function} The function.",
+		" */",
+		"export function later() {",
+		"\treturn (res) =>",
+		"\t\tres.runInAsyncScope(async () => {",
+		"\t\t\tawait null;",
+		"\t\t\treturn context.user ?? null;",
+		"\t\t});",
+		"}",
+		"/**",
 		" * A plain read, for a leaf called inside a scope the host entered.",
 		" * @returns {*} The context user.",
 		" */",
 		"export function read() {",
 		"\treturn context.user ?? null;",
+		"}"
+	]);
+	write("api/other/enter/enter.mjs", [
+		'import { context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Enter a resource without a run around the entry.",
+		" * @param {*} res - The resource.",
+		" * @returns {*} What the scope read.",
+		" */",
+		"export default function enter(res) {",
+		"\treturn res.runInAsyncScope(() => context.user ?? null);",
+		"}"
+	]);
+	write("api/other/enter/await.mjs", [
+		'import { context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Enter a resource without a run around the entry, read after an `await` inside the scope.",
+		" * @param {*} res - The resource.",
+		" * @returns {Promise<*>} What the scope read.",
+		" */",
+		"export default function (res) {",
+		"\treturn res.runInAsyncScope(async () => {",
+		"\t\tawait null;",
+		"\t\treturn context.user ?? null;",
+		"\t});",
 		"}"
 	]);
 	write("api/third/third.mjs", [
@@ -478,34 +540,49 @@ describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ ru
 			expect(await api.other.enter(res)).toBe(null);
 		});
 
+		it("a resource a module's call made outside every run, entered by another module with no run, reads nothing", async () => {
+			const res = await api.other.make();
+			expect(await api.third.enter(res)).toBe(null);
+		});
+
+		it("a resource the host made outside every run carries the innermost of nested runs around the entry", async () => {
+			const Resource = currentAsyncResource();
+			expect(await api.guest.nested(new Resource("job"))).toBe("inner");
+		});
+
+		it("a resource a module's call made outside every run carries the innermost of nested runs around the entry", async () => {
+			const res = await api.other.make();
+			expect(await api.guest.nested(res)).toBe("inner");
+		});
+
 		it("a resource the host made outside every run carries the run around the entry after an await", async () => {
 			const Resource = currentAsyncResource();
-			expect(await api.guest.enterAwait(new Resource("job"))).toBe("visitor");
+			expect(await api.guest.enter.await(new Resource("job"))).toBe("visitor");
 		});
 
 		it("a resource the host made outside every run carries the run around the entry into a timer of the scope", async () => {
 			const Resource = currentAsyncResource();
-			expect(await api.guest.enterTimer(new Resource("job"))).toBe("visitor");
+			expect(await api.guest.enter.timer(new Resource("job"))).toBe("visitor");
 		});
 
 		it("a resource the host made outside every run carries the run around the entry into a promise chain of the scope", async () => {
 			const Resource = currentAsyncResource();
-			expect(await api.guest.enterChain(new Resource("job"))).toBe("visitor");
+			expect(await api.guest.enter.chain(new Resource("job"))).toBe("visitor");
 		});
 
 		it("a resource a module's call made outside every run carries the run around the entry after an await", async () => {
 			const res = await api.other.make();
-			expect(await api.guest.enterAwait(res)).toBe("visitor");
+			expect(await api.guest.enter.await(res)).toBe("visitor");
 		});
 
 		it("a resource a module's call made outside every run carries the run around the entry into a timer of the scope", async () => {
 			const res = await api.other.make();
-			expect(await api.guest.enterTimer(res)).toBe("visitor");
+			expect(await api.guest.enter.timer(res)).toBe("visitor");
 		});
 
 		it("entering code with no run around the entry reads nothing after an await", async () => {
 			const Resource = currentAsyncResource();
-			expect(await api.other.enterAwait(new Resource("job"))).toBe(null);
+			expect(await api.other.enter.await(new Resource("job"))).toBe(null);
 		});
 
 		it.runIf(runtime === "async")(
@@ -513,7 +590,7 @@ describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ ru
 			async () => {
 				const Resource = currentAsyncResource();
 				const snapshot = await api.slothlet.context.run({ user: "mallory" }, () => AsyncLocalStorage.snapshot());
-				expect(await api.guest.viaSnapshot(snapshot, new Resource("job"))).toBe(null);
+				expect(await api.guest.enter.snapshot(snapshot, new Resource("job"))).toBe(null);
 			}
 		);
 
@@ -522,9 +599,81 @@ describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ ru
 			async () => {
 				const Resource = currentAsyncResource();
 				const snapshot = await api.third.snap();
-				expect(await api.guest.viaSnapshot(snapshot, new Resource("job"))).toBe(null);
+				expect(await api.guest.enter.snapshot(snapshot, new Resource("job"))).toBe(null);
 			}
 		);
+	}
+);
+
+describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ runtime, ...entry }))))(
+	"a resource made inside an entered scope while that entry's run is open > $runtime / $mode / $name",
+	({ runtime, mode, permissions }) => {
+		let api;
+
+		beforeAll(async () => {
+			api = await slothlet({
+				base: path.join(ROOT, "api"),
+				runtime,
+				mode,
+				silent: true,
+				...(permissions ? { permissions } : {})
+			});
+			await api.guest;
+			await api.other;
+		});
+
+		afterAll(async () => {
+			await api?.shutdown();
+			api = null;
+		});
+
+		/**
+		 * Have `guest.hold()` enter a resource inside its visitor run and make a second one in the scope, holding the run
+		 * open, and run `use` with the second resource while it is open.
+		 * @param {boolean} moduleMaker - Whether the first resource is made by `other.make()` instead of the host.
+		 * @param {function(*): Promise<*>} use - What to do with the second resource.
+		 * @returns {Promise<*>} What `use` answered; the held entry is checked to have kept its run.
+		 */
+		async function whileHeld(moduleMaker, use) {
+			const res = moduleMaker ? await api.other.make() : new (currentAsyncResource())("job");
+			let release;
+			const gate = new Promise((resolve) => (release = resolve));
+			let inner = null;
+			const held = api.guest.hold(res, gate, (made) => (inner = made));
+			expect(inner).not.toBe(null);
+			let answer;
+			try {
+				answer = await use(inner);
+			} finally {
+				release();
+			}
+			expect(await held).toBe("visitor");
+			return answer;
+		}
+
+		describe.each([
+			["the host", false],
+			["a module's call outside every run", true]
+		])("the entered resource made by %s", (_, moduleMaker) => {
+			it("another module's code with no store reads nothing through the second resource", async () => {
+				const fn = await api.other.give();
+				expect(await whileHeld(moduleMaker, (inner) => fn(inner))).toBe(null);
+			});
+
+			it("another module's code with no store reads nothing through the second resource after an await", async () => {
+				const fn = await api.other.later();
+				expect(await whileHeld(moduleMaker, (inner) => fn(inner))).toBe(null);
+			});
+
+			it("another module's call with no run around the entry reads nothing through the second resource", async () => {
+				expect(await whileHeld(moduleMaker, (inner) => api.other.enter(inner))).toBe(null);
+			});
+
+			it("the maker's own code with no store keeps the run the second resource was made in", async () => {
+				const fn = await api.guest.give();
+				expect(await whileHeld(moduleMaker, (inner) => fn(inner))).toBe("visitor");
+			});
+		});
 	}
 );
 

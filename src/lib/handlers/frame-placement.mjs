@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:54:24-08:00 (1797724464)
+ *	@Last modified time: 2026-12-19T17:32:19-08:00 (1797730339)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -842,6 +842,9 @@ function* runtime_siteFrames(callSites, lean, skip = 0, stop = Infinity) {
 		// a frame of slothlet's own wrapper over a built-in member (see runtime_standsForBuiltin). Only a frame of code
 		// loaded from that file is one: a `//# sourceURL` names whatever the evaluating code chose (see runtime_loadedPath).
 		const builtinWrapper = runtime_wrapsBuiltin(site);
+		// The function slothlet's wrapper enters a resource's scope with calls the entered callback straight from Node's
+		// own method, where Node's method alone calls it: it is left out with no gap, so the frames read as Node's would.
+		if (builtinWrapper && runtime_entersScopeOnly(site)) continue;
 		if (skip > 0) {
 			// A frame the walk would yield, passed over: whether a site has a location (or an eval origin) alone says that.
 			if (!builtinWrapper && (location || (site.isEval?.() && String(site.getEvalOrigin?.() ?? "")))) {
@@ -1034,6 +1037,18 @@ function runtime_standsForBuiltin(site, path) {
 	if (typeof name !== "string") return false;
 	for (let index = 0; index < AS_BUILTIN.names.length; index++) if (AS_BUILTIN.names[index] === name) return true;
 	return false;
+}
+
+/**
+ * Whether a V8 call site that stands for a built-in member (see {@link runtime_standsForBuiltin}) is the function
+ * slothlet's wrapper enters a resource's scope with (see `wrapScopeEntry` in `handlers/context-async`): it stands for
+ * nothing of Node's, as Node's own method calls the entered callback with no frame between them.
+ * @param {object} site - A V8 call site the caller found to stand for a built-in member.
+ * @returns {boolean} True for such a frame.
+ * @private
+ */
+function runtime_entersScopeOnly(site) {
+	return site.getFunctionName?.() === AS_BUILTIN.names[1] && runtime_loadedPath(site) === asBuiltinPath;
 }
 
 /**

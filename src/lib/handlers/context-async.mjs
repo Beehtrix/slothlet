@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:54:23-08:00 (1797724463)
+ *	@Last modified time: 2026-12-19T17:32:19-08:00 (1797730339)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -320,6 +320,53 @@ const SCOPE_ENTRY_AMBIENT = new WeakMap();
 let SCOPE_ENTRY_TOKEN_STORE = null;
 
 /**
+ * The tokens an entry that recorded no run found in the scope it entered, each kept against the token it stands for (see
+ * {@link wrapScopeEntry}). A resource made inside an entry's extent holds that entry's token, so a later entry of it
+ * would find the token in place without having opened anything: the stand-in says the token came with the resource, not
+ * with the entry. Code there runs in the run the token names only when it is that run's own code (the resource's
+ * maker, as the live runtime pins it); anyone else's code acts outside the run (#1524).
+ * @type {WeakMap<object, object>}
+ * @private
+ */
+const SCOPE_ENTRY_CAPTURED = new WeakMap();
+
+/**
+ * Whether an entry has recorded a run (see {@link SCOPE_ENTRY_AMBIENT}) since the process started: until one has, no
+ * resource can hold a token, and an entry that records nothing passes straight through.
+ * @type {boolean}
+ * @private
+ */
+let scopeEntryRecorded = false;
+
+/**
+ * Whether a store could be the run an entry carries into a scope (see `ambientScopeFlow` in
+ * {@link AsyncContextManager}): a `run()` / `scope()` flow that is not a stand-in, opened by a module. The fields read
+ * are set when a store is made and not changed after, so a store this answers false for is never carried in, whatever
+ * runs later.
+ * @param {*} store - The store.
+ * @returns {boolean} False when it can never be carried in.
+ * @private
+ */
+function mayCarryIn(store) {
+	if (store === undefined || store === null || typeof store !== "object") return false;
+	if (store.parentInstanceID === undefined || store[FLOW_OF] !== undefined) return false;
+	return !!(store.currentWrapper || store.callerWrapper);
+}
+
+/**
+ * The run an entry's token names, whether the token is the entry's own or one that came with the resource (see
+ * {@link SCOPE_ENTRY_CAPTURED}). Undefined when no token is in place or it names nothing.
+ * @param {*} token - The token in place.
+ * @returns {object|undefined} The recorded store.
+ * @private
+ */
+function tokenAmbient(token) {
+	if (token === undefined || token === null || typeof token !== "object") return undefined;
+	const captured = WeakMapMethods.get(SCOPE_ENTRY_CAPTURED, token);
+	return WeakMapMethods.get(SCOPE_ENTRY_AMBIENT, captured === undefined ? token : captured);
+}
+
+/**
  * The ambient-capture wrapper over `AsyncResource.prototype.runInAsyncScope()` and its layer (see
  * `helpers/boundary-patch-layers`), while it is installed: from the first instance on the async runtime starting until
  * the last one shuts down (see {@link wrapScopeEntry} and {@link unwrapScopeEntry}). Null otherwise.
@@ -373,9 +420,11 @@ function enterEntryToken(token) {
  * Put the ambient-capture wrapper over `AsyncResource.prototype.runInAsyncScope()` when the first instance on the async
  * runtime starts (see {@link AsyncContextManager#holdJobHook}): an entry with a store around it records that store
  * against a token of its own and enters the token in the entered scope (see {@link SCOPE_ENTRY_AMBIENT}), so only the
- * entry's extent resolves it. An entry with no store around it records nothing and passes through unchanged, so it
- * never carries an earlier entry's run. Everything else passes through unchanged too — the entered callback sees the
- * resource's own async context exactly as Node runs it, so the maker's own code keeps its pin (#1524).
+ * entry's extent resolves it. An entry with no store around it records nothing, so it never carries an earlier entry's
+ * run; where the resource holds a token (it was made inside an entry's extent), the token goes in place as one that
+ * came with the resource, which only the run's own code is carried into (see {@link SCOPE_ENTRY_CAPTURED}). Everything
+ * else passes through unchanged — the entered callback sees the resource's own async context exactly as Node runs it,
+ * so the maker's own code keeps its pin (#1524).
  *
  * The wrapper is a layer of the boundary patches (see `helpers/boundary-patch-layers`): it answers `name` and `length`
  * as the method it covers does, passes straight through once its layer is closed, and {@link unwrapScopeEntry} puts
@@ -400,19 +449,46 @@ function wrapScopeEntry(manager) {
 		let token = null;
 		if (layer.active && manager.store !== null) {
 			try {
-				// The store the entering code acts in, told as any read there is: code that put itself in a flow it is not
-				// part of (a snapshot of another's run, say) acts outside it and records no run, while code of the run —
-				// the host's included — records the run it is in, as the live runtime reads off its stack.
-				const ambient = manager.activeStore();
-				if (ambient !== undefined && ambient !== null && typeof ambient === "object") {
-					token = Objects.freeze(Objects.create(null));
-					WeakMapMethods.set(SCOPE_ENTRY_AMBIENT, token, ambient);
+				// Telling the entering code reads the stack. It is skipped where no answer it could give is ever carried in:
+				// the store in place, the flow a stand-in stands outside of, and the run a token in place names are the only
+				// stores it can answer with that are not a stand-in, so when none of them could be carried in, nothing is.
+				const raw = manager.store.getStore();
+				const pending = SCOPE_ENTRY_TOKEN_STORE.getStore();
+				const outsideOf = raw !== undefined && raw !== null && typeof raw === "object" ? raw[FLOW_OF] : undefined;
+				if (mayCarryIn(raw) || mayCarryIn(outsideOf) || mayCarryIn(tokenAmbient(pending))) {
+					// The store the entering code acts in, told as any read there is: code that put itself in a flow it is not
+					// part of (a snapshot of another's run, say) acts outside it and records no run, while code of the run —
+					// the host's included — records the run it is in, as the live runtime reads off its stack.
+					const ambient = manager.activeStore();
+					if (ambient !== undefined && ambient !== null && typeof ambient === "object") {
+						token = Objects.freeze(Objects.create(null));
+						WeakMapMethods.set(SCOPE_ENTRY_AMBIENT, token, ambient);
+						scopeEntryRecorded = true;
+					}
 				}
 			} catch {
 				// Not recorded: the scope is told by its frames alone, as before.
 			}
 		}
-		if (token === null) return Reflect.apply(below, this, concatLists([fn, thisArg], args));
+		if (token === null) {
+			if (!scopeEntryRecorded || typeof fn !== "function") return Reflect.apply(below, this, concatLists([fn, thisArg], args));
+			// An entry that records nothing may enter a resource made inside another entry's extent, which holds that
+			// entry's token: the token goes in place as one that came with the resource (see SCOPE_ENTRY_CAPTURED).
+			const bare = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
+				const held = SCOPE_ENTRY_TOKEN_STORE.getStore();
+				if (held === undefined || held === null || typeof held !== "object" || WeakMapMethods.has(SCOPE_ENTRY_CAPTURED, held))
+					return Reflect.apply(fn, thisArg, enteredArgs);
+				const stand = Objects.freeze(Objects.create(null));
+				WeakMapMethods.set(SCOPE_ENTRY_CAPTURED, stand, held);
+				const restore = enterEntryToken(stand);
+				try {
+					return Reflect.apply(fn, thisArg, enteredArgs);
+				} finally {
+					if (restore !== null) restore();
+				}
+			};
+			return Reflect.apply(below, this, concatLists([bare, thisArg], args));
+		}
 		const entered = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
 			const restore = enterEntryToken(token);
 			try {
@@ -2034,8 +2110,7 @@ export class AsyncContextManager {
 	 */
 	#ambientScopeFlow(instanceID) {
 		const token = SCOPE_ENTRY_TOKEN_STORE === null ? undefined : SCOPE_ENTRY_TOKEN_STORE.getStore();
-		if (token === undefined || token === null || typeof token !== "object") return undefined;
-		const ambient = WeakMapMethods.get(SCOPE_ENTRY_AMBIENT, token);
+		const ambient = tokenAmbient(token);
 		if (ambient === undefined || ambient === null || typeof ambient !== "object") return undefined;
 		// Only a `run()` / `scope()` flow carries in: the instance's own store does not, and neither does the view of
 		// code that acted outside a flow it had put itself in, whatever code entered the resource from there.
@@ -2049,7 +2124,31 @@ export class AsyncContextManager {
 		if (opener === null || opener === undefined) return undefined;
 		// The run has settled since the entry (its store left the instances): the code runs as its own call outside it.
 		if (!MapMethods.has(this.instances, ambient.instanceID)) return undefined;
+		// A token that came with the resource, not with the entry (see SCOPE_ENTRY_CAPTURED): the run is the resource's
+		// own, so its own code keeps it, as the maker keeps a resource's pinned run, and anyone else's acts outside it.
+		if (WeakMapMethods.has(SCOPE_ENTRY_CAPTURED, token)) return this.#toldAgainst(ambient);
 		return ambient;
+	}
+
+	/**
+	 * The store code acts in inside the scope of a resource that holds a run it was made in (see
+	 * {@link AsyncContextManager#ambientScopeFlow}): the run, for the run's own code; outside it, as the leaf it is, for
+	 * anyone else's.
+	 * @param {object} flow - The run.
+	 * @returns {object|undefined} The store.
+	 * @private
+	 */
+	#toldAgainst(flow) {
+		const instanceID = storeInstanceID(flow);
+		this.#telling = true;
+		let answer;
+		try {
+			answer = runningOutsideFlow(instanceID, this.#ownersOf(flow), this.#making);
+		} finally {
+			this.#telling = false;
+		}
+		if (answer === null || !answer.outside) return flow;
+		return this.outsideView(flow, instanceID, answer.reader);
 	}
 
 	/**
