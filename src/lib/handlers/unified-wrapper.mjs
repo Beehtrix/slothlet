@@ -723,7 +723,6 @@ var M;
 /** Bindings of the layers this file's own code uses, taken from the method table when the chain is registered. */
 let isPrototypeHandle,
 	isModuleProxy,
-	standInOriginal,
 	RUN_VIEWS,
 	HOST_FRONTS,
 	SELF_MEMBER_VIEWS,
@@ -1327,7 +1326,6 @@ class UnifiedWrapper extends TrapsLayer(
 			isSlothletValue = methods.is.slothletValue;
 			FRAMEWORK_VIEW_TARGETS = methods.rules.FRAMEWORK_VIEW_TARGETS;
 			isModuleProxy = methods.is.moduleProxy;
-			standInOriginal = methods.is.standInOriginal;
 			prototypeChain = methods.prototype.chain;
 			isPosition = methods.is.position;
 			elementAt = methods.nodes.elementAt;
@@ -1901,7 +1899,7 @@ function frontsModuleCode(value) {
 	if (isModuleProxy(fronted)) return true;
 	// A stand-in fronts module code only when what it was made of does: a stand-in of a plain
 	// instance (permissions on hand one out for a module's class instance) runs none of it.
-	const made = standInOriginal(fronted);
+	const made = WeakMapMethods.get(STAND_IN_RECORDS, fronted)?.original;
 	return made !== undefined && made !== fronted && frontsModuleCode(made);
 }
 

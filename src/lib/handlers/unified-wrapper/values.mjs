@@ -1884,20 +1884,6 @@ function isModuleStandIn(value) {
 }
 
 /**
- * The value a stand-in was made of, directly or behind a composition layer, or `undefined` when the value is no
- * stand-in. A stand-in made of a value with no Proxy behind it, a plain class instance above all, runs none of a
- * module's code when it is listed, so a caller decides from what this returns.
- * @param {*} value - The value.
- * @returns {*} What the stand-in was made of, or undefined.
- * @private
- */
-function standInOriginal(value) {
-	const underlying = isCompositionLayer(value) ? layerUnderlying(value) : value;
-	if (value === null || (typeof value !== "object" && typeof value !== "function") || !util.types.isProxy(underlying)) return undefined;
-	return WeakMapMethods.get(STAND_IN_RECORDS, underlying)?.original;
-}
-
-/**
  * Whether a value is a Proxy of a module's own, whose traps are that module's code: not one of slothlet's (an api
  * node, a per-reader view, a stand-in, a version dispatcher, a class-instance wrapper), and for a composition layer,
  * one whose underlying value is such a Proxy. Nothing of the value runs.
@@ -3780,7 +3766,6 @@ export function ValuesLayer(Base) {
 					sharedValue: isSharedValue,
 					slothletValue: isSlothletValue,
 					moduleStandIn: isModuleStandIn,
-					standInOriginal,
 					moduleProxy: isModuleProxy,
 					moduleProxyRoute,
 					builtinFunction: isBuiltinFunction,
