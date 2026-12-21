@@ -1252,21 +1252,36 @@ export function MaterializeLayer(Base) {
 				// the node's checks), where reading it off the emptied impl ran it on an object missing every adopted member.
 				if (readMember) {
 					const serialized = {};
+					// An own `__proto__` key is data like any other (#1441): assigning it would set the result's prototype
+					// and drop the key, so it is defined instead, with the attributes it is held by.
+					const hold = (key, value, described) => {
+						if (key !== "__proto__") {
+							serialized[key] = value;
+							return;
+						}
+						Objects.defineProperty(
+							serialized,
+							key,
+							described === undefined
+								? { __proto__: null, value, writable: true, enumerable: true, configurable: true }
+								: { __proto__: null, ...described, value }
+						);
+					};
 					const take = (key, holder) => {
 						const held = Objects.getOwnPropertyDescriptor(holder, key);
 						if ("value" in held && holder === wrapper) {
 							const child = resolveWrapper(held.value);
-							serialized[key] = child ? UnifiedWrapper._extractFullImpl(child, readMember) : held.value;
+							hold(key, child ? UnifiedWrapper._extractFullImpl(child, readMember) : held.value, held);
 							return;
 						}
 						if ("value" in held) {
-							serialized[key] = held.value;
+							hold(key, held.value, held);
 							return;
 						}
 						const read = readMember(wrapper, key);
 						if (read.withheld) return;
 						const answered = resolveWrapper(read.value);
-						serialized[key] = answered ? UnifiedWrapper._extractFullImpl(answered, readMember) : read.value;
+						hold(key, answered ? UnifiedWrapper._extractFullImpl(answered, readMember) : read.value);
 					};
 					for (let ofIndex = 0, ofList = Objects.keys(wrapper); ofIndex < ofList.length; ofIndex++) {
 						const key = ofList[ofIndex];
@@ -1301,7 +1316,17 @@ export function MaterializeLayer(Base) {
 						Objects.defineProperty(extractFullImpl_result, key, extractFullImpl_held);
 						continue;
 					}
-					extractFullImpl_result[key] = impl[key];
+					// An own `__proto__` key is data like any other (#1441): assigning it would set the result's prototype
+					// and drop the key, so it is defined instead.
+					if (key === "__proto__")
+						Objects.defineProperty(extractFullImpl_result, key, {
+							__proto__: null,
+							value: impl[key],
+							writable: extractFullImpl_held === undefined || extractFullImpl_held.writable !== false,
+							enumerable: extractFullImpl_held === undefined || extractFullImpl_held.enumerable !== false,
+							configurable: extractFullImpl_held === undefined || extractFullImpl_held.configurable !== false
+						});
+					else extractFullImpl_result[key] = impl[key];
 				}
 
 				// Preserve metadata keys needed by ___createChildWrapper for file path resolution: modes-processor puts
