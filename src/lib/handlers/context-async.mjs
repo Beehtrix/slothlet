@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:18:20-08:00 (1797794300)
+ *	@Last modified time: 2026-12-20T11:29:20-08:00 (1797794960)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -89,7 +89,8 @@ import {
 	WeakRefMethods,
 	WeakSet,
 	WeakSetMethods,
-	listPush
+	listPush,
+	listSplice
 } from "#helpers/intrinsics";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
 import { closeLayer, holdsValue, markLayer, matchShape, openLayer } from "#helpers/boundary-patch-layers";
@@ -542,6 +543,10 @@ function wrapScopeEntry(manager) {
 		// scope entered is the resource's own, as Node's method enters it, so the resource is what the scope is told by.
 		const resource = layer.active ? resourceBehind(this) : this;
 		let token = null;
+		// The code that entered the scope, told once: kept with the entry for the jobs made in its extent (see
+		// AsyncContextManager#pushScopeEntry). Undefined where the host, or a function no leaf's call entered, did.
+		let ambient;
+		const tracking = layer.active && manager.permissionInstances > 0;
 		if (layer.active && manager.store !== null) {
 			try {
 				// Telling the entering code reads the stack. It is skipped where no answer it could give is ever carried in:
@@ -550,12 +555,13 @@ function wrapScopeEntry(manager) {
 				const raw = manager.store.getStore();
 				const pending = SCOPE_ENTRY_TOKEN_STORE.getStore();
 				const outsideOf = raw !== undefined && raw !== null && typeof raw === "object" ? raw[FLOW_OF] : undefined;
-				if (mayCarryIn(raw) || mayCarryIn(outsideOf) || mayCarryIn(tokenAmbient(pending))) {
+				const carries = mayCarryIn(raw) || mayCarryIn(outsideOf) || mayCarryIn(tokenAmbient(pending));
+				if (carries || (tracking && raw !== undefined && raw !== null && typeof raw === "object")) {
 					// The store the entering code acts in, told as any read there is: code that put itself in a flow it is not
 					// part of (a snapshot of another's run, say) acts outside it and records no run, while code of the run —
 					// the host's included — records the run it is in, as the live runtime reads off its stack.
-					const ambient = manager.activeStore();
-					if (ambient !== undefined && ambient !== null && typeof ambient === "object") {
+					ambient = manager.activeStore();
+					if (carries && ambient !== undefined && ambient !== null && typeof ambient === "object") {
 						token = Objects.freeze(Objects.create(null));
 						WeakMapMethods.set(SCOPE_ENTRY_AMBIENT, token, ambient);
 						WeakMapMethods.set(SCOPE_ENTRY_OPENER, token, manager.runOpener(ambient));
@@ -566,34 +572,39 @@ function wrapScopeEntry(manager) {
 				// Not recorded: the scope is told by its frames alone, as before.
 			}
 		}
-		if (token === null) {
-			if (!scopeEntryRecorded || typeof fn !== "function") return Reflect.apply(below, resource, concatLists([fn, thisArg], args));
-			// An entry that records nothing may enter a resource made inside another entry's extent, which holds that
-			// entry's token: the token goes in place as one that came with the resource (see SCOPE_ENTRY_CAPTURED).
-			const bare = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
-				const held = SCOPE_ENTRY_TOKEN_STORE.getStore();
-				if (held === undefined || held === null || typeof held !== "object" || WeakMapMethods.has(SCOPE_ENTRY_CAPTURED, held))
-					return Reflect.apply(fn, thisArg, enteredArgs);
-				const stand = Objects.freeze(Objects.create(null));
-				WeakMapMethods.set(SCOPE_ENTRY_CAPTURED, stand, held);
-				const restore = enterEntryToken(stand);
+		const entry = tracking ? manager.pushScopeEntry(resource, ambient) : null;
+		try {
+			if (token === null) {
+				if (!scopeEntryRecorded || typeof fn !== "function") return Reflect.apply(below, resource, concatLists([fn, thisArg], args));
+				// An entry that records nothing may enter a resource made inside another entry's extent, which holds that
+				// entry's token: the token goes in place as one that came with the resource (see SCOPE_ENTRY_CAPTURED).
+				const bare = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
+					const held = SCOPE_ENTRY_TOKEN_STORE.getStore();
+					if (held === undefined || held === null || typeof held !== "object" || WeakMapMethods.has(SCOPE_ENTRY_CAPTURED, held))
+						return Reflect.apply(fn, thisArg, enteredArgs);
+					const stand = Objects.freeze(Objects.create(null));
+					WeakMapMethods.set(SCOPE_ENTRY_CAPTURED, stand, held);
+					const restore = enterEntryToken(stand);
+					try {
+						return Reflect.apply(fn, thisArg, enteredArgs);
+					} finally {
+						if (restore !== null) restore();
+					}
+				};
+				return Reflect.apply(below, resource, concatLists([bare, thisArg], args));
+			}
+			const entered = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
+				const restore = enterEntryToken(token);
 				try {
 					return Reflect.apply(fn, thisArg, enteredArgs);
 				} finally {
 					if (restore !== null) restore();
 				}
 			};
-			return Reflect.apply(below, resource, concatLists([bare, thisArg], args));
+			return Reflect.apply(below, resource, concatLists([entered, thisArg], args));
+		} finally {
+			if (entry !== null) manager.popScopeEntry(entry);
 		}
-		const entered = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
-			const restore = enterEntryToken(token);
-			try {
-				return Reflect.apply(fn, thisArg, enteredArgs);
-			} finally {
-				if (restore !== null) restore();
-			}
-		};
-		return Reflect.apply(below, resource, concatLists([entered, thisArg], args));
 	};
 	// `name` and `length` as Node's own method has them: read-only data properties. V8 names the wrapper's frames by its
 	// `name`, so the frame walk tells them by this file and that name (see runtime_standsForBuiltin).
@@ -1491,6 +1502,51 @@ export class AsyncContextManager {
 	#permissionInstances = 0;
 
 	/**
+	 * The scopes entered through `runInAsyncScope()` that are open now, innermost last: the resource, the store the entering
+	 * code acted in (undefined for the host's own code and for a function no leaf's call entered), and the stand-in the
+	 * jobs made there are marked with once it is built (see {@link AsyncContextManager#pushScopeEntry}).
+	 * @type {Array<{resource: object, ambient: object|undefined, view: object|null}>}
+	 */
+	#scopeEntries = [];
+
+	/**
+	 * How many instances with permissions on this manager holds.
+	 * @returns {number} The count.
+	 * @internal
+	 */
+	get permissionInstances() {
+		return this.#permissionInstances;
+	}
+
+	/**
+	 * Open the record of a scope being entered (see {@link wrapScopeEntry}): the jobs made in its extent are told by the
+	 * code that entered it, which is known here with no stack read. A scope the host's own code enters inside one a module's
+	 * call entered is that call's too.
+	 * @param {object} resource - The resource entered.
+	 * @param {object|undefined} ambient - The store the entering code acts in, undefined for none.
+	 * @returns {{resource: object, ambient: object|undefined, view: object|null}} The entry, to close with {@link AsyncContextManager#popScopeEntry}.
+	 * @internal
+	 */
+	pushScopeEntry(resource, ambient) {
+		const entries = this.#scopeEntries;
+		const entry = { resource, ambient: ambient ?? (entries.length === 0 ? undefined : entries[entries.length - 1].ambient), view: null };
+		listPush(entries, entry);
+		return entry;
+	}
+
+	/**
+	 * Close the record a scope's entry opened.
+	 * @param {{resource: object, ambient: object|undefined, view: object|null}} entry - The entry.
+	 * @returns {void}
+	 * @internal
+	 */
+	popScopeEntry(entry) {
+		const entries = this.#scopeEntries;
+		const at = ArrayMethods.lastIndexOf(entries, entry);
+		if (at !== -1) listSplice(entries, at, 1);
+	}
+
+	/**
 	 * What the last stretch told at a resource's making was told: its count, the store running, and the stand-in store
 	 * (or the store itself, for the flow's code).
 	 * @type {{stretch: number, store: object, active: object|undefined}|null}
@@ -2039,7 +2095,7 @@ export class AsyncContextManager {
 			}
 			if (this.#telling) return;
 			if (store === undefined) {
-				this.#markScopeJob(resource);
+				this.#markScopeJob(resource, type);
 				return;
 			}
 			if (store[FLOW_OF] !== undefined) {
@@ -2665,7 +2721,7 @@ export class AsyncContextManager {
 	 * @returns {void}
 	 * @private
 	 */
-	#markScopeJob(resource) {
+	#markScopeJob(resource, type) {
 		// Only an instance with permissions on has an identity to refuse a stand-in's code (and the stack reads below cost more
 		// than the promise they are for).
 		if (this.#permissionInstances === 0) return;
@@ -2674,6 +2730,33 @@ export class AsyncContextManager {
 		if (scope === resource || AsyncResource === null || WeakSetMethods.has(MICROTASKS, scope) || !inheritsFrom(scope, AsyncResource))
 			return;
 		if (isScopeResource(resource)) return;
+		// Code that runs because a module entered a scope was started by that module, whatever it calls: told where the scope
+		// was entered, with no stack read (see pushScopeEntry).
+		const entries = this.#scopeEntries;
+		const entry = entries.length !== 0 && entries[entries.length - 1].resource === scope ? entries[entries.length - 1] : null;
+		if (entry !== null) {
+			const ambient = entry.ambient;
+			if (ambient !== undefined && ambient !== null && typeof ambient === "object") {
+				if (ambient.currentWrapper || ambient[OUTSIDE_FLOW] === true) {
+					if (entry.view === null) {
+						const instanceID = storeInstanceID(ambient);
+						const base = MapMethods.get(this.instances, instanceID);
+						if (base !== undefined)
+							entry.view =
+								ambient[HOST_CALLED] === true || ambient[OUTSIDE_FLOW] === true
+									? ambient
+									: this.outsideView(base, instanceID, ambient.currentWrapper, false, true);
+					}
+					if (entry.view !== null && entry.view !== undefined) {
+						WeakMapMethods.set(OUTSIDE_JOBS, resource, entry.view);
+						this.#jobsMarked = true;
+						return;
+					}
+				}
+			}
+			// The host entered the scope: a promise it makes there is the host's, unless a job a module started runs (told below).
+			if (type === "PROMISE" && this.#jobStarter() === undefined) return;
+		}
 		// Nothing of an instance's or a package's on the stack: the host's own code made it, and its job is the host's.
 		if (onlyHostCode()) {
 			// What it hands Node is still a job's the code that started the job it runs in started (a host listener a module's
