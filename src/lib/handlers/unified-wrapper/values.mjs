@@ -3482,20 +3482,23 @@ function shownMembersUnchanged(cached, members) {
 }
 
 /**
- * What an inspection's members hold for a member whose value is an ancestor node's own value (#1420): the ancestor
- * node, so the render walking the node meets a node it has shown already and its own cycle detection marks the
- * repeat, the way `stableShown` hands a node asked for twice the very object it is walking (#1275). The read hands
- * such a member a fresh node below it (a plain object's member read stays a view at the path read, #1375), so a
- * self-referring object assigned at the api root re-entered the hook at every step and a deep render never finished,
- * where plain JS prints the cycle and an exported one already prints it — an eager adoption holds a cycle member
- * unwrapped. Only a member handed as a plain (non-instance, non-proxy) node collapses; everything else is shown as
- * the read hands it, and nothing but what the inspection shows changes.
+ * What an inspection's members hold for a member whose value is the node's own value or an ancestor node's own value
+ * (#1420): that node itself, so the render walking the node meets an object it has shown already and its own cycle
+ * detection marks the repeat, the way `stableShown` hands a node asked for twice the very object it is walking
+ * (#1275). The read hands such a member a fresh node below the node read (a plain object's member read stays a view
+ * at the path read, #1375), so a self-referring object assigned at the api root re-entered the hook at every step —
+ * the node's own cycle printing itself a second time — and a deep render never finished, where plain JS prints the
+ * cycle and an exported one already prints it — an eager adoption holds a cycle member unwrapped. Only a member
+ * handed as a plain (non-instance, non-proxy) node collapses; everything else is shown as the read hands it, and
+ * nothing but what the inspection shows changes.
  * @param {object} wrapper - The node being inspected.
  * @param {*} value - What the member read handed.
  * @returns {*} The value to show.
  * @private
  *
  * @example
+ * const s = { v: 1 }; s.self = s; api.s = s;
+ * util.inspect(api.s, { depth: null }); // `<ref *1> { v: 1, self: [Circular *1] }`, as the plain value prints
  * const o = { a: 1, kids: [] }; o.kids.push({ i, up: o }); api.r = o;
  * util.inspect(api.r, { depth: 10 }); // `[Circular *1]` where `up` leads back, as the plain value prints
  */
@@ -3514,6 +3517,17 @@ function inspectMemberShown(wrapper, value) {
 	const path = String(wrapper.____slothletInternal.apiPath ?? "");
 	if (path === "") return value;
 	const segments = splitText(path, ".");
+	// The node itself: a member whose value is the node's own value (`o.self = o`) shows as the node itself, where
+	// the read's fresh view below the node prints the node a second time (#1420). When the node is the value passed
+	// to util.inspect, the proxy returned is the object the render has in its seen-set already, so Node's own cycle
+	// detection marks the repeat.
+	const wrapperInternal = wrapper.____slothletInternal;
+	const wrapperImpl = wrapperInternal.impl;
+	const wrapperOriginal = copySourceOf(wrapperImpl) ?? wrapperImpl;
+	const wrapperUnderlying = wrapperImpl === null || wrapperImpl === undefined ? null : layerUnderlying(wrapperImpl);
+	if (wrapperInternal.sourceValue === source || wrapperOriginal === source || wrapperUnderlying === source) {
+		return wrapperInternal.proxy;
+	}
 	for (let depth = segments.length - 1; depth > 0; depth--) {
 		const node = nodeAtPath(wrapper.____slothlet, ArrayMethods.join(copyList(segments, 0, depth), "."));
 		if (node === null) continue;

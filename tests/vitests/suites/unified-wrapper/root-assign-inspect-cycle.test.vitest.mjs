@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T12:49:35+00:00 (1797598175)
+ *	@Last modified time: 2026-12-20T23:48:13-08:00 (1797839293)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -18,8 +18,11 @@
  *
  * `util.inspect(api.r)` on `{ a: 1, kids: [{ i, up: o }, ...] }` must print `[Circular *1]` where
  * `up` leads back to `r`, at a bounded depth and at `depth: null`, instead of re-expanding a fresh
- * member view at every step. The same shape exported from a module file already prints correctly;
- * the suite pins that as the control.
+ * member view at every step, and a root self-cycle — `s.self = s` on the object itself — must print
+ * `<ref *1> { v: 1, self: [Circular *1] }` as the plain value does, not the node expanded a second
+ * time. Every row asserts the exact text a twin built by the same factory prints, the way
+ * api-manager/inspect-hook-circular does. The same shape exported from a module file already prints
+ * correctly; the suite pins that as the control.
  * @module tests/vitests/suites/unified-wrapper/root-assign-inspect-cycle
  */
 
@@ -57,26 +60,33 @@ describe.each(CONFIGS)(
 			return o;
 		}
 
-		it("prints [Circular *1] where up leads back (depth 10)", async () => {
-			api = await slothlet({ base: TEST_DIRS.API_TEST, mode, runtime, silent: true });
-			api.r = buildRootObject();
-			const text = util.inspect(api.r, { depth: 10 });
-			expect(text).toContain("[Circular *1]");
-		});
-
-		it("finishes at depth null and prints [Circular *1]", async () => {
-			api = await slothlet({ base: TEST_DIRS.API_TEST, mode, runtime, silent: true });
+		function buildSelfCycle() {
 			const s = { v: 1 };
 			s.self = s;
-			api.s = s;
-			const text = util.inspect(api.s, { depth: null });
-			expect(text).toContain("[Circular *1]");
+			return s;
+		}
+
+		it("prints as the plain twin does where up leads back (depth 10)", { timeout: 5000 }, async () => {
+			api = await slothlet({ base: TEST_DIRS.API_TEST, mode, runtime, silent: true });
+			api.r = buildRootObject();
+			expect(util.inspect(api.r, { depth: 10 })).toBe(util.inspect(buildRootObject(), { depth: 10 }));
 		});
 
-		it("the same shape exported from a module file already prints [Circular *1] (control)", async () => {
+		it("prints as the plain twin does where up leads back (depth null)", { timeout: 5000 }, async () => {
+			api = await slothlet({ base: TEST_DIRS.API_TEST, mode, runtime, silent: true });
+			api.r = buildRootObject();
+			expect(util.inspect(api.r, { depth: null })).toBe(util.inspect(buildRootObject(), { depth: null }));
+		});
+
+		it("a root self-cycle prints as the plain twin does at depth null", { timeout: 5000 }, async () => {
+			api = await slothlet({ base: TEST_DIRS.API_TEST, mode, runtime, silent: true });
+			api.s = buildSelfCycle();
+			expect(util.inspect(api.s, { depth: null })).toBe(util.inspect(buildSelfCycle(), { depth: null }));
+		});
+
+		it("the same shape exported from a module file prints as the plain twin does (control)", { timeout: 5000 }, async () => {
 			api = await slothlet({ base: FIXTURE, mode, runtime, silent: true });
-			const text = util.inspect(api.data.o, { depth: 10 });
-			expect(text).toContain("[Circular *1]");
+			expect(util.inspect(api.data.o, { depth: 10 })).toBe(util.inspect(buildRootObject(), { depth: 10 }));
 		});
 	}
 );
