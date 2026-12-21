@@ -626,7 +626,8 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			}
 		});
 
-		it.skipIf(process.platform === "win32")("a checked process.kill delivers every signal name of this platform as itself", async () => {
+		// The state of the stopped child is read from /proc, which only Linux has.
+		it.skipIf(process.platform !== "linux")("a checked process.kill delivers every signal name of this platform as itself", async () => {
 			// The child counts each signal it receives by number, and a barrier signal after each one shows nothing else arrived.
 			process.kill = realKill;
 			process._kill = realUnderscoreKill;
