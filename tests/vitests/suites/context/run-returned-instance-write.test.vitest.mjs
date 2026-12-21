@@ -24,7 +24,7 @@
  * its own write back while it is open. The string-keyed and symbol-keyed methods go through the run view's member
  * hand-out on different branches, so both are read. The class instance is a full-isolation fixture member (a leaf
  * file's class-instance default), read in eager and lazy mode, in the async and live runtimes, with permissions off and
- * on; the symbol-keyed rows run on the eager async configuration with permissions off.
+ * on, for the string-keyed and the symbol-keyed rows alike.
  *
  * Fixture: `api_tests/api_test_1538_returned_instance_write/box.mjs`.
  */
@@ -119,28 +119,29 @@ describe.each(CONFIGS)(
 	}
 );
 
-describe("a write through the instance a symbol-keyed method returns stays in a full run", () => {
-	// A symbol-keyed method of the layered node reaches the run view's member hand-out at its symbol branch, not the
-	// string-key fall-through the rows above read the string-keyed method through. Eager, the async runtime, permissions
-	// off.
-	const config = { mode: "eager", runtime: "async", permissions: "off" };
+describe.each(CONFIGS)(
+	"a write through the instance a symbol-keyed method returns stays in a full run ($mode, $runtime, permissions $permissions)",
+	(config) => {
+		// A symbol-keyed method of the layered node reaches the run view's member hand-out at its symbol branch, not the
+		// string-key fall-through the rows above read the string-keyed method through.
 
-	it("a module write through the instance the symbol-keyed method returns stays in the run", async () => {
-		const api = await mount(config);
-		await api.box;
-		const seen = await api.slothlet.context.run({}, () => api.box.bumpSymbolReturned());
-		expect(seen).toBe(9);
-		expect(api.box.store).toBe(1);
-	});
-
-	it("a host write through the instance the symbol-keyed method returns stays in the run", async () => {
-		const api = await mount(config);
-		await api.box;
-		const seen = await api.slothlet.context.run({}, () => {
-			self.box[boxTag]().store = 9;
-			return self.box.store;
+		it("a module write through the instance the symbol-keyed method returns stays in the run", async () => {
+			const api = await mount(config);
+			await api.box;
+			const seen = await api.slothlet.context.run({}, () => api.box.bumpSymbolReturned());
+			expect(seen).toBe(9);
+			expect(api.box.store).toBe(1);
 		});
-		expect(seen).toBe(9);
-		expect(api.box.store).toBe(1);
-	});
-});
+
+		it("a host write through the instance the symbol-keyed method returns stays in the run", async () => {
+			const api = await mount(config);
+			await api.box;
+			const seen = await api.slothlet.context.run({}, () => {
+				self.box[boxTag]().store = 9;
+				return self.box.store;
+			});
+			expect(seen).toBe(9);
+			expect(api.box.store).toBe(1);
+		});
+	}
+);
