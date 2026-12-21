@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:15:19-08:00 (1797794119)
+ *	@Last modified time: 2026-12-20T11:18:20-08:00 (1797794300)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2942,7 +2942,11 @@ export class AsyncContextManager {
 						store.moduleLoad.record(),
 						store.moduleLoad
 					);
-				return manager.store.run(store, Reflect.apply, fn, thisArg, args);
+				// Entered through the call's own frame: the frames past it are the code that emitted, not the listener's flow, so the
+				// walk that tells who runs stops here instead of reading on into the emitter's callers.
+				return store.currentWrapper
+					? manager.store.run(store, enterCall, store.currentWrapper, fn, thisArg, args)
+					: manager.store.run(store, Reflect.apply, fn, thisArg, args);
 			}
 		});
 	}
