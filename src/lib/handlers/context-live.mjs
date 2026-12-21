@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T20:22:50-08:00 (1797740570)
+ *	@Last modified time: 2026-12-19T21:44:49-08:00 (1797745489)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -31,6 +31,7 @@ import {
 	holdInstanceWeakly,
 	holdRunWorkOnce,
 	hostKeepsMadeIn,
+	hostKeepsRunOf,
 	releaseWhenCollected,
 	RUN_COPY,
 	runCopyCounts,
@@ -112,6 +113,7 @@ const {
 	handedCallArguments,
 	resolveSupplier,
 	loadOnStack,
+	makingLeaf,
 	ownReceiver,
 	runningOutsideFlow,
 	runtime_captureFrames,
@@ -2431,13 +2433,20 @@ export class LiveContextManager {
 			// A call one module's code made into another inside a run: what it pins is that call's alone, and the host's code
 			// does not keep it (#1524; see scopeSource).
 			const callOfAnother = !!store.parentInstanceID && store.currentWrapper === wrapper && !hostKeepsMadeIn(store);
+			// A resource made there by the code of another file than the call's (a callback the caller handed it) is that
+			// file's: its scope is kept for that file's code, and for the host's as the host keeps the run the code runs in
+			// (#1524; see makerOfResource).
+			const maker = callOfAnother && this.#pinSource !== null ? this.#makerOfResource(store) : null;
 			return mapList(listeners, (listener) => {
 				if (typeof listener !== "function") return listener;
 				// What the listener runs for is recorded on the function the code registered, so what the emitter's
 				// `listeners()` hands back is held to the rules of the module that registered each listener (#700).
 				recordRegisteredOwner(listener, wrapper);
 				const pinnedListener = carryFlow(pinListener(listener, store.instanceID, wrapper, ceiling ?? null), store);
-				if (callOfAnother && this.#pinSource !== null && this.#pinSource !== false) this.#pinSource.hostKeeps = false;
+				if (callOfAnother && this.#pinSource !== null && this.#pinSource !== false) {
+					this.#pinSource.hostKeeps = maker !== null ? maker.hostKeeps : false;
+					if (maker !== null) this.#pinSource.maker = maker;
+				}
 				return pinnedListener;
 			});
 		};
@@ -2778,6 +2787,12 @@ export class LiveContextManager {
 			family = source?.flowStore ? this.#returnedFlowFamily(instanceID, source.flowStore) : null;
 			if (family === null) return { owners, family, kept: true };
 		}
+		// A resource another file's code made inside a module's call is that file's (see makerOfResource): its code keeps
+		// the pin, not the call's.
+		if (source?.maker) {
+			owners.length = 0;
+			appendList(owners, source.maker.owners);
+		}
 		// The host's code keeps the pin unless the resource was made by a call one module's code made into another inside
 		// a run, which is that call's alone (#1524).
 		const hostKeeps = source?.hostKeeps !== false;
@@ -2792,6 +2807,30 @@ export class LiveContextManager {
 			this.#tellingScope = false;
 		}
 		return { owners, family, hostKeeps, kept: answer === null || !answer.outside };
+	}
+
+	/**
+	 * Who makes a resource in the store of a call one module's code made into another inside a run, when the code making
+	 * it is a leaf of another file than the call's (a callback the caller handed the call): that leaf, and whether the
+	 * host's code keeps the run the leaf's code runs in, as it keeps the run when the leaf's file opened it (see
+	 * `hostKeepsMadeIn` in `helpers/flow-stores`). The maker is the file whose code made the resource (#1524). Null when
+	 * the code is the call's own, or its frames name no leaf.
+	 * @param {object} store - The call's store.
+	 * @returns {?{owners: Array<object>, hostKeeps: boolean}} The maker.
+	 * @private
+	 */
+	#makerOfResource(store) {
+		let maker;
+		try {
+			maker = makingLeaf(store.parentInstanceID ?? store.instanceID);
+		} catch {
+			// The stack could not be read: the resource is the call's, as its store names.
+			return null;
+		}
+		const file = maker?.____slothletInternal?.filePath;
+		if (!maker || maker === store.currentWrapper || file === store.currentWrapper?.____slothletInternal?.filePath) return null;
+		const hostKeeps = hostKeepsRunOf(MapMethods.get(this.instances, store.instanceID), file) ?? false;
+		return Objects.freeze({ __proto__: null, owners: Objects.freeze([maker]), hostKeeps });
 	}
 
 	/**

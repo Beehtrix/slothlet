@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T20:22:51-08:00 (1797740571)
+ *	@Last modified time: 2026-12-19T21:44:51-08:00 (1797745491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -822,6 +822,22 @@ export function hostKeepsMadeIn(store) {
 		store.currentWrapper &&
 		store.callerWrapper !== store.currentWrapper
 	);
+}
+
+/**
+ * Whether the host's code keeps a run in the scope of a resource the code of the run's opening file made in it (#1524):
+ * as recorded when the run opened (see {@link recordRunStore}), whatever call the run's store names now. Undefined when
+ * the store is no run's own, or `file` is not the file of the call that opened it.
+ * @param {*} store - The run's store.
+ * @param {string|undefined} file - The file of the code that made the resource.
+ * @returns {boolean|undefined} What was recorded, or undefined.
+ * @internal
+ */
+export function hostKeepsRunOf(store, file) {
+	if (store === null || typeof store !== "object" || typeof file !== "string") return undefined;
+	const opened = WeakMapMethods.get(OPENED, store);
+	if (opened === undefined || opened.currentWrapper?.____slothletInternal?.filePath !== file) return undefined;
+	return opened.keeps;
 }
 
 /**

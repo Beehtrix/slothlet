@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T20:22:51-08:00 (1797740571)
+ *	@Last modified time: 2026-12-19T21:44:51-08:00 (1797745491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -47,7 +47,9 @@ import {
 	Reflect,
 	Symbol,
 	WeakMap,
-	WeakMapMethods
+	WeakMapMethods,
+	WeakSet,
+	WeakSetMethods
 } from "#helpers/intrinsics";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
 import { util } from "#helpers/platform";
@@ -285,6 +287,28 @@ function runtime_scopeRunner(taken) {
 }
 
 /**
+ * What the live runtime's patches put in place of Node's (see {@link enableAsyncResourcePatching}): the
+ * `AsyncLocalStorage.snapshot()` and `bind()` wrappers, and the `AsyncResource` class with its prototype and methods.
+ * They run none of a module's code, so a resource made from the class is handed out as it is, as one of Node's own
+ * class is.
+ * @type {WeakSet<object>}
+ * @private
+ */
+const PATCH_FUNCTIONS = new WeakSet();
+
+/**
+ * Whether a value is one the live runtime's patches put in place of Node's (see {@link PATCH_FUNCTIONS}): told by
+ * identity. The handlers treat it as the built-in it stands in for, so a resource of the patched class reaches its
+ * holders as the resource itself, as a resource of Node's class does.
+ * @param {*} value - A function, or the patched class's prototype.
+ * @returns {boolean} True for one of the patches.
+ * @internal
+ */
+export function isResourcePatch(value) {
+	return value !== null && (typeof value === "function" || typeof value === "object") && WeakSetMethods.has(PATCH_FUNCTIONS, value);
+}
+
+/**
  * Install a wrapper over `host[name]` and remember it for removal.
  * @param {object} host - The object carrying the function.
  * @param {string} name - Its key.
@@ -298,6 +322,7 @@ function runtime_install(host, name, make) {
 	const layer = openLayer(installed);
 	const wrapper = make(layer);
 	markLayer(wrapper, layer);
+	WeakSetMethods.add(PATCH_FUNCTIONS, wrapper);
 	try {
 		host[name] = wrapper;
 	} catch {
@@ -424,6 +449,11 @@ function enableAsyncResourcePatching() {
 				return FunctionMethods.call(PrototypeFunctions.Function.hasInstance, Below, value);
 			}
 		}
+		// The class's own methods run none of a module's code either (see PATCH_FUNCTIONS).
+		WeakSetMethods.add(PATCH_FUNCTIONS, AsyncResource.prototype);
+		WeakSetMethods.add(PATCH_FUNCTIONS, AsyncResource.prototype.runInAsyncScope);
+		WeakSetMethods.add(PATCH_FUNCTIONS, AsyncResource.bind);
+		WeakSetMethods.add(PATCH_FUNCTIONS, AsyncResource[Symbol.hasInstance]);
 		return AsyncResource;
 	});
 	// ES modules read a builtin's exports through bindings Node refreshes on request.

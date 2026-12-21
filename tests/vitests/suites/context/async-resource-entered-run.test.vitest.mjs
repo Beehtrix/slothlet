@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T20:22:52-08:00 (1797740572)
+ *	@Last modified time: 2026-12-19T21:44:52-08:00 (1797745492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -45,6 +45,12 @@
  * A reload after the run has returned changes none of that. A resource a module's own code made in a run it opened
  * itself keeps the run for a host that enters it and then calls a leaf, also when another module called the module with
  * no run around the call; when that call was made inside the other module's own run, the host reads nothing of it.
+ * The host's own code counts as the host's in whatever store it runs: a host that enters such a resource while the run
+ * is open, and a timer or a listener the host starts in the scope, call a leaf that reads the run, while the module's
+ * own code in the scope is still held to its rules. A resource a module's run returns as its value keeps the run for a
+ * host that enters it and for the maker's own call, and reaches the host as the resource itself, on both runtimes. A
+ * resource the module's own callback makes inside another module's call is the module's: its file made it, so the host
+ * and the module's own call keep its run, and the other module's call reads nothing of it.
  *
  * Fixture (written to tmp/): `guest.enter(res)` opens `run({ user: "visitor" })` around the entry, and
  * `guest.enter.await`, `guest.enter.timer` and `guest.enter.chain` read after an `await`, in a timer and in a promise
@@ -60,11 +66,16 @@
  * `other.make()` make a second one in the scope, `guest.held.made(gate, opened)` has `other.make()` make one inside a
  * visitor run, and `guest.held.own(gate, opened)` makes one with its own code inside a visitor run, each holding the run
  * open across an `await`; `third.relay(gate, opened)` calls `guest.held.own()` with no run around the call, and
- * `third.relay.run(gate, opened)` calls it inside a run of its own.
+ * `third.relay.run(gate, opened)` calls it inside a run of its own; `guest.denied()` hands out a function that enters a
+ * resource and calls `job.use()`, `other.peek()` one that reads the context where it runs, which the rules deny `guest`; `guest.viaOther()` has `other.callback()` run a callback
+ * of `guest`'s own that makes a resource inside a visitor run, and returns it after the run has returned;
+ * `job.makePlain()` returns a resource made inside a `jobrun` run as the run's value.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { EventEmitter } from "node:events";
+import { types } from "node:util";
 import path from "node:path";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import slothlet from "@cldmv/slothlet";
@@ -172,6 +183,25 @@ beforeAll(() => {
 		" */",
 		"export function give() {",
 		"\treturn (res) => res.runInAsyncScope(() => context.user ?? null);",
+		"}",
+		"/**",
+		" * A function of the module's own, handed out, which enters a resource and calls a leaf the rules deny it.",
+		" * @returns {Function} The function.",
+		" */",
+		"export function denied() {",
+		"\treturn (res) => res.runInAsyncScope(() => self.job.use(res));",
+		"}",
+		"/**",
+		" * Have another module's call run a callback of the module's own, which makes a resource, inside the module's own",
+		" * run, answering after the run has returned.",
+		" * @returns {Promise<{res: *}>} The resource.",
+		" */",
+		"export async function viaOther() {",
+		"\tlet res;",
+		'\tawait self.slothlet.context.run({ user: "visitor" }, () => {',
+		'\t\tres = self.other.callback(() => new AsyncResource("job"));',
+		"\t});",
+		"\treturn { res };",
 		"}"
 	]);
 	write("api/guest/held/other.mjs", [
@@ -340,6 +370,21 @@ beforeAll(() => {
 		" */",
 		"export function read() {",
 		"\treturn context.user ?? null;",
+		"}",
+		"/**",
+		" * Run a callback another module hands in, answering what it returns.",
+		" * @param {Function} fn - The callback.",
+		" * @returns {*} What it returned.",
+		" */",
+		"export function callback(fn) {",
+		"\treturn fn();",
+		"}",
+		"/**",
+		" * A function of the module's own, handed out, which reads the context where it runs.",
+		" * @returns {Function} The function.",
+		" */",
+		"export function peek() {",
+		"\treturn () => context.user ?? null;",
 		"}"
 	]);
 	write("api/other/enter/enter.mjs", [
@@ -437,7 +482,7 @@ beforeAll(() => {
 	]);
 	write("api/job/job.mjs", [
 		'import { AsyncResource } from "node:async_hooks";',
-		'import { context } from "@cldmv/slothlet/runtime";',
+		'import { self, context } from "@cldmv/slothlet/runtime";',
 		"/**",
 		" * Make a resource in the run the call runs in.",
 		" * @returns {*} The resource.",
@@ -452,6 +497,13 @@ beforeAll(() => {
 		" */",
 		"export function use(res) {",
 		"\treturn res.runInAsyncScope(() => context.user ?? null);",
+		"}",
+		"/**",
+		" * Make a resource inside the module's own run and return it as the run's return value.",
+		" * @returns {Promise<*>} The resource.",
+		" */",
+		"export function makePlain() {",
+		'\treturn self.slothlet.context.run({ user: "jobrun" }, () => new AsyncResource("job"));',
 		"}"
 	]);
 });
@@ -993,6 +1045,99 @@ describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ ru
 		it("called by the host: a host that enters the resource after the run returns and then calls a leaf reads the run", async () => {
 			const call = (gate, opened) => api.guest.held.own(gate, opened);
 			expect(await withOwn(call, true, (made) => made.runInAsyncScope(() => api.other.read()))).toBe("visitor");
+		});
+
+		it("called by the host: a host that enters the resource while the run is open and then calls a leaf reads the run", async () => {
+			const call = (gate, opened) => api.guest.held.own(gate, opened);
+			expect(await withOwn(call, false, (made) => made.runInAsyncScope(() => api.other.read()))).toBe("visitor");
+		});
+
+		it("called by the host: a timer the host starts in the scope while the run is open calls a leaf that reads the run", async () => {
+			const call = (gate, opened) => api.guest.held.own(gate, opened);
+			const inTimer = (made) => made.runInAsyncScope(() => new Promise((resolve) => setTimeout(() => resolve(api.other.read()), 0)));
+			expect(await withOwn(call, false, inTimer)).toBe("visitor");
+		});
+
+		it("called by the host: a listener the host adds in the scope while the run is open calls a leaf that reads the run", async () => {
+			const call = (gate, opened) => api.guest.held.own(gate, opened);
+			const inListener = (made) => {
+				const emitter = new EventEmitter();
+				const heard = new Promise((resolve) => made.runInAsyncScope(() => emitter.once("go", () => resolve(api.other.read()))));
+				emitter.emit("go");
+				return heard;
+			};
+			expect(await withOwn(call, false, inListener)).toBe("visitor");
+		});
+
+		it("called by the host: another module's code the host runs in the scope after its own read keeps the run, as code the host runs there", async () => {
+			const call = (gate, opened) => api.guest.held.own(gate, opened);
+			const peek = await api.other.peek();
+			const both = (made) => made.runInAsyncScope(async () => [await api.other.read(), peek()]);
+			expect(await withOwn(call, false, both)).toEqual(["visitor", "visitor"]);
+		});
+
+		it("called by the host: the module's own code in the scope while the run is open is held to its rules", async () => {
+			const call = (gate, opened) => api.guest.held.own(gate, opened);
+			const fn = await api.guest.denied();
+			const answer = withOwn(call, false, (made) => fn(made));
+			// With the rules off, the call it makes is another module's, with no run around its entry: it reads nothing.
+			if (permissions) await expect(answer).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+			else expect(await answer).toBe(null);
+		});
+	}
+);
+
+describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ runtime, ...entry }))))(
+	"a resource a module's run made and returned, entered by the host > $runtime / $mode / $name",
+	({ runtime, mode, permissions }) => {
+		let api;
+
+		beforeAll(async () => {
+			api = await slothlet({
+				base: path.join(ROOT, "api"),
+				runtime,
+				mode,
+				silent: true,
+				...(permissions ? { permissions } : {})
+			});
+			await api.guest;
+			await api.other;
+			await api.job;
+		});
+
+		afterAll(async () => {
+			await api?.shutdown();
+			api = null;
+		});
+
+		it("a resource returned as the run's return value keeps the run for a host that enters it and then calls a leaf", async () => {
+			const res = await api.job.makePlain();
+			expect(await res.runInAsyncScope(() => api.other.read())).toBe("jobrun");
+		});
+
+		it("a resource returned as the run's return value keeps the run for the maker's own call", async () => {
+			const res = await api.job.makePlain();
+			expect(await api.job.use(res)).toBe("jobrun");
+		});
+
+		it("a resource returned as the run's return value reaches the host as it was made", async () => {
+			const res = await api.job.makePlain();
+			expect(types.isProxy(res)).toBe(false);
+		});
+
+		it("a resource the module's own callback made inside another module's call keeps the module's run for a host that enters it and then calls a leaf", async () => {
+			const { res } = await api.guest.viaOther();
+			expect(await res.runInAsyncScope(() => api.other.read())).toBe("visitor");
+		});
+
+		it("a resource the module's own callback made inside another module's call keeps the module's run for the module's own call", async () => {
+			const { res } = await api.guest.viaOther();
+			expect(await api.guest.reenter(res)).toBe("visitor");
+		});
+
+		it("a resource the module's own callback made inside another module's call reads nothing for the other module's call", async () => {
+			const { res } = await api.guest.viaOther();
+			expect(await api.other.use(res)).toBe(null);
 		});
 	}
 );

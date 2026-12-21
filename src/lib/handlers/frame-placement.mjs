@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T19:18:03-08:00 (1797736683)
+ *	@Last modified time: 2026-12-19T21:44:49-08:00 (1797745489)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5568,6 +5568,26 @@ function frameDefiner(running = null) {
 }
 
 /**
+ * The leaf whose code is making an async resource now (#1524): the innermost frame below slothlet's own and Node's, placed
+ * on a leaf of the instance by its location. A resource is its maker file's, as everywhere a resource's code is told,
+ * so a callback one module's leaf handed another module's call makes its resources as that leaf, whichever call runs
+ * it. Null when that frame is no leaf's (the host's, a package's or a helper's, evaluated code), or when the frames say
+ * nothing.
+ * @param {string} instanceID - The instance the resource is made in.
+ * @returns {object|null} The leaf's wrapper, or null.
+ * @internal
+ */
+function makingLeaf(instanceID) {
+	for (const frame of framesOf(runtime_captureFrames(24))) {
+		if (isFrameworkPath(frame.path) || StringMethods.startsWith(frame.path, "node:")) continue;
+		if (frame.evaluated || isForeignScript(frame) || runtime_leafFileCopyOf(frame) !== null) return null;
+		const leaves = runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame);
+		return leaves?.length ? leaves[0] : null;
+	}
+	return null;
+}
+
+/**
  * Whether the code running now is not the code of the flow it runs in: a module's code that entered, by itself, a flow
  * the host or another module's call opened. Node's async context hands any code holding an async resource of a flow (an
  * `AsyncResource`, a function `AsyncLocalStorage.snapshot()` or `bind()` made there, the context a timer or a resource
@@ -7649,6 +7669,7 @@ export function internals(consumer) {
 		isLeafFileFunction,
 		leafOfCopy,
 		loadOnStack,
+		makingLeaf,
 		outerCallerCeiling,
 		ownReceiver,
 		recordInstanceBoundApi,

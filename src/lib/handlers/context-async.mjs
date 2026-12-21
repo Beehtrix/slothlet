@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T20:22:49-08:00 (1797740569)
+ *	@Last modified time: 2026-12-19T21:44:48-08:00 (1797745488)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -43,6 +43,7 @@ import {
 	holdInstanceWeakly,
 	holdRunWork,
 	hostKeepsMadeIn,
+	hostKeepsRunOf,
 	releaseRunWork,
 	GENERATION_RECORD,
 	RUN_COPY,
@@ -140,6 +141,7 @@ const {
 	attributeResult,
 	enterCall,
 	handedCallArguments,
+	makingLeaf,
 	ownReceiver,
 	resolveSupplier,
 	runningOutsideFlow,
@@ -167,11 +169,21 @@ const FLOW_OF = Symbol("slothlet.flowOf");
 /**
  * Marks a stand-in store {@link AsyncContextManager#outsideView} made for code in a resource's scope that is not the
  * resource maker's: it is told again only against the maker's code, as it was first told (see
- * {@link AsyncContextManager#scopeOwnersOf}), wherever it runs on (#1524).
+ * {@link AsyncContextManager#scopeOwnersOf}), wherever it runs on (#1524). True, or the maker recorded for the resource
+ * when it is not the call its flow names (see {@link AsyncContextManager#madeBy}).
  * @type {symbol}
  * @private
  */
 const SCOPE_VIEW = Symbol("slothlet.scopeView");
+
+/**
+ * Marks the host's stand-in for a module's flow in a resource's scope (see {@link AsyncContextManager#hostView}): the
+ * flow it stands for and the code that keeps that flow there, so code running in it later is told again (see
+ * {@link AsyncContextManager#inHostView}).
+ * @type {symbol}
+ * @private
+ */
+const HOST_VIEW = Symbol("slothlet.hostView");
 
 /**
  * The async resources code that entered a flow by itself made there (a promise, a timer, an immediate, a microtask, an
@@ -1298,6 +1310,19 @@ export class AsyncContextManager {
 	#scopeViews = new WeakMap();
 
 	/**
+	 * The stand-in stores handed to code in the scope of a resource whose maker is not the call its flow names (see
+	 * {@link AsyncContextManager#madeBy}), keyed by that maker's record: told again against the maker.
+	 * @type {WeakMap<object, Map<object|null, object>>}
+	 */
+	#madeViews = new WeakMap();
+
+	/**
+	 * The host's stand-ins for modules' flows (see {@link AsyncContextManager#hostView}), keyed by the flow's store.
+	 * @type {WeakMap<object, object>}
+	 */
+	#hostViews = new WeakMap();
+
+	/**
 	 * How many instances live on this runtime: the async hook that tells jobs apart (see
 	 * {@link AsyncContextManager#holdJobHook}) is installed while any does, in every permission mode.
 	 * @type {number}
@@ -1448,6 +1473,9 @@ export class AsyncContextManager {
 		// entry, as on the live runtime (#1524).
 		if (store === undefined) return this.#carriedIntoScope(null, undefined);
 		if (this.store.entered() === store) return store;
+		// The host's code acting in a module's flow, in a resource's scope: told again against that flow.
+		const hostOf = store[HOST_VIEW];
+		if (hostOf !== undefined) return this.#inHostView(store, hostOf);
 		// Code that entered a flow by itself put the rest of its run outside the flow: told again against that flow.
 		const outsideOf = store[FLOW_OF];
 		if (outsideOf !== undefined) return this.#stillOutside(store, outsideOf);
@@ -1474,12 +1502,18 @@ export class AsyncContextManager {
 			// In a resource's scope only the code of the module that made the resource keeps the flow it was made in, as on
 			// the live runtime (#1524): not the calls above it (see AsyncContextManager#scopeOwnersOf).
 			answer = scoped
-				? runningOutsideFlow(instanceID, this.#scopeOwnersOf(store), this.#making, this.#hostKeepsScope(store))
+				? runningOutsideFlow(instanceID, this.#scopeOwnersOf(store, resource), this.#making, this.#hostKeepsScope(store, resource))
 				: runningOutsideFlow(instanceID, this.#ownersOf(store), this.#making);
 		} finally {
 			this.#telling = false;
 		}
 		if (answer === null) return store;
+		// The host's own code in the scope of a resource made in a module's flow, which the host keeps: it counts as the
+		// host's in whatever store it runs (#1524), so it acts with the flow's context and the host's standing.
+		if (scoped && !answer.outside && answer.found) {
+			const host = this.#hostInScope(store, instanceID, resource);
+			if (host !== undefined) return host;
+		}
 		// A function bound to a resource of the flow, which the flow's own code handed Node: the flow, as the bind meant.
 		if (answer.outside && answer.begun && scoped && this.#jobHook !== null && this.#flowJobBelow(resource, store)) return store;
 		// The host's code in the scope of a resource another module's call made inside a module's run: the host, outside
@@ -1501,7 +1535,7 @@ export class AsyncContextManager {
 					return ambient;
 				}
 			}
-			const view = this.outsideView(store, instanceID, answer.reader, scoped);
+			const view = this.outsideView(store, instanceID, answer.reader, scoped ? (this.#madeBy(store, resource) ?? true) : false);
 			if (view !== undefined) this.#adopt(view);
 			return view;
 		}
@@ -1920,7 +1954,7 @@ export class AsyncContextManager {
 			if (type === "PROMISE") new PromiseFlow(resource, store);
 			else {
 				const scope = type !== "Microtask" && AsyncResource !== null && inheritsFrom(resource, AsyncResource);
-				WeakMapMethods.set(MADE_IN, resource, scope ? { __proto__: null, [SCOPE]: store } : store);
+				WeakMapMethods.set(MADE_IN, resource, scope ? this.#scopeRecord(store) : store);
 				if (MapMethods.has(JOB_SLOTS, type)) {
 					const slot = MapMethods.get(JOB_SLOTS, type);
 					WeakMapMethods.set(JOB_CALLBACK, resource, { slot, fn: slot === null ? null : resource[slot], entries: 0 });
@@ -2204,13 +2238,158 @@ export class AsyncContextManager {
 	/**
 	 * The calls whose code keeps the flow a resource was made in, in the resource's scope: the module whose call (or
 	 * load, or `run()` / `scope()`) made it, not the calls above it, as the live runtime pins it (#1524). None for a flow
-	 * the host opened, whose own code is the host's.
+	 * the host opened, whose own code is the host's. A resource the code of a module's leaf made inside another module's
+	 * call (a callback the leaf handed the call) is that leaf's: the maker is the file whose code made it (see
+	 * {@link AsyncContextManager#scopeRecord}).
 	 * @param {object} store - The flow the resource was made in.
+	 * @param {*} [resource] - The resource whose scope it is, when known.
 	 * @returns {Array<object>} Their wrappers.
 	 * @private
 	 */
-	#scopeOwnersOf(store) {
+	#scopeOwnersOf(store, resource) {
+		const made = this.#madeBy(store, resource);
+		if (made !== null) return made.owners;
 		return store.currentWrapper ? [store.currentWrapper] : [];
+	}
+
+	/**
+	 * The store the host's own code acts in inside the scope of a resource made in a module's flow, when the host keeps
+	 * that flow there (see {@link AsyncContextManager#hostKeepsScope}): the flow's context, with the host's standing and
+	 * no module's call (see {@link AsyncContextManager#hostView}). The host's code counts as the host's in whatever store
+	 * it runs (#1524): a resource of a module's run is entered by the host's code as the host, not as the code of the call
+	 * the flow names, while the run is open as after it has returned. Undefined when the code running is not the host's
+	 * (frames that say a module's code, the maker's included, keep the flow as told), or the flow is no module's.
+	 * @param {object} store - The flow the resource was made in.
+	 * @param {string} instanceID - The instance.
+	 * @param {*} resource - The resource whose scope it is.
+	 * @returns {object|undefined} The host's store, or undefined.
+	 * @private
+	 */
+	#hostInScope(store, instanceID, resource) {
+		if (!store.currentWrapper || !this.#hostKeepsScope(store, resource)) return undefined;
+		this.#telling = true;
+		let answer;
+		try {
+			// Told again with the host's code apart from the flow's: only code the frames say is the host's is answered.
+			answer = runningOutsideFlow(instanceID, this.#scopeOwnersOf(store, resource), this.#making, false);
+		} finally {
+			this.#telling = false;
+		}
+		if (answer === null || !answer.outside || answer.host !== true) return undefined;
+		const view = this.#hostView(store, this.#madeBy(store, resource));
+		// What the host's code hands Node in the scope (a timer, a listener's flow) stays the host's in the flow.
+		this.#adopt(view);
+		return view;
+	}
+
+	/**
+	 * The host's stand-in for a module's flow (see {@link AsyncContextManager#hostInScope}): the flow's store, its
+	 * context and keys, with no module's call in it and the host's standing (the trusted-root mark the instance's own
+	 * store carries). Made once per flow (and maker, see {@link AsyncContextManager#madeBy}) and context. Code running in
+	 * it later is told again against the flow (see {@link AsyncContextManager#inHostView}).
+	 * @param {object} store - The module's flow.
+	 * @param {?{owners: Array<object>, hostKeeps: boolean}} made - The resource's maker, when it is not the call the flow
+	 *   names.
+	 * @returns {object} The stand-in.
+	 * @private
+	 */
+	#hostView(store, made) {
+		const key = made ?? store;
+		let view = WeakMapMethods.get(this.#hostViews, key);
+		if (view !== undefined && view.context === store.context && view.instanceID === store.instanceID) return view;
+		view = pinnedStore(store);
+		view.currentWrapper = null;
+		view.callerWrapper = null;
+		view.currentCeiling = null;
+		view.callerCeiling = null;
+		view.record = null;
+		if (Objects.hasOwn(view, "__authoritativeWrapper")) view.__authoritativeWrapper = null;
+		if (Objects.hasOwn(view, "__authoritativeCeiling")) view.__authoritativeCeiling = null;
+		Objects.defineProperty(view, trustedRootOwn.TRUSTED_ROOT, { __proto__: null, value: true, configurable: true });
+		Objects.defineProperty(view, HOST_VIEW, {
+			__proto__: null,
+			value: Objects.freeze({ __proto__: null, flow: store, owners: made !== null ? made.owners : this.#scopeOwnersOf(store) })
+		});
+		WeakMapMethods.set(this.#hostViews, key, view);
+		return view;
+	}
+
+	/**
+	 * The store code acts in where the host's stand-in for a module's flow is in place (see
+	 * {@link AsyncContextManager#hostView}): the stand-in for the host's own code, the flow for other code that keeps it
+	 * there (the maker's, and code the host's or the maker's runs), and outside it, as the leaf it is, for anyone else's.
+	 * @param {object} view - The stand-in.
+	 * @param {{flow: object, owners: Array<object>}} hostOf - The flow and the code that keeps it.
+	 * @returns {object|undefined} The store.
+	 * @private
+	 */
+	#inHostView(view, hostOf) {
+		const flow = hostOf.flow;
+		const instanceID = storeInstanceID(flow);
+		this.#telling = true;
+		let answer;
+		let host = null;
+		try {
+			// Told as in the resource's scope: the maker's code and the host's keep the flow, and so does code either runs.
+			answer = runningOutsideFlow(instanceID, hostOf.owners, this.#making, true);
+			// Of that, only code the frames say is the host's own keeps the host's standing.
+			if (answer !== null && !answer.outside) host = runningOutsideFlow(instanceID, hostOf.owners, this.#making, false);
+		} finally {
+			this.#telling = false;
+		}
+		if (answer === null) return view;
+		if (answer.outside) return this.outsideView(flow, instanceID, answer.reader, true);
+		if (host !== null && host.outside && host.host === true) return view;
+		return answer.found ? flow : view;
+	}
+
+	/**
+	 * Who made a resource whose maker is not the call its store names (see {@link AsyncContextManager#scopeRecord}), as
+	 * recorded when it was made: the maker's leaf and whether the host's code keeps the run. Null for any other resource,
+	 * or when the record is not for this store.
+	 * @param {object} store - The flow the resource was made in.
+	 * @param {*} resource - The resource.
+	 * @returns {?{owners: Array<object>, hostKeeps: boolean}} The record.
+	 * @private
+	 */
+	#madeBy(store, resource) {
+		if (resource === undefined || resource === null || (typeof resource !== "object" && typeof resource !== "function")) return null;
+		const record = WeakMapMethods.get(MADE_IN, resource);
+		if (record === undefined || record === null || typeof record !== "object" || record[SCOPE] !== store) return null;
+		return record.maker ?? null;
+	}
+
+	/**
+	 * The record of an `AsyncResource` made in a flow (see {@link MADE_IN}): the store it was made in and, when the code
+	 * that made it is a module's leaf other than the call the store names, that maker. A call one module's code made
+	 * into another inside a run names the callee, but a callback the caller handed it runs the caller's code: the
+	 * resource that code makes is the caller's file's, as everywhere a resource's code is told (#1524). Its scope is then
+	 * kept for the maker's code, and the host's code keeps it as it keeps the run the maker's code runs in. Read off the
+	 * frames as the resource is made, only for a store of a call made into another module inside a run.
+	 * @param {object} store - The flow the resource is made in.
+	 * @returns {object} The record.
+	 * @private
+	 */
+	#scopeRecord(store) {
+		const record = { __proto__: null, [SCOPE]: store };
+		if (!store.parentInstanceID || !store.currentWrapper || hostKeepsMadeIn(store)) return record;
+		let maker;
+		this.#telling = true;
+		try {
+			maker = makingLeaf(storeInstanceID(store));
+		} catch {
+			// The stack could not be read: the resource is the call's, as its store names.
+			maker = null;
+		} finally {
+			this.#telling = false;
+		}
+		const file = maker?.____slothletInternal?.filePath;
+		if (!maker || maker === store.currentWrapper || file === store.currentWrapper.____slothletInternal?.filePath) return record;
+		// The run the maker's code runs in, when its file's call opened it: the host keeps it as it keeps that run (see
+		// hostKeepsMadeIn). Otherwise it is the call's, which the host does not keep.
+		const hostKeeps = hostKeepsRunOf(MapMethods.get(this.instances, store.instanceID), file) ?? false;
+		record.maker = Objects.freeze({ __proto__: null, owners: Objects.freeze([maker]), hostKeeps });
+		return record;
 	}
 
 	/**
@@ -2218,11 +2397,13 @@ export class AsyncContextManager {
 	 * resource was made by a call one module's code made into another inside a run (#1524), which is that call's alone. A
 	 * run a module's own code opened is the module's, whoever called it (see `hostKeepsMadeIn` in `helpers/flow-stores`).
 	 * @param {object} store - The flow the resource was made in.
+	 * @param {*} [resource] - The resource whose scope it is, when known (see {@link AsyncContextManager#madeBy}).
 	 * @returns {boolean} False for a module call's store made by another module's code inside a run.
 	 * @private
 	 */
-	#hostKeepsScope(store) {
-		return hostKeepsMadeIn(store);
+	#hostKeepsScope(store, resource) {
+		const made = this.#madeBy(store, resource);
+		return made !== null ? made.hostKeeps : hostKeepsMadeIn(store);
 	}
 
 	/**
@@ -2260,20 +2441,29 @@ export class AsyncContextManager {
 	 */
 	#stillOutside(view, flow) {
 		const instanceID = storeInstanceID(flow);
-		const scoped = view[SCOPE_VIEW] === true;
+		const told = view[SCOPE_VIEW];
+		const scoped = told !== undefined;
+		// The maker recorded for the resource the stand-in was made in, when it is not the call the flow names.
+		const made = told !== undefined && told !== true ? told : null;
 		this.#telling = true;
 		let answer;
 		try {
 			// A stand-in of a resource's scope is told against the maker's code alone, as it was first told (#1524).
 			answer = scoped
-				? runningOutsideFlow(instanceID, this.#scopeOwnersOf(flow), false, this.#hostKeepsScope(flow))
+				? runningOutsideFlow(
+						instanceID,
+						made !== null ? made.owners : this.#scopeOwnersOf(flow),
+						false,
+						made !== null ? made.hostKeeps : this.#hostKeepsScope(flow)
+					)
 				: runningOutsideFlow(instanceID, this.#ownersOf(flow));
 		} finally {
 			this.#telling = false;
 		}
 		if (answer === null) return view;
 		if (answer.outside && answer.host === true) return undefined;
-		if (answer.outside) return answer.reader === view.currentWrapper ? view : this.outsideView(flow, instanceID, answer.reader, scoped);
+		if (answer.outside)
+			return answer.reader === view.currentWrapper ? view : this.outsideView(flow, instanceID, answer.reader, scoped ? told : false);
 		return answer.found ? flow : view;
 	}
 
@@ -2300,18 +2490,22 @@ export class AsyncContextManager {
 	 * @param {object} store - The flow's store.
 	 * @param {string} instanceID - The instance.
 	 * @param {object|null} reader - The leaf.
-	 * @param {boolean} [scoped=false] - Whether the code was told in a resource's scope (see {@link SCOPE_VIEW}).
+	 * @param {boolean|object} [scoped=false] - Whether the code was told in a resource's scope (see {@link SCOPE_VIEW}):
+	 *   true, or the maker recorded for the resource when it is not the call the flow names (see
+	 *   {@link AsyncContextManager#madeBy}), which the stand-in is told against again.
 	 * @returns {object|undefined} The stand-in; undefined when the instance has no store.
 	 * @internal
 	 */
 	outsideView(store, instanceID, reader, scoped = false) {
 		const base = MapMethods.get(this.instances, instanceID);
 		if (!base) return undefined;
-		const cache = scoped ? this.#scopeViews : this.#outsideViews;
-		let views = WeakMapMethods.get(cache, store);
+		const made = scoped !== false && scoped !== true && scoped !== null && typeof scoped === "object" ? scoped : null;
+		const cache = made !== null ? this.#madeViews : scoped ? this.#scopeViews : this.#outsideViews;
+		const key = made !== null ? made : store;
+		let views = WeakMapMethods.get(cache, key);
 		if (!views) {
 			views = new Map();
-			WeakMapMethods.set(cache, store, views);
+			WeakMapMethods.set(cache, key, views);
 		}
 		let view = MapMethods.get(views, reader);
 		if (view === undefined || view.instanceID !== base.instanceID || view.context !== base.context) {
@@ -2325,7 +2519,7 @@ export class AsyncContextManager {
 			};
 			if (!reader) Objects.defineProperty(view, OUTSIDE_FLOW, { __proto__: null, value: true });
 			Objects.defineProperty(view, FLOW_OF, { __proto__: null, value: store });
-			if (scoped) Objects.defineProperty(view, SCOPE_VIEW, { __proto__: null, value: true });
+			if (scoped) Objects.defineProperty(view, SCOPE_VIEW, { __proto__: null, value: made ?? true });
 			MapMethods.set(views, reader, view);
 		}
 		return view;
