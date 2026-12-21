@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T19:18:02-08:00 (1797736682)
+ *	@Last modified time: 2026-12-19T20:22:49-08:00 (1797740569)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -42,6 +42,7 @@ import {
 	forgetInstanceWeakly,
 	holdInstanceWeakly,
 	holdRunWork,
+	hostKeepsMadeIn,
 	releaseRunWork,
 	GENERATION_RECORD,
 	RUN_COPY,
@@ -96,7 +97,7 @@ import { internals as asyncResourceInternals } from "#helpers/async-resource-con
 
 const { runtime_unwrapClassInstance, runtime_wrapClassInstance } = classInstanceWrapperInternals("lib/handlers/context-async");
 const { setApiContextChecker, setListenerFlow } = eventemitterContextInternals("lib/handlers/context-async");
-const { setScopeEntryRunner } = asyncResourceInternals("lib/handlers/context-async");
+const { resourceBehind, setScopeEntryRunner } = asyncResourceInternals("lib/handlers/context-async");
 const trustedRootOwn = trustedRootInternals("lib/handlers/context-async");
 
 /**
@@ -465,6 +466,9 @@ function wrapScopeEntry(manager) {
 	const layer = openLayer(installed);
 	const below = layer.below;
 	const wrapper = function slothlet_asBuiltin_runInAsyncScope(fn, thisArg, ...args) {
+		// A resource a module's call returned reaches its holders behind a layer of slothlet's own (a run's view of it): the
+		// scope entered is the resource's own, as Node's method enters it, so the resource is what the scope is told by.
+		const resource = layer.active ? resourceBehind(this) : this;
 		let token = null;
 		if (layer.active && manager.store !== null) {
 			try {
@@ -491,7 +495,7 @@ function wrapScopeEntry(manager) {
 			}
 		}
 		if (token === null) {
-			if (!scopeEntryRecorded || typeof fn !== "function") return Reflect.apply(below, this, concatLists([fn, thisArg], args));
+			if (!scopeEntryRecorded || typeof fn !== "function") return Reflect.apply(below, resource, concatLists([fn, thisArg], args));
 			// An entry that records nothing may enter a resource made inside another entry's extent, which holds that
 			// entry's token: the token goes in place as one that came with the resource (see SCOPE_ENTRY_CAPTURED).
 			const bare = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
@@ -507,7 +511,7 @@ function wrapScopeEntry(manager) {
 					if (restore !== null) restore();
 				}
 			};
-			return Reflect.apply(below, this, concatLists([bare, thisArg], args));
+			return Reflect.apply(below, resource, concatLists([bare, thisArg], args));
 		}
 		const entered = function slothlet_asBuiltin_enteredScope(...enteredArgs) {
 			const restore = enterEntryToken(token);
@@ -517,7 +521,7 @@ function wrapScopeEntry(manager) {
 				if (restore !== null) restore();
 			}
 		};
-		return Reflect.apply(below, this, concatLists([entered, thisArg], args));
+		return Reflect.apply(below, resource, concatLists([entered, thisArg], args));
 	};
 	// `name` and `length` as Node's own method has them: read-only data properties. V8 names the wrapper's frames by its
 	// `name`, so the frame walk tells them by this file and that name (see runtime_standsForBuiltin).
@@ -2211,18 +2215,14 @@ export class AsyncContextManager {
 
 	/**
 	 * Whether the host's code keeps the flow a resource was made in, in the resource's scope: it does unless the
-	 * resource was made by a call one module's code made into another inside a run (#1524), which is that call's alone.
+	 * resource was made by a call one module's code made into another inside a run (#1524), which is that call's alone. A
+	 * run a module's own code opened is the module's, whoever called it (see `hostKeepsMadeIn` in `helpers/flow-stores`).
 	 * @param {object} store - The flow the resource was made in.
 	 * @returns {boolean} False for a module call's store made by another module's code inside a run.
 	 * @private
 	 */
 	#hostKeepsScope(store) {
-		return !(
-			store.parentInstanceID !== undefined &&
-			store.callerWrapper &&
-			store.currentWrapper &&
-			store.callerWrapper !== store.currentWrapper
-		);
+		return hostKeepsMadeIn(store);
 	}
 
 	/**

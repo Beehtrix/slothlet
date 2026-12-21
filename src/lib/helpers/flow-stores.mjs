@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-10T11:38:45-08:00 (1796931525)
+ *	@Last modified time: 2026-12-19T20:22:51-08:00 (1797740571)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -792,6 +792,54 @@ const COLLECTED =
 	typeof FinalizationRegistry === "function" && typeof WeakRef === "function"
 		? new FinalizationRegistry(({ stores, ref }) => SetMethods.delete(stores, ref))
 		: null;
+
+/**
+ * What each `run()` / `scope()` store was opened with (see {@link recordRunStore}): its own call and caller, and
+ * whether the host's code keeps its run in the scope of a resource made in it. The run's own store is told apart from
+ * the stores of the calls made in it this way: those copy the run's fields, its caller included, but not this record,
+ * and a store the live runtime names a call in for the call's length has a call other than the run's own.
+ * @type {WeakMap<object, {currentWrapper: *, callerWrapper: *, keeps: boolean}>}
+ * @private
+ */
+const OPENED = new WeakMap();
+
+/**
+ * Whether the host's code keeps the run a resource was made in, in the resource's scope (#1524): it does unless the
+ * resource was made by a call one module's code made into another inside a run, which is that call's alone. A run's own
+ * store answers what was recorded as it opened (see {@link recordRunStore}), so a run a module opens in a call another
+ * module made outside every run is still the module's own; a call's store answers by its own caller and callee.
+ * @param {object} store - The store the resource was made in.
+ * @returns {boolean} False for a store of a call one module made into another inside a run, or of a run opened in one.
+ * @internal
+ */
+export function hostKeepsMadeIn(store) {
+	const opened = WeakMapMethods.get(OPENED, store);
+	if (opened !== undefined && opened.currentWrapper === store.currentWrapper && opened.callerWrapper === store.callerWrapper)
+		return opened.keeps;
+	return !(
+		store.parentInstanceID !== undefined &&
+		store.callerWrapper &&
+		store.currentWrapper &&
+		store.callerWrapper !== store.currentWrapper
+	);
+}
+
+/**
+ * Record a `run()` / `scope()` store as it opens, with whether the host's code keeps its run in the scope of a
+ * resource made in it (see {@link hostKeepsMadeIn}): as the store the run was opened in answers.
+ * @param {object} store - The run's store.
+ * @param {object} opener - The store the run was opened in.
+ * @returns {void}
+ * @internal
+ */
+export function recordRunStore(store, opener) {
+	WeakMapMethods.set(OPENED, store, {
+		__proto__: null,
+		currentWrapper: store.currentWrapper,
+		callerWrapper: store.callerWrapper,
+		keeps: hostKeepsMadeIn(opener)
+	});
+}
 
 /**
  * Record a `run()` / `scope()` store against the instance object that opened it, so a reload can move it to the

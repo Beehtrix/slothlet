@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T19:18:02-08:00 (1797736682)
+ *	@Last modified time: 2026-12-19T20:22:50-08:00 (1797740570)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -30,6 +30,7 @@ import {
 	GENERATION_RECORD,
 	holdInstanceWeakly,
 	holdRunWorkOnce,
+	hostKeepsMadeIn,
 	releaseWhenCollected,
 	RUN_COPY,
 	runCopyCounts,
@@ -2429,8 +2430,7 @@ export class LiveContextManager {
 				return mapList(listeners, (listener) => (typeof listener === "function" ? carryFlow(listener, store) : listener));
 			// A call one module's code made into another inside a run: what it pins is that call's alone, and the host's code
 			// does not keep it (#1524; see scopeSource).
-			const callOfAnother =
-				!!store.parentInstanceID && store.currentWrapper === wrapper && !!store.callerWrapper && store.callerWrapper !== wrapper;
+			const callOfAnother = !!store.parentInstanceID && store.currentWrapper === wrapper && !hostKeepsMadeIn(store);
 			return mapList(listeners, (listener) => {
 				if (typeof listener !== "function") return listener;
 				// What the listener runs for is recorded on the function the code registered, so what the emitter's

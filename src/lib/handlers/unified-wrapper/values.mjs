@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T06:43:30-08:00 (1797259410)
+ *	@Last modified time: 2026-12-19T20:22:50-08:00 (1797740570)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -40,6 +40,7 @@ import { isFrameworkInternal, isSlothletProxy } from "#handlers/framework-intern
 import { isSharedExport } from "#handlers/shared-values";
 import { isBoxedPrimitive } from "#helpers/clone-context";
 import { isFunctionSourcePatch } from "#helpers/function-source-context";
+import { isScopeEntryRunner } from "#helpers/async-resource-context";
 import {
 	AggregateError,
 	ArrayBuffer,
@@ -1923,6 +1924,9 @@ function isBuiltinFunction(fn) {
 	// This copy's wrapper of `Function.prototype.toString` (see helpers/function-source-context) stands in for the
 	// engine's own while an instance is up, and runs none of a module's code. It is told by identity, never by its text.
 	if (isFunctionSourcePatch(fn)) return true;
+	// The async runtime's wrapper over Node's own `runInAsyncScope()` (see helpers/async-resource-context) stands in for
+	// that method while an instance on the async runtime is up, and runs none of a module's code. Told by identity.
+	if (isScopeEntryRunner(fn)) return true;
 	return RegExpMethods.exec(/^function\s+(?:get\s+|set\s+)?[^\s(][^(]*\(\)\s*\{\s*\[native code\]\s*\}\s*$/, functionSource(fn)) !== null;
 }
 

@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T19:18:08-08:00 (1797736688)
+ *	@Last modified time: 2026-12-19T20:22:51-08:00 (1797740571)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -92,6 +92,18 @@ let underlyingOf = null;
  */
 function setUnderlying(fn) {
 	if (typeof fn === "function" && underlyingOf === null) underlyingOf = fn;
+}
+
+/**
+ * The resource a value stands for once slothlet's own layers around it are taken off (see {@link underlyingOf}): a
+ * resource a module's call returned reaches its holders behind such a layer. Anything else stands for itself.
+ * @param {*} value - The value.
+ * @returns {*} The resource it stands for.
+ * @private
+ */
+function runtime_resourceBehind(value) {
+	if (underlyingOf === null || value === null || typeof value !== "object" || util?.types?.isProxy?.(value) !== true) return value;
+	return underlyingOf(value);
 }
 
 /**
@@ -240,6 +252,20 @@ let scopeEntryRunner = null;
  */
 function setScopeEntryRunner(wrapper, below) {
 	scopeEntryRunner = typeof wrapper === "function" && typeof below === "function" ? { wrapper, below } : null;
+}
+
+/**
+ * Whether a function is the async runtime's wrapper over Node's own `runInAsyncScope()` while it is in place (see
+ * {@link scopeEntryRunner}): told by identity. It runs none of a module's code, and the handlers treat it as the method
+ * it stands in for, so `AsyncResource.prototype` still holds only Node's code and a resource is handed out as it is. A
+ * wrapper over any other method is not one: it is judged as code.
+ * @param {*} fn - A function.
+ * @returns {boolean} True for the wrapper over Node's own method.
+ * @internal
+ */
+export function isScopeEntryRunner(fn) {
+	const runner = scopeEntryRunner;
+	return typeof fn === "function" && runner !== null && runner.wrapper === fn && runner.below === NODE_RUN_IN_ASYNC_SCOPE;
 }
 
 /**
@@ -445,7 +471,13 @@ export function internals(consumer) {
 		])
 	)
 		throw ownBindingsRefusal("lib/helpers/async-resource-context", import.meta.url);
-	return { disableAsyncResourcePatching, enableAsyncResourcePatching, setScopeEntryRunner, setUnderlying };
+	return {
+		disableAsyncResourcePatching,
+		enableAsyncResourcePatching,
+		resourceBehind: runtime_resourceBehind,
+		setScopeEntryRunner,
+		setUnderlying
+	};
 }
 
 /**
