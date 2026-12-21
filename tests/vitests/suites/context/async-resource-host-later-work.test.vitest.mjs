@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T09:30:00-08:00 (1797787800)
+ *	@Last modified time: 2026-12-20T11:18:19-08:00 (1797794299)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -288,14 +288,11 @@ describe.each(MATRIX)("later work of a host function a module started > $runtime
 			expect(await answer).toBe(GUEST);
 		});
 
-		// Known gap, shown as skipped: on the async runtime with permissions on, a plain resource bound as a listener answers
-		// `D,D,D` (no frame of guest's is on the stack to name it), where guest's own subclass answers as guest.
-		const plain = runtime === "async" && permissions ? it.skip : it;
 		for (const [shape, subclass] of [
 			["a plain resource", false],
 			["a subclass overriding runInAsyncScope()", true]
 		]) {
-			(subclass ? it : plain)(`a host function it binds as a listener the host fires runs as far as guest may (${shape})`, async () => {
+			it(`a host function it binds as a listener the host fires runs as far as guest may (${shape})`, async () => {
 				const emitter = new EventEmitter();
 				const { answer, settle } = answerOf();
 				api.guest.host.listen(emitter, () => settle(hostProbe()), type, subclass);
