@@ -1062,6 +1062,7 @@ export class OwnershipManager extends ComponentBase {
 	 * const result = ownership.unregister("module-a");
 	 */
 	unregister(moduleID) {
+		this.slothlet._callerGone = true;
 		const paths = MapMethods.get(this.moduleToPath, moduleID);
 		if (!paths) {
 			return { removed: [], rolledBack: [] };
@@ -1125,6 +1126,7 @@ export class OwnershipManager extends ComponentBase {
 	 * ownership.markUnregistered("plugins-core");
 	 */
 	markUnregistered(moduleID) {
+		this.slothlet._callerGone = true;
 		SetMethods.add(this._unregisteredModules, moduleID);
 		MapMethods.delete(this.moduleEndpoints, moduleID);
 		MapMethods.delete(this.moduleMounts, moduleID);

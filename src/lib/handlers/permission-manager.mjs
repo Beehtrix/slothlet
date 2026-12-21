@@ -773,6 +773,14 @@ export class PermissionManager extends ComponentBase {
 	#exactDenyPrefixes = new Map();
 
 	/**
+	 * Whether who calls a target can matter to a rule, by target path (see {@link PermissionManager#callerMatters}). Cleared with the
+	 * other caches whenever the rules or the mode change.
+	 * @type {Map<string, boolean>}
+	 * @private
+	 */
+	#callerMatters = new Map();
+
+	/**
 	 * Whether an allow call rule for a caller can name something beneath a path, by `caller::path`, for the rule epoch.
 	 * @type {Map<string, boolean>}
 	 * @private
@@ -3530,6 +3538,7 @@ export class PermissionManager extends ComponentBase {
 		this.#requiresRuleCount = 0;
 		this.#verdictsMemoizable = null;
 		MapMethods.clear(this.#resolvedCache);
+		MapMethods.clear(this.#callerMatters);
 		MapMethods.clear(this.#compiledCache);
 		if (this.#enabled) this.#endedOn = true;
 		this.#enabled = false;
@@ -4647,6 +4656,7 @@ export class PermissionManager extends ComponentBase {
 		MapMethods.clear(this.#resolvedCache);
 		this.#exactDenyTargets = null;
 		MapMethods.clear(this.#exactDenyPrefixes);
+		MapMethods.clear(this.#callerMatters);
 		MapMethods.clear(this.#allowsBeneath);
 		MapMethods.clear(this.#writeCache);
 		MapMethods.clear(this.#subtreeCache);
@@ -4654,6 +4664,56 @@ export class PermissionManager extends ComponentBase {
 		MapMethods.clear(this.#writeRulesForCache);
 		this.#verdictsMemoizable = null;
 		this.#ruleEpoch = nextEpoch();
+	}
+
+	/**
+	 * Whether who calls `targetPath` can matter to the rules: false when no module could be refused the call, so nothing is
+	 * lost by not asking who is calling. A call is open to every module when no deny rule, no conditional rule and no
+	 * `requires` rule can match the target, whatever caller it names, and the default policy allows it (or an unconditional
+	 * allow for every module opens it under a deny policy). Not for a private or framework target, nor while the audit is
+	 * verbose (every decision is reported). Kept per path until the rules or the mode change.
+	 *
+	 * @param {string} targetPath - The called path.
+	 * @returns {boolean} True when a caller could be refused, or the answer is not known to be no.
+	 * @internal
+	 *
+	 * @example
+	 * // policy "allow", a deny for `guest.**` on `probe.vault`
+	 * pm.callerMatters("probe.vault"); // true
+	 * pm.callerMatters("probe.open"); // false
+	 */
+	callerMatters(targetPath) {
+		let matters = MapMethods.get(this.#callerMatters, targetPath);
+		if (matters !== undefined) return matters;
+		matters = this.#callerCanBeRefused(targetPath);
+		// Paths a module's data holds are many; the record is a cache, so it starts over rather than grow without bound.
+		if (MapMethods.size(this.#callerMatters) >= PREFIX_CACHE_LIMIT) MapMethods.clear(this.#callerMatters);
+		MapMethods.set(this.#callerMatters, targetPath, matters);
+		return matters;
+	}
+
+	/**
+	 * The answer {@link PermissionManager#callerMatters} keeps.
+	 * @param {string} targetPath - The called path.
+	 * @returns {boolean} True when a caller could be refused.
+	 * @private
+	 */
+	#callerCanBeRefused(targetPath) {
+		if (!this.#enabled || this.#audit === "verbose") return true;
+		if (runtime_isPrivateName(targetPath) || isHostOnlyTarget(targetPath)) return true;
+		if (targetPath === "slothlet" || StringMethods.startsWith(targetPath, "slothlet.")) return true;
+		let open = this.#defaultPolicy === "allow";
+		for (const entry of mapValues(this.#callRules)) {
+			if (!entry.call || entry.id === this.#reachRuleId || entry.id === this.#globalMetadataRuleId) continue;
+			if (!this.#getCompiledPattern(entry.pathPattern)(targetPath)) continue;
+			// A deny, a condition or a principal on a rule that names the target can refuse some caller, or has to run for
+			// each call, whatever caller the rule names.
+			if (entry.effect === "deny" || entry.condition != null || entry.requires != null) return true;
+			if (entry.caller === "**") open = true;
+		}
+		// A deny naming a path above the target exactly covers what it holds.
+		if (this.#exactDenyPrefixesOf(targetPath).length !== 0) return true;
+		return !open;
 	}
 
 	/**

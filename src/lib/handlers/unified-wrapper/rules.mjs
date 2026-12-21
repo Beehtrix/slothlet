@@ -1063,11 +1063,13 @@ function takesAccess(key, target) {
  *   node, taken by the trap making the check (see {@link takeCapturedAccess}).
  * @param {{store: object|null, identity: object}|null} [preResolved=null] - A caller identity already resolved
  *   for this call, with the store it was read on; taken instead of reading either again.
+ * @param {boolean} [tellHost=true] - Whether to tell by its frames who made a call no flow names a caller for. False only
+ *   where no rule can refuse any module the target (see {@link callerCouldBeRefused}), so who made it cannot matter.
  * @returns {{verdict: "allow"|"deny", identity?: object, ctx?: object}|{verdict: "enforce", callerWrapper: object, ceilings: ReadonlyArray<object>, ctx: object, identity: object}}
  *   The verdict, with the identity it was decided on and the store it was read from.
  * @private
  */
-function resolveEnforcedCaller(wrapper, ctxOverride, kept = null, preResolved = null) {
+function resolveEnforcedCaller(wrapper, ctxOverride, kept = null, preResolved = null, tellHost = true) {
 	// Scope both the store and the caller lookup to THIS wrapper's instance. The context managers
 	// are singletons shared by every instance, so an outer instance mid-call (e.g. a leaf booting a
 	// second `slothlet()`) would otherwise be seen as this instance's caller and enforced against
@@ -1113,7 +1115,7 @@ function resolveEnforcedCaller(wrapper, ctxOverride, kept = null, preResolved = 
 	// module answers that code as a read through `self` does. Nor does either runtime name one for a module's function the
 	// host calls itself, or for a host function that function calls: they are told by their frames the same way (#1524).
 	// An identity handed in or read from a snapshot is taken as it is.
-	if (!identity?.currentWrapper && !identity?.unresolved && !preResolved && ctxOverride === undefined) {
+	if (tellHost && !identity?.currentWrapper && !identity?.unresolved && !preResolved && ctxOverride === undefined) {
 		const held = {};
 		// The identity this gate just resolved is the one the definer read needs: nothing runs between the two
 		// points (the checks above are straight-line reads of the identity's fields), so the definer read takes
@@ -1894,6 +1896,43 @@ function refuseRemovedCaller(wrapper, callerWrapper, targetPath) {
 }
 
 /**
+ * Whether who made a call could matter to its verdict, so the frames have to be read to tell a function of a module's the
+ * host called itself from the host's own code. False for a call into a target no deny, no conditional rule and no `requires`
+ * can keep from any module (with a deny policy, one open to every module by an unconditional `**` allow), made on the async
+ * runtime with primitive arguments, no hook to fire, no module removed or reloaded, and no audit of each decision: whoever
+ * made it, the call is allowed, and nothing it is handed or hands back is decided by who made it.
+ * @param {object} wrapper - The target's wrapper.
+ * @param {object} permissionManager - The instance's permission manager.
+ * @param {string} targetPath - The called path.
+ * @param {Array<*>} callArgs - The call's arguments.
+ * @param {*} thisArg - The call's receiver.
+ * @param {object|null} kept - The access of a node a module kept, when the call is one.
+ * @param {object|null} preResolved - The caller identity resolved before the call, when there is one.
+ * @returns {boolean} True when who made the call has to be told.
+ * @private
+ */
+function callerCouldBeRefused(wrapper, permissionManager, targetPath, callArgs, thisArg, kept, preResolved) {
+	const slothlet = wrapper.____slothlet;
+	// The live runtime names a caller for what runs in a flow no call waits for, from its frames.
+	if (slothlet.contextManager?.carriesFlowCaller === false || kept !== null || preResolved !== null) return true;
+	if (!permissionManager.callerMatters || permissionManager.callerMatters(targetPath)) return true;
+	if (slothlet.handlers.apiManager.anyCallerGone || slothlet.handlers.hookManager?.mayMatch?.(targetPath)) return true;
+	// A value crossing the call is handed over as a view by who the caller is.
+	if (
+		thisArg !== undefined &&
+		thisArg !== null &&
+		!isSlothletValue(thisArg) &&
+		(typeof thisArg === "object" || typeof thisArg === "function")
+	)
+		return true;
+	for (let index = 0, count = callArgs?.length ?? 0; index < count; index++) {
+		const value = callArgs[index];
+		if (value !== null && (typeof value === "object" || typeof value === "function")) return true;
+	}
+	return false;
+}
+
+/**
  * Enforce call/construct-level permission gating for a wrapper invocation.
  *
  * Shared by `applyTrap` (function calls) and `constructTrap` (`new` construction) so
@@ -1931,8 +1970,13 @@ function enforcePermission(wrapper, callArgs, promote = false, kept = null, reso
 	// to any function condition on a matching rule as its second argument.
 	const callMeta = { args: callArgs, target: targetPath };
 	// Fail closed on an absent/forged caller inside an active context; host-initiated calls stay
-	// allowed via the trusted-root marker (see resolveEnforcedCaller).
-	const decision = resolveEnforcedCaller(wrapper, undefined, kept, preResolved);
+	// allowed via the trusted-root marker (see resolveEnforcedCaller). A call no rule can refuse any module does not ask
+	// by its frames who made a call no flow names a caller for: whoever it was, it is allowed.
+	const told = callerCouldBeRefused(wrapper, permissionManager, targetPath, callArgs, thisArg, kept, preResolved);
+	let decision = resolveEnforcedCaller(wrapper, undefined, kept, preResolved, told);
+	// A call that would be refused for want of a caller is asked once more as every other call is, so the answer is the one the
+	// frames give.
+	if (!told && decision.verdict === "deny") decision = resolveEnforcedCaller(wrapper, undefined, kept, preResolved, true);
 	// The caller identity this gate resolved, for the call to enter with: re-reading it would walk the stack
 	// again, and after a deferred gate the stack no longer holds the caller at all.
 	if (resolved && decision.identity) {

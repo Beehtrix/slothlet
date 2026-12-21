@@ -142,6 +142,7 @@ async function boot(runtime, permissions, mode = "eager") {
 		runtime,
 		mode,
 		silent: true,
+		hook: true,
 		permissions: { mode: "on", ...permissions, rules: [NAMED, ...(permissions.rules ?? [])] }
 	});
 	await api.probe;
@@ -406,6 +407,7 @@ describe.each(RUNTIMES)("a module's raw function, called by the host > %s", (run
 		});
 		raw(api, "guest")();
 		raw(api, "guest", "read.leaf")();
+		expect(seen).toHaveLength(2);
 		expect(seen.map(({ entry, caller }) => ({ entry, caller }))[0]).toEqual(seen.map(({ entry, caller }) => ({ entry, caller }))[1]);
 	});
 });
@@ -435,96 +437,99 @@ describe("a leaf that returns a primitive and asks metadata.caller() later (asyn
 	});
 });
 
-describe.each(["eager", "lazy"])("the stack reads of a host call (async, %s)", (mode) => {
-	let api = null;
+describe.each(["async"].flatMap((runtime) => ["eager", "lazy"].map((mode) => [runtime, mode])))(
+	"the stack reads of a host call (%s, %s)",
+	(runtime, mode) => {
+		let api = null;
 
-	afterAll(async () => {
-		await api?.shutdown();
-		api = null;
-	});
+		afterAll(async () => {
+			await api?.shutdown();
+			api = null;
+		});
 
-	/**
-	 * How many stack reads a direct host call of a leaf costs, once it is warm.
-	 * @param {string} name - The leaf.
-	 * @returns {number} The reads.
-	 */
-	const reads = (name) => {
-		api.probe[name]();
-		const before = stackReadCount();
-		api.probe[name]();
-		return stackReadCount() - before;
-	};
+		/**
+		 * How many stack reads a direct host call of a leaf costs, once it is warm.
+		 * @param {string} name - The leaf.
+		 * @returns {number} The reads.
+		 */
+		const reads = (name) => {
+			api.probe[name]();
+			const before = stackReadCount();
+			api.probe[name]();
+			return stackReadCount() - before;
+		};
 
-	it("none where no rule names the leaf", async () => {
-		api = await boot("async", { policy: "allow" }, mode);
-		expect(reads("leaf")).toBe(0);
-	});
+		it("none where no rule names the leaf", async () => {
+			api = await boot(runtime, { policy: "allow" }, mode);
+			expect(reads("leaf")).toBe(0);
+		});
 
-	it("none under a deny policy where an unconditional allow for every module opens the leaf", async () => {
-		await api?.shutdown();
-		api = await boot("async", { policy: "deny", rules: [{ caller: "**", target: "probe.leaf", effect: "allow" }] }, mode);
-		expect(reads("leaf")).toBe(0);
-	});
+		it("none under a deny policy where an unconditional allow for every module opens the leaf", async () => {
+			await api?.shutdown();
+			api = await boot(runtime, { policy: "deny", rules: [{ caller: "**", target: "probe.leaf", effect: "allow" }] }, mode);
+			expect(reads("leaf")).toBe(0);
+		});
 
-	it("one where a rule keeps the leaf from some module, and none for a leaf no rule names", async () => {
-		await api?.shutdown();
-		api = await boot("async", { policy: "allow", rules: [{ caller: "guest.**", target: "probe.leaf", effect: "deny" }] }, mode);
-		expect(reads("leaf")).toBe(1);
-		expect(reads("obj")).toBe(0);
-	});
+		it("one where a rule keeps the leaf from some module, and none for a leaf no rule names", async () => {
+			await api?.shutdown();
+			api = await boot(runtime, { policy: "allow", rules: [{ caller: "guest.**", target: "probe.leaf", effect: "deny" }] }, mode);
+			expect(reads("leaf")).toBe(1);
+			expect(reads("obj")).toBe(0);
+		});
 
-	it("one where the allow opens the leaf to some modules only", async () => {
-		await api?.shutdown();
-		api = await boot("async", { policy: "deny", rules: [{ caller: "guest.**", target: "probe.leaf", effect: "allow" }] }, mode);
-		expect(reads("leaf")).toBe(1);
-	});
+		it("one where the allow opens the leaf to some modules only", async () => {
+			await api?.shutdown();
+			api = await boot(runtime, { policy: "deny", rules: [{ caller: "guest.**", target: "probe.leaf", effect: "allow" }] }, mode);
+			expect(reads("leaf")).toBe(1);
+		});
 
-	it("one where a conditional rule matches the leaf", async () => {
-		await api?.shutdown();
-		api = await boot(
-			"async",
-			{ policy: "allow", rules: [{ caller: "guest.**", target: "probe.leaf", effect: "allow", condition: () => true }] },
-			mode
-		);
-		expect(reads("leaf")).toBe(1);
-	});
+		it("one where a conditional rule matches the leaf", async () => {
+			await api?.shutdown();
+			api = await boot(
+				"async",
+				{ policy: "allow", rules: [{ caller: "guest.**", target: "probe.leaf", effect: "allow", condition: () => true }] },
+				mode
+			);
+			expect(reads("leaf")).toBe(1);
+		});
 
-	it("one again once a rule is added at run time, and none again once it is removed", async () => {
-		await api?.shutdown();
-		api = await boot("async", { policy: "allow" }, mode);
-		expect(reads("leaf")).toBe(0);
-		const id = api.slothlet.permissions.rules.add({ caller: "guest.**", target: "probe.leaf", effect: "deny" });
-		expect(reads("leaf")).toBe(1);
-		api.slothlet.permissions.rules.remove(id);
-		expect(reads("leaf")).toBe(0);
-	});
+		it("one again once a rule is added at run time, and none again once it is removed", async () => {
+			await api?.shutdown();
+			api = await boot(runtime, { policy: "allow" }, mode);
+			expect(reads("leaf")).toBe(0);
+			const id = api.slothlet.permissions.rules.add({ caller: "guest.**", target: "probe.leaf", effect: "deny" });
+			expect(reads("leaf")).toBe(1);
+			api.slothlet.permissions.rules.remove(id);
+			expect(reads("leaf")).toBe(0);
+		});
 
-	it("one once a module has been removed from the instance", async () => {
-		await api?.shutdown();
-		api = await boot("async", { policy: "allow" }, mode);
-		await mount(api, "late");
-		expect(reads("leaf")).toBe(0);
-		await api.slothlet.api.remove("late");
-		expect(reads("leaf")).toBe(1);
-	});
+		it("one once a module has been removed from the instance", async () => {
+			await api?.shutdown();
+			api = await boot(runtime, { policy: "allow" }, mode);
+			await mount(api, "late");
+			expect(reads("leaf")).toBe(0);
+			await api.slothlet.api.remove("late");
+			expect(reads("leaf")).toBe(1);
+		});
 
-	it("one for an object argument and none for a primitive one", async () => {
-		await api?.shutdown();
-		api = await boot("async", { policy: "allow" }, mode);
-		api.probe.take("x");
-		const before = stackReadCount();
-		api.probe.take("x");
-		expect(stackReadCount() - before).toBe(0);
-		const objectBefore = stackReadCount();
-		api.probe.take({ k: 1 });
-		expect(stackReadCount() - objectBefore).toBe(1);
-	});
+		it("one for an object argument and none for a primitive one", async () => {
+			await api?.shutdown();
+			api = await boot(runtime, { policy: "allow" }, mode);
+			api.probe.take("x");
+			const before = stackReadCount();
+			api.probe.take("x");
+			expect(stackReadCount() - before).toBe(0);
+			const objectBefore = stackReadCount();
+			api.probe.take({ k: 1 });
+			expect(stackReadCount() - objectBefore).toBe(1);
+		});
 
-	it("one for a leaf a hook matches, and none for another", async () => {
-		await api?.shutdown();
-		api = await boot("async", { policy: "allow" }, mode);
-		api.slothlet.hook.on("probe.obj:before", () => {});
-		expect(reads("obj")).toBe(1);
-		expect(reads("leaf")).toBe(0);
-	});
-});
+		it("one for a leaf a hook matches, and none for another", async () => {
+			await api?.shutdown();
+			api = await boot(runtime, { policy: "allow" }, mode);
+			api.slothlet.hook.on("probe.obj:before", () => {});
+			expect(reads("obj")).toBe(1);
+			expect(reads("leaf")).toBe(0);
+		});
+	}
+);
