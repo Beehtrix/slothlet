@@ -1462,8 +1462,7 @@ class Slothlet {
 				// code, the root module's for the host's. Skipping it keeps the root member's own impl:changed from
 				// reaching the registry with moduleID null, which OwnershipManager#register refuses with
 				// OWNERSHIP_MODULE_ID_INVALID and the emit reports as a WARNING_LIFECYCLE_HANDLER_ERROR (#1632). A
-				// contribution with no module never registers and never fires the public event, as before the skip — the
-				// refusal used to stop this handler before either.
+				// contribution with no module neither registers nor fires the public event.
 				if (!data.moduleID) return;
 				// Get collision mode from config or use default
 				// config.api.collision.mode.api is always set after normalization; "merge" fallback never reached.

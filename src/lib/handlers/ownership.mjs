@@ -1452,8 +1452,8 @@ export class OwnershipManager extends ComponentBase {
 
 		// Register this level if path exists. A wrapper holding a primitive — a file at the top of its module exporting a
 		// string or number, which an add at the api root hands over wrapped — records the primitive, as the walk below
-		// records one a level down and as the module's load-time registration did: recording the wrapper made the
-		// primitive read as a namespace on the path's record.
+		// records one a level down and as the module's load-time registration does, so a primitive never reads as
+		// a namespace on the path's record.
 		if (path) {
 			const held = resolveWrapper(api)?.____slothletInternal?.impl;
 			this.#confirm(
