@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T23:48:13-08:00 (1797839293)
+ *	@Last modified time: 2026-12-21T11:39:08-08:00 (1797881948)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -66,25 +66,25 @@ describe.each(CONFIGS)(
 			return s;
 		}
 
-		it("prints as the plain twin does where up leads back (depth 10)", { timeout: 5000 }, async () => {
+		it("prints as the plain twin does where up leads back (depth 10)", async () => {
 			api = await slothlet({ base: TEST_DIRS.API_TEST, mode, runtime, silent: true });
 			api.r = buildRootObject();
 			expect(util.inspect(api.r, { depth: 10 })).toBe(util.inspect(buildRootObject(), { depth: 10 }));
 		});
 
-		it("prints as the plain twin does where up leads back (depth null)", { timeout: 5000 }, async () => {
+		it("prints as the plain twin does where up leads back (depth null)", async () => {
 			api = await slothlet({ base: TEST_DIRS.API_TEST, mode, runtime, silent: true });
 			api.r = buildRootObject();
 			expect(util.inspect(api.r, { depth: null })).toBe(util.inspect(buildRootObject(), { depth: null }));
 		});
 
-		it("a root self-cycle prints as the plain twin does at depth null", { timeout: 5000 }, async () => {
+		it("a root self-cycle prints as the plain twin does at depth null", async () => {
 			api = await slothlet({ base: TEST_DIRS.API_TEST, mode, runtime, silent: true });
 			api.s = buildSelfCycle();
 			expect(util.inspect(api.s, { depth: null })).toBe(util.inspect(buildSelfCycle(), { depth: null }));
 		});
 
-		it("the same shape exported from a module file prints as the plain twin does (control)", { timeout: 5000 }, async () => {
+		it("the same shape exported from a module file prints as the plain twin does (control)", async () => {
 			api = await slothlet({ base: FIXTURE, mode, runtime, silent: true });
 			expect(util.inspect(api.data.o, { depth: 10 })).toBe(util.inspect(buildRootObject(), { depth: 10 }));
 		});
