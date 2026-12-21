@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T07:38:50-08:00 (1797694730)
+ *	@Last modified time: 2026-12-19T19:18:02-08:00 (1797736682)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2427,12 +2427,18 @@ export class LiveContextManager {
 			// sees the context of a run() / scope() flow open when it fires.
 			if (ambiguous || (!wrapper && !inFlight))
 				return mapList(listeners, (listener) => (typeof listener === "function" ? carryFlow(listener, store) : listener));
+			// A call one module's code made into another inside a run: what it pins is that call's alone, and the host's code
+			// does not keep it (#1524; see scopeSource).
+			const callOfAnother =
+				!!store.parentInstanceID && store.currentWrapper === wrapper && !!store.callerWrapper && store.callerWrapper !== wrapper;
 			return mapList(listeners, (listener) => {
 				if (typeof listener !== "function") return listener;
 				// What the listener runs for is recorded on the function the code registered, so what the emitter's
 				// `listeners()` hands back is held to the rules of the module that registered each listener (#700).
 				recordRegisteredOwner(listener, wrapper);
-				return carryFlow(pinListener(listener, store.instanceID, wrapper, ceiling ?? null), store);
+				const pinnedListener = carryFlow(pinListener(listener, store.instanceID, wrapper, ceiling ?? null), store);
+				if (callOfAnother && this.#pinSource !== null && this.#pinSource !== false) this.#pinSource.hostKeeps = false;
+				return pinnedListener;
 			});
 		};
 		/**
@@ -2772,17 +2778,20 @@ export class LiveContextManager {
 			family = source?.flowStore ? this.#returnedFlowFamily(instanceID, source.flowStore) : null;
 			if (family === null) return { owners, family, kept: true };
 		}
+		// The host's code keeps the pin unless the resource was made by a call one module's code made into another inside
+		// a run, which is that call's alone (#1524).
+		const hostKeeps = source?.hostKeeps !== false;
 		let answer;
 		this.#tellingScope = true;
 		try {
-			answer = runningOutsideFlow(family, owners);
+			answer = runningOutsideFlow(family, owners, false, hostKeeps);
 		} catch {
 			// The stack could not be read (the global `Error` was changed): the code is not taken for the scope's.
 			answer = { outside: true };
 		} finally {
 			this.#tellingScope = false;
 		}
-		return { owners, family, kept: answer === null || !answer.outside };
+		return { owners, family, hostKeeps, kept: answer === null || !answer.outside };
 	}
 
 	/**
@@ -2893,6 +2902,7 @@ export class LiveContextManager {
 			touched,
 			owners: source.owners,
 			family: source.family,
+			hostKeeps: source.hostKeeps !== false,
 			swapped: false,
 			own: false
 		};
@@ -2940,7 +2950,7 @@ export class LiveContextManager {
 		this.#tellingScope = true;
 		let answer;
 		try {
-			answer = runningOutsideFlow(scope.family, scope.owners);
+			answer = runningOutsideFlow(scope.family, scope.owners, false, scope.hostKeeps !== false);
 		} catch {
 			// The stack could not be read (the global `Error` was changed): the code is not taken for the scope's.
 			answer = { outside: true };

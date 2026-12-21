@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:54:28-08:00 (1797724468)
+ *	@Last modified time: 2026-12-19T19:18:08-08:00 (1797736688)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -50,6 +50,7 @@ import {
 	WeakMapMethods
 } from "#helpers/intrinsics";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
+import { util } from "#helpers/platform";
 
 /**
  * What is patched: the host object, the key, the wrapper installed and its layer.
@@ -71,6 +72,48 @@ let isPatchingEnabled = false;
  * @private
  */
 const RESOURCE_PINS = new WeakMap();
+
+/**
+ * What a value stands for once slothlet's own layers around it are taken off (see `underlyingValue` in
+ * `handlers/unified-wrapper/views`, which sets it through {@link internals}): a resource a module's call returned
+ * reaches its holders behind such a layer, and its methods run with the layer as their receiver, so the pin is read off
+ * the resource it stands for. Only slothlet's own records are read: a Proxy of anyone else's stands for itself. Null
+ * until set.
+ * @type {?function(*): *}
+ * @private
+ */
+let underlyingOf = null;
+
+/**
+ * Record how to take slothlet's own layers off a value (see {@link underlyingOf}).
+ * @param {function(*): *} fn - The function.
+ * @returns {void}
+ * @private
+ */
+function setUnderlying(fn) {
+	if (typeof fn === "function" && underlyingOf === null) underlyingOf = fn;
+}
+
+/**
+ * The pin of a resource, read off the resource a layer of slothlet's own stands for when the receiver is one.
+ * @param {*} resource - The receiver.
+ * @returns {Function|undefined} The pin.
+ * @private
+ */
+function runtime_pinOf(resource) {
+	const pinned = WeakMapMethods.get(RESOURCE_PINS, resource);
+	// Only a Proxy can be a layer over a resource: a resource the host made, with no pin, is answered at once.
+	if (
+		pinned !== undefined ||
+		underlyingOf === null ||
+		resource === null ||
+		typeof resource !== "object" ||
+		util?.types?.isProxy?.(resource) !== true
+	)
+		return pinned;
+	const behind = underlyingOf(resource);
+	return behind === resource ? undefined : WeakMapMethods.get(RESOURCE_PINS, behind);
+}
 
 /**
  * Whether a snapshot is being taken: Node builds one from `AsyncLocalStorage.bind()`, and the snapshot's own pin is
@@ -328,7 +371,7 @@ function enableAsyncResourcePatching() {
 			runInAsyncScope(fn, thisArg, ...args) {
 				// While the patches are on, whichever layer of them is in place: a restart takes them off and puts a new layer
 				// on, and a resource made before it keeps the caller that made it, as a snapshot made then does.
-				const pinned = isPatchingEnabled ? WeakMapMethods.get(RESOURCE_PINS, this) : undefined;
+				const pinned = isPatchingEnabled ? runtime_pinOf(this) : undefined;
 				const run = overNode ? runtime_scopeRunner(belowRun) : belowRun;
 				if (!pinned || typeof fn !== "function") return Reflect.apply(run, this, concatLists([fn, thisArg], args));
 				return runtime_armed(fn, () => Reflect.apply(run, this, [pinned, undefined, fn, thisArg, args]));
@@ -393,9 +436,16 @@ function disableAsyncResourcePatching() {
  * @internal
  */
 export function internals(consumer) {
-	if (!mayTakeInternals(consumer, ["slothlet", "lib/patches/async-resource", "lib/handlers/context-async"]))
+	if (
+		!mayTakeInternals(consumer, [
+			"slothlet",
+			"lib/patches/async-resource",
+			"lib/handlers/context-async",
+			"lib/handlers/unified-wrapper/views"
+		])
+	)
 		throw ownBindingsRefusal("lib/helpers/async-resource-context", import.meta.url);
-	return { disableAsyncResourcePatching, enableAsyncResourcePatching, setScopeEntryRunner };
+	return { disableAsyncResourcePatching, enableAsyncResourcePatching, setScopeEntryRunner, setUnderlying };
 }
 
 /**

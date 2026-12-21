@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-16T05:04:35-08:00 (1797426275)
+ *	@Last modified time: 2026-12-19T19:18:08-08:00 (1797736688)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -72,11 +72,12 @@ import {
 	WeakSet,
 	WeakSetMethods
 } from "#helpers/intrinsics";
-import { anyRunOpen, builtinKind, builtinOrigin } from "#helpers/run-snapshot";
+import { anyRunOpen, builtinKind, builtinOrigin, rawBehind } from "#helpers/run-snapshot";
 
 import { ownBindingsRefusal } from "#helpers/instance-imports";
 import { internals as callerPinningInternals } from "#helpers/caller-pinning";
 import { internals as capabilityContextInternals } from "#helpers/capability-context";
+import { internals as asyncResourceInternals } from "#helpers/async-resource-context";
 import { absorbsFrameworkName, isFrameworkInternal } from "#handlers/framework-internals";
 
 // This file's share of #helpers/builtins-join's internal bindings (taken once, as it loads).
@@ -99,6 +100,9 @@ const {
 } = brandRecordInternals("lib/handlers/unified-wrapper/views");
 const { UNATTRIBUTED_READER } = capabilityContextInternals("lib/handlers/unified-wrapper/views");
 const { markCallerLocked, isCallerLocked, registeredOwnerOf } = callerPinningInternals("lib/handlers/unified-wrapper/views");
+// A resource a module's call returned reaches its holders behind a layer of slothlet's own (a run's view of it among
+// them): its pin is read off the resource the layer stands for (see `underlyingOf` in `helpers/async-resource-context`).
+asyncResourceInternals("lib/handlers/unified-wrapper/views").setUnderlying(resourceBehind);
 
 /**
  * Bindings of the other parts of the wrapper this file uses, taken from the wrapper's method table when the chain is
@@ -4191,6 +4195,22 @@ function underlyingValue(value) {
 				} else return next;
 			}
 		}
+		if (next === value) return value;
+		value = next;
+	}
+	return value;
+}
+
+/**
+ * The object a value stands for once every layer slothlet put around it is taken off ({@link underlyingValue}), a run's
+ * view of a raw object included (see `rawBehind` in `helpers/run-snapshot`). Only slothlet's own records are read.
+ * @param {*} value - The value.
+ * @returns {*} What it stands for.
+ * @private
+ */
+function resourceBehind(value) {
+	for (let depth = 0; depth < 64; depth++) {
+		const next = rawBehind(underlyingValue(value));
 		if (next === value) return value;
 		value = next;
 	}

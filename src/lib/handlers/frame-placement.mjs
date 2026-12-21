@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T17:32:19-08:00 (1797730339)
+ *	@Last modified time: 2026-12-19T19:18:03-08:00 (1797736683)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5587,19 +5587,23 @@ function frameDefiner(running = null) {
  * @param {string} instanceID - The instance the flow belongs to.
  * @param {ReadonlyArray<object>} owners - The calls of the flow: the call it names and the calls above it. Empty for a
  *   flow the host opened.
- * @returns {{outside: false, clean: boolean, found: boolean}|{outside: true, reader: object|null, begun: boolean}|null} For
+ * @returns {{outside: false, clean: boolean, found: boolean}|{outside: true, reader: object|null, begun: boolean, host?: true}|null} For
  *   the flow's code, whether every frame up to where the code's job began or slothlet entered a call is the flow's
  *   (`clean`), and whether a frame of the flow's own code was found (`found`; false when nothing but slothlet's and
  *   Node's code is on the stack, as when Node runs a job it was handed); otherwise the leaf the code is (null when no
  *   single leaf of the instance stands for it), and whether the flow was put in place by an async resource's scope that
  *   Node itself entered as it began the job (`begun`: a bound function Node was handed), which the frames cannot tell
- *   apart. Null when the instance is not running.
+ *   apart; `host` when the code is the host's where the host's code is not the flow's (see `hostOwns`). Null when the
+ *   instance is not running.
  * @param {boolean} [making=false] - Whether the code is told as it makes an async resource (from an async hook's
  *   `init`): Node's own frames that make the resource (a timer's, an immediate's, a microtask's) sit above the code
  *   that asked for it, and are not where a job began.
+ * @param {boolean} [hostOwns=true] - Whether the host's code is the flow's. False for the scope of a resource another
+ *   module's call made inside a module's run: only the maker's code keeps it there (#1524), and the host's code is
+ *   told as anyone else's, with no leaf to stand for it.
  * @internal
  */
-function runningOutsideFlow(instanceID, owners, making = false) {
+function runningOutsideFlow(instanceID, owners, making = false, hostOwns = true) {
 	const reference = MapMethods.get(LIVE_INSTANCES, instanceID);
 	const slothlet = reference ? WeakRefMethods.deref(reference) : null;
 	if (!slothlet) return null;
@@ -5644,7 +5648,8 @@ function runningOutsideFlow(instanceID, owners, making = false) {
 			SetMethods.size(runtime_packageImportingLeaves(slothlet, frame.path))
 		)
 			return null;
-		return "own";
+		// The host's code.
+		return hostOwns ? "own" : "host";
 	};
 	// `own`: whether the code is the flow's (undefined when the frames read stop before saying). `clean`: whether every
 	// frame read, up to where slothlet entered a call or the job began, is the flow's or acts for it.
@@ -5660,6 +5665,9 @@ function runningOutsideFlow(instanceID, owners, making = false) {
 		// (slothlet's included) are the resource's making.
 		let leading = making;
 		let pastHook = false;
+		// Whether the first code of anyone's that is not the flow's is the host's (only where the host's code is not the
+		// flow's, see hostOwns).
+		let host;
 		for (const frame of framesOf(frames)) {
 			if (isFrameworkPath(frame.path)) {
 				if (pastHook) leading = false;
@@ -5687,6 +5695,10 @@ function runningOutsideFlow(instanceID, owners, making = false) {
 					}
 				}
 			} else kind = kindOf(frame);
+			if (kind === "host") {
+				host ??= true;
+				kind = "foreign";
+			} else if (kind === "foreign") host ??= false;
 			if (kind === "own") own ??= true;
 			else if (kind === "foreign") {
 				// Anyone else's code put the flow in place, or runs in it with nothing of the flow's calling it.
@@ -5708,7 +5720,7 @@ function runningOutsideFlow(instanceID, owners, making = false) {
 		// A scope nothing of anyone's put in place: Node began the job with it (a bound function it was handed).
 		const begun = switched && own === undefined && !cut && ended;
 		own ??= !foreign && !switched;
-		return { own, clean: own && ended && !foreign && !switched, found, begun };
+		return { own, clean: own && ended && !foreign && !switched, found, begun, host: host === true };
 	};
 	// The deciding frame is nearly always a few frames below slothlet's own: a short capture settles it, and the stack is
 	// read further only when it does not. Cut off even then, the code is not taken for the flow's.
@@ -5728,7 +5740,10 @@ function runningOutsideFlow(instanceID, owners, making = false) {
 		const further = runtime_definerAt(far, instanceID, farTrace, false);
 		if (!far.truncated || !farTrace.ranOut) definer = further;
 	}
-	return { outside: true, reader: definer?.wrapper?.____slothlet === slothlet ? definer.wrapper : null, begun: answer.begun === true };
+	const reader = definer?.wrapper?.____slothlet === slothlet ? definer.wrapper : null;
+	// The host's code, where it is not the flow's (see hostOwns): told as the host, outside every flow.
+	if (answer.host === true && definer === null) return { outside: true, reader: null, begun: answer.begun === true, host: true };
+	return { outside: true, reader, begun: answer.begun === true };
 }
 
 /**

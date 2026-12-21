@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T17:34:28-08:00 (1797730468)
+ *	@Last modified time: 2026-12-19T19:19:36-08:00 (1797736776)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -21,22 +21,27 @@
  * The contract (#1477, #1524) is that code which is not the resource maker's runs as its own call in a run a module
  * opened around the entry — its own run, or the one the caller's call was made inside — and the maker's own code keeps
  * the resource's pinned run. A run the host opened never carries in, as the flow-self contract pins (the live runtime
- * still answers the host's run there, tracked in #1755). Code that put itself in a run it is not part of (through a snapshot of the host's run) reads nothing of that run in a scope it
- * enters. The run carries on after an `await` in the scope and into a timer or promise chain the scope's code starts.
- * Before #1524 the async runtime read nothing for these entries
- * (`context.user` undefined): the code was pushed outside every run. The expected values are the pinned answers: the
- * carries from live-resource-entry-after-run's live rows and the refusals from the flow-self suites. A resource made
- * outside every run (by the host at its top level, or by a module's call outside every run) carries the run around the
- * entry in the same way, on both runtimes, and so does a resource of the live runtime's class entered by an instance on
- * the async runtime while both run in one process. A run-less entry of a resource whose earlier entry's run is still
- * open reads nothing too: the ambient a run carries in is the entering entry's own, not the resource's last one, and
- * the entry that opened the run keeps it across its own `await` — while the maker's own code keeps the resource's
- * pinned run instead. The async runtime's wrapper over `runInAsyncScope()` answers `name` and `length` as Node's own
- * method, and is gone, Node's own method back in place, once the last async instance shuts down; a method put over
- * it later does not change what a resource of the live runtime's class reads on the async runtime.
+ * still answers the host's run there, tracked in #1755). Code that put itself in a run it is not part of (through a
+ * snapshot of the host's run) reads nothing of that run in a scope it enters. The run carries on after an `await` in
+ * the scope and into a timer or promise chain the scope's code starts. Before #1524 the async runtime read nothing for
+ * these entries (`context.user` undefined): the code was pushed outside every run. The expected values are the pinned
+ * answers: the carries from live-resource-entry-after-run's live rows and the refusals from the flow-self suites. A
+ * resource made outside every run (by the host at its top level, or by a module's call outside every run) carries the
+ * run around the entry in the same way, on both runtimes, and so does a resource of the live runtime's class entered by
+ * an instance on the async runtime while both run in one process. A run-less entry of a resource whose earlier entry's
+ * run is still open reads nothing too: the ambient a run carries in is the entering entry's own, not the resource's
+ * last one, and the entry that opened the run keeps it across its own `await` — while the maker's own code keeps the
+ * resource's pinned run instead. The async runtime's wrapper over `runInAsyncScope()` answers `name` and `length` as
+ * Node's own method, and is gone, Node's own method back in place, once the last async instance shuts down; a method
+ * put over it later does not change what a resource of the live runtime's class reads on the async runtime.
  *
- * A resource made inside an entered scope holds that entry's run: the maker's own code keeps it there, while another
- * module's code, with no run around its entry and no store at all, reads nothing of it, as on live.
+ * A resource made inside an entered scope holds that entry's run: the maker's own code keeps it there, while the run is
+ * open and after it has returned, and so does a host that enters it and then calls a leaf, while another module's code,
+ * with no run around its entry and no store at all, reads nothing of it, as on live. The maker is the file whose code
+ * made the resource, as everywhere a resource's code is told: one another module's call made inside a module's run,
+ * inside an entered scope or with none entered, keeps the run for the code of that call's file alone, open or returned,
+ * while the code of the module whose run it is, a call of another file of the maker's folder, and a host that enters it
+ * and then calls a leaf read nothing of it, on both runtimes and with permissions off or on.
  *
  * Fixture (written to tmp/): `guest.enter(res)` opens `run({ user: "visitor" })` around the entry, and
  * `guest.enter.await`, `guest.enter.timer` and `guest.enter.chain` read after an `await`, in a timer and in a promise
@@ -47,7 +52,11 @@
  * entry and holds it across an `await` until the host resolves the gate, telling the host once the entry is open;
  * `other.enter(res)`, `other.enter.await(res)` and `third.enter(res)` enter without a run, `third.visit(res)` inside
  * its own run; `guest.give()`, `other.give()` and `other.later()` hand out a function that enters a resource;
- * `other.make()` and `job.make()` make a resource in the flow the call runs in.
+ * `other.make()` and `job.make()` make a resource in the flow the call runs in, and `other.use(res)` enters one from
+ * the file that made it; `guest.holdOther(res, gate, opened)`
+ * enters a resource inside a visitor run and has `other.make()` make a second one in the scope, and
+ * `guest.holdMade(gate, opened)` has `other.make()` make one inside a visitor run, each holding the run open across an
+ * `await`.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -154,6 +163,37 @@ beforeAll(() => {
 		"\t);",
 		"}",
 		"/**",
+		" * Enter a resource inside the module's own run and have another module's call make a second resource inside the",
+		" * scope, handing it to `opened`, then hold the run open across an `await` until the host resolves `gate`.",
+		" * @param {*} res - The resource.",
+		" * @param {Promise<void>} gate - The promise the host resolves to let the scope resume.",
+		" * @param {Function} opened - Called inside the entry with the second resource, before the `await`.",
+		" * @returns {Promise<*>} What the scope read after the await.",
+		" */",
+		"export function holdOther(res, gate, opened) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, () =>',
+		"\t\tres.runInAsyncScope(async () => {",
+		"\t\t\topened(self.other.make());",
+		"\t\t\tawait gate;",
+		"\t\t\treturn context.user ?? null;",
+		"\t\t})",
+		"\t);",
+		"}",
+		"/**",
+		" * Have another module's call make a resource inside the module's own run, handing it to `opened`, then hold the",
+		" * run open across an `await` until the host resolves `gate`.",
+		" * @param {Promise<void>} gate - The promise the host resolves to let the run resume.",
+		" * @param {Function} opened - Called inside the run with the resource, before the `await`.",
+		" * @returns {Promise<*>} What the run read after the await.",
+		" */",
+		"export function holdMade(gate, opened) {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, async () => {',
+		"\t\topened(self.other.make());",
+		"\t\tawait gate;",
+		"\t\treturn context.user ?? null;",
+		"\t});",
+		"}",
+		"/**",
 		" * A function of the module's own, handed out, which enters a resource.",
 		" * @returns {Function} The function.",
 		" */",
@@ -257,6 +297,14 @@ beforeAll(() => {
 		"\t\t\tawait null;",
 		"\t\t\treturn context.user ?? null;",
 		"\t\t});",
+		"}",
+		"/**",
+		" * The maker's own code entering its resource afterwards, from the file that made it.",
+		" * @param {*} res - The resource.",
+		" * @returns {*} What the scope read.",
+		" */",
+		"export function use(res) {",
+		"\treturn res.runInAsyncScope(() => context.user ?? null);",
 		"}",
 		"/**",
 		" * A plain read, for a leaf called inside a scope the host entered.",
@@ -606,7 +654,7 @@ describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ ru
 );
 
 describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ runtime, ...entry }))))(
-	"a resource made inside an entered scope while that entry's run is open > $runtime / $mode / $name",
+	"a resource made inside an entered scope > $runtime / $mode / $name",
 	({ runtime, mode, permissions }) => {
 		let api;
 
@@ -672,6 +720,134 @@ describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ ru
 			it("the maker's own code with no store keeps the run the second resource was made in", async () => {
 				const fn = await api.guest.give();
 				expect(await whileHeld(moduleMaker, (inner) => fn(inner))).toBe("visitor");
+			});
+
+			it("the maker's own code with no store keeps the run the second resource was made in after it returns", async () => {
+				const fn = await api.guest.give();
+				expect(await fn(await afterReturn(moduleMaker))).toBe("visitor");
+			});
+
+			it("the maker's own call keeps the run the second resource was made in after it returns", async () => {
+				expect(await api.guest.reenter(await afterReturn(moduleMaker))).toBe("visitor");
+			});
+
+			it("a host that enters the second resource after the run returns and then calls a leaf reads the run", async () => {
+				const inner = await afterReturn(moduleMaker);
+				expect(await inner.runInAsyncScope(() => api.other.read())).toBe("visitor");
+			});
+
+			it("another module's code with no store reads nothing through the second resource after the run returns", async () => {
+				const fn = await api.other.give();
+				expect(await fn(await afterReturn(moduleMaker))).toBe(null);
+			});
+		});
+
+		/**
+		 * Have `guest.hold()` enter a resource inside its visitor run and make a second one in the scope, and let the run
+		 * return.
+		 * @param {boolean} moduleMaker - Whether the first resource is made by `other.make()` instead of the host.
+		 * @returns {Promise<*>} The second resource; the held entry is checked to have kept its run.
+		 */
+		async function afterReturn(moduleMaker) {
+			const res = moduleMaker ? await api.other.make() : new (currentAsyncResource())("job");
+			let release;
+			const gate = new Promise((resolve) => (release = resolve));
+			let inner = null;
+			const held = api.guest.hold(res, gate, (made) => (inner = made));
+			expect(inner).not.toBe(null);
+			release();
+			expect(await held).toBe("visitor");
+			return inner;
+		}
+	}
+);
+
+describe.each(["async", "live"].flatMap((runtime) => MATRIX.map((entry) => ({ runtime, ...entry }))))(
+	"a resource another module's call made inside a module's run > $runtime / $mode / $name",
+	({ runtime, mode, permissions }) => {
+		let api;
+
+		beforeAll(async () => {
+			api = await slothlet({
+				base: path.join(ROOT, "api"),
+				runtime,
+				mode,
+				silent: true,
+				...(permissions ? { permissions } : {})
+			});
+			await api.guest;
+			await api.other;
+		});
+
+		afterAll(async () => {
+			await api?.shutdown();
+			api = null;
+		});
+
+		/**
+		 * Have `other.make()` make a resource inside `guest`'s visitor run, which `guest` holds open across an `await`,
+		 * and run `use` with it while the run is open or after it has returned.
+		 * @param {"host"|"module"|null} entered - Who made the resource `guest` enters around the call (the host, or
+		 *   `other.make()` outside every run); null for a call made in the run itself, with no resource entered.
+		 * @param {boolean} returned - Whether to let the run return before `use` runs.
+		 * @param {function(*): Promise<*>} use - What to do with the resource.
+		 * @returns {Promise<*>} What `use` answered; the run is checked to have kept its context.
+		 */
+		async function withMade(entered, returned, use) {
+			const res = entered === "module" ? await api.other.make() : entered === "host" ? new (currentAsyncResource())("job") : null;
+			let release;
+			const gate = new Promise((resolve) => (release = resolve));
+			let made = null;
+			const held =
+				res === null ? api.guest.holdMade(gate, (value) => (made = value)) : api.guest.holdOther(res, gate, (value) => (made = value));
+			expect(made).not.toBe(null);
+			if (returned) {
+				release();
+				expect(await held).toBe("visitor");
+				return use(made);
+			}
+			let answer;
+			try {
+				answer = await use(made);
+			} finally {
+				release();
+			}
+			expect(await held).toBe("visitor");
+			return answer;
+		}
+
+		describe.each([
+			["inside a scope of a resource the host made", "host", false],
+			["inside a scope of a resource a module's call made outside every run", "module", false],
+			["with no resource entered", null, false],
+			["inside a scope of a resource the host made, after the run returns", "host", true],
+			["inside a scope of a resource a module's call made outside every run, after the run returns", "module", true],
+			["with no resource entered, after the run returns", null, true]
+		])("made %s", (_, entered, returned) => {
+			it("the maker's code with no store keeps the run the resource was made in", async () => {
+				const fn = await api.other.give();
+				expect(await withMade(entered, returned, (made) => fn(made))).toBe("visitor");
+			});
+
+			it("the maker's call with no run around the entry keeps the run the resource was made in", async () => {
+				expect(await withMade(entered, returned, (made) => api.other.use(made))).toBe("visitor");
+			});
+
+			it("a call of another file of the maker's folder reads nothing", async () => {
+				expect(await withMade(entered, returned, (made) => api.other.enter(made))).toBe(null);
+			});
+
+			it("the code of the module whose run it is, with no store, reads nothing", async () => {
+				const fn = await api.guest.give();
+				expect(await withMade(entered, returned, (made) => fn(made))).toBe(null);
+			});
+
+			it("a call of the module whose run it is reads nothing", async () => {
+				expect(await withMade(entered, returned, (made) => api.guest.reenter(made))).toBe(null);
+			});
+
+			it("a host that enters the resource and then calls a leaf reads nothing", async () => {
+				expect(await withMade(entered, returned, (made) => made.runInAsyncScope(() => api.other.read()))).toBe(null);
 			});
 		});
 	}
