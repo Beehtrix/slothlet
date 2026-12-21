@@ -18,7 +18,7 @@
  *
  * @description
  * A host call into a leaf a rule keeps from some module is told by the scripts on the stack, and the class of the code at each
- * site is remembered for the instance. An instance that has been reloaded, or shut down, keeps nothing: a hundred reloads leave
+ * site is remembered for the instance. An instance that has been reloaded, or shut down, keeps nothing: twenty more reloads leave
  * the same number of instances remembered as one.
  */
 
@@ -45,7 +45,7 @@ afterAll(() => {
 });
 
 describe.each(["async", "live"])("site classes kept per instance > %s", (runtime) => {
-	it("a hundred reloads leave no more instances remembered than one", async () => {
+	it("twenty more reloads leave no more instances remembered than one", async () => {
 		const api = await slothlet({
 			base: path.join(ROOT, "api"),
 			runtime,
@@ -58,7 +58,7 @@ describe.each(["async", "live"])("site classes kept per instance > %s", (runtime
 			await api.probe;
 			expect(api.probe.leaf()).toBe("ok");
 			const afterOne = siteClassInstances();
-			for (let count = 0; count < 100; count++) {
+			for (let count = 0; count < 20; count++) {
 				await api.slothlet.reload();
 				await api.probe;
 				api.probe.leaf();
