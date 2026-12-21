@@ -4368,7 +4368,8 @@ export function ViewsLayer(Base) {
 					FUNCTION_HAS_INSTANCE,
 					dataView: selfDataView,
 					unattributedReader: UNATTRIBUTED_READER,
-					sameStandingValue: standsForSameValue
+					sameStandingValue: standsForSameValue,
+					protocolSymbols: PROTOCOL_SYMBOLS
 				});
 				Base.define("self", {
 					reader: selfReader,
