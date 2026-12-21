@@ -30,12 +30,13 @@
  */
 import { describe, it, expect, afterEach } from "vitest";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import slothlet from "@cldmv/slothlet";
 import { withSuppressedSlothletErrorOutput } from "../../setup/vitest-helper.mjs";
 
 // The fixture dir, resolved like TEST_DIRS resolves its entries (tests/vitests/setup/vitest-helper.mjs); the base
 // module is the write-reach fixture's, as the sibling write tests use.
-const SUITES_DIR = path.dirname(new URL(import.meta.url).pathname);
+const SUITES_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.resolve(SUITES_DIR, "../../../../api_tests/api_test_deny_new_members");
 const BASE = path.resolve(SUITES_DIR, "../../../../api_tests/api_test_self_write_reach/api");
 
