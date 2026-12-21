@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T01:57:34-08:00 (1797760654)
+ *	@Last modified time: 2026-12-20T08:43:35-08:00 (1797785015)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -97,6 +97,7 @@ import { GENERATION_DONE, GENERATION_EPOCH, GENERATION_RECORD } from "#helpers/f
 import { SlothletError } from "#errors";
 import { hasEngineStack, readStack, stackBudget, stackSites, unreadError } from "#helpers/stack-read";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
+import { scopeOverrideTexts } from "#helpers/async-resource-context";
 
 // This file's share of #helpers/builtins-join's internal bindings (taken once, as it loads).
 const { registryFile } = builtinsJoinInternals("lib/handlers/frame-placement");
@@ -776,12 +777,15 @@ function runtime_structuredFrames(_error, callSites) {
  * @private
  */
 function runtime_structuredCapture(callSites, budget) {
+	const held = { frames: [], source: null };
 	return {
 		// Each walk steps its generator with the functions taken at load (see helpers/intrinsics `generatorSteps`).
 		[Symbol.iterator]: () => generatorSteps(runtime_siteFrames(callSites, false, 0, budget)),
 		// The same frames, in the same order, with slothlet's own described only by where they are and what they enter:
 		// for a reader that passes over slothlet's own frames by those two alone.
 		lean: () => generatorSteps(runtime_siteFrames(callSites, true, 0, budget)),
+		// The lean frames, converted once for every walk of the capture (see runtime_walkOf).
+		kept: () => generatorSteps(runtime_keptFrames(held, callSites, budget)),
 		// The same frames after the one at an index, converted only from there (see runtime_framesAfter).
 		after: (index) => generatorSteps(runtime_siteFrames(callSites, false, index + 1, budget)),
 		structured: true,
@@ -795,6 +799,38 @@ function runtime_structuredCapture(callSites, budget) {
 		// engine's own.
 		trailingGap: callSites.length > 0 && runtime_isBuiltinSite(callSites[Math.min(callSites.length, budget) - 1])
 	};
+}
+
+/**
+ * The lean frames of a capture, each converted the first time a walk reaches it and handed to every later walk: what
+ * one stack says is asked more than once (whose code runs, then who started it).
+ * @param {{frames: Array<object>, source: object|null}} held - The frames converted so far, and what converts the rest.
+ * @param {Array<object>} callSites - V8 call sites, innermost first.
+ * @param {number} budget - The frame budget the capture was taken with.
+ * @returns {Generator<object>} The frames.
+ * @private
+ */
+function* runtime_keptFrames(held, callSites, budget) {
+	held.source ??= generatorSteps(runtime_siteFrames(callSites, true, 0, budget));
+	for (let index = 0; ; index++) {
+		if (index === held.frames.length) {
+			const step = held.source.next();
+			if (step.done) return;
+			listPush(held.frames, step.value);
+		}
+		yield held.frames[index];
+	}
+}
+
+/**
+ * A walk of frames for a reader that passes over slothlet's own by where they are and what they enter: a capture's
+ * frames converted once for all such walks, or an array's.
+ * @param {Iterable<object>} frames - A capture, or an array of frames.
+ * @returns {Iterable<object>} The frames.
+ * @private
+ */
+function runtime_walkOf(frames) {
+	return !Arrays.isArray(frames) && typeof frames.kept === "function" ? frames.kept() : framesOf(frames);
 }
 
 /**
@@ -879,6 +915,8 @@ function* runtime_siteFrames(callSites, lean, skip = 0, stop = Infinity) {
 		const described = runtime_comparableLocation(location ?? origin);
 		yield {
 			head,
+			// The function's own name, as the head gives it.
+			name,
 			path: described.path,
 			location: location ?? origin,
 			line: `${head} (${location ?? ""}) ${origin}`,
@@ -5547,14 +5585,15 @@ function runtime_leavesAtLocation(path, line, running = null, location = null, f
  * runtime_outerCallers), which have to be allowed as well.
  * @param {string|null} [running=null] - The instance whose flow is running, when something names one (see the
  *   context managers' `runningInstanceID`): a file several running instances load untold apart is then that one's.
+ * @param {Iterable<object>|null} [stack=null] - The stack, when already read (see {@link readNearStack}).
  * @returns {{wrapper: object, callers: Array<object>}|{leaves: Array<object>, callers: Array<object>}|{unplaced: true, shared?: true, foreign?: true}|null} The
  *   definer. `shared` marks code of a file more than one running instance holds, with nothing naming which; `foreign`
  *   code at an instance's file running in a script that is not the file's (see {@link isForeignScript}).
  * @internal
  */
-function frameDefiner(running = null) {
+function frameDefiner(running = null, stack = null) {
 	const trace = { ranOut: false };
-	const near = runtime_captureFrames(24);
+	const near = stack ?? runtime_captureFrames(24);
 	const definer = runtime_holdDetachedJob(runtime_definerAt(near, running, trace), near);
 	// A capture that ended before the walk could say (the module's frame lies past the frames of slothlet's own, as it does
 	// under the run of a run) is read further: a stack read to the end says who the code is, and one cut off again stays as read.
@@ -5601,12 +5640,57 @@ function makingLeaf(instanceID) {
 }
 
 /**
- * The names of the `AsyncResource` methods a module's subclass may override and call the method it covers from (see
- * {@link hostCodeRunning}): the frame of such an override is passed over when the host's own code called it.
- * @type {RegExp}
+ * Each frame place {@link runtime_isScopeOverride} has told, by script and position, with what it answered and how
+ * many overrides were noted then: a place told before more were noted is told again.
+ * @type {Map<string, {count: number, answer: boolean}>}
  * @private
  */
-const SCOPE_OVERRIDE = /(?:^|[\s.])(?:runInAsyncScope|bind)$/;
+const SCOPE_OVERRIDE_PLACES = new Map();
+
+/**
+ * Whether a module's frame runs an override of `runInAsyncScope()` or `bind()` that an `AsyncResource` of a subclass
+ * resolves the name to (see `noteScopeOverrides` in `helpers/async-resource-context`), told by the frame's place in
+ * its source, not by its name: the function the frame runs in starts where the text of such an override sits in the
+ * source, and the frame runs inside that text. A function of the same name anywhere else (put on a host object, held
+ * as a resource's own property, a method of a class that is no resource's) is not one.
+ * @param {object} frame - A frame of a module's code.
+ * @returns {boolean} True for such an override's frame.
+ * @private
+ */
+function runtime_isScopeOverride(frame) {
+	const texts = scopeOverrideTexts(frame.name);
+	if (texts === null || !SetMethods.size(texts)) return false;
+	const { lineNumber, columnNumber, enclosingLine, enclosingColumn } = frame;
+	if (!lineNumber || !columnNumber || !enclosingLine || !enclosingColumn) return false;
+	const key = `${frame.key ?? frame.path}\u0000${frame.hash ?? ""}\u0000${lineNumber}:${columnNumber}:${enclosingLine}:${enclosingColumn}\u0000${frame.name}`;
+	const count = SetMethods.size(texts);
+	const known = MapMethods.get(SCOPE_OVERRIDE_PLACES, key);
+	if (known !== undefined && known.count === count) return known.answer;
+	let answer = false;
+	const source = runtime_sourceOf(frame.path, frame);
+	if (source) {
+		const start = (source.starts[enclosingLine - 1] ?? Infinity) + enclosingColumn - 1;
+		const at = (source.starts[lineNumber - 1] ?? Infinity) + columnNumber - 1;
+		for (let ofIndex = 0, ofList = setToArray(texts); ofIndex < ofList.length && !answer; ofIndex++) {
+			const text = ofList[ofIndex];
+			// The function starts in the text's head (its name and parameters, before its body), and the frame runs in it.
+			const head = StringMethods.indexOf(text, "{");
+			for (
+				let place = StringMethods.indexOf(source.text, text), seen = 0;
+				place !== -1 && seen < 64;
+				place = StringMethods.indexOf(source.text, text, place + 1), seen++
+			) {
+				if (start >= place && start <= place + (head === -1 ? 0 : head) && at >= place && at < place + text.length) {
+					answer = true;
+					break;
+				}
+			}
+		}
+	}
+	if (MapMethods.size(SCOPE_OVERRIDE_PLACES) >= 4096) MapMethods.clear(SCOPE_OVERRIDE_PLACES);
+	MapMethods.set(SCOPE_OVERRIDE_PLACES, key, { count, answer });
+	return answer;
+}
 
 /**
  * Who started the code running now, for the instance (#1524): the host's code, when nothing of a module's called it.
@@ -5616,28 +5700,29 @@ const SCOPE_OVERRIDE = /(?:^|[\s.])(?:runInAsyncScope|bind)$/;
  * `.bind()` or `Reflect.apply()`, as a getter or a `Proxy` trap, or kept and called later) runs as far as that module
  * may (#717, #726), in a resource's scope as outside it. The one frame of a module's passed over is its subclass's
  * override of `runInAsyncScope()` or `bind()` that the host's own code called (a frame of the host's further out): the
- * host's function it runs is the host's.
+ * host started that chain, so a host function the override runs or calls is the host's. Only a real override is one:
+ * the function an `AsyncResource` of a subclass resolves the name to, told by its place in its source (see
+ * {@link runtime_isScopeOverride}), never a function that only has the name.
  * @param {string} instanceID - The instance.
+ * @param {Iterable<object>|null} [stack=null] - The stack as read a moment before in the same step (see `stack` in
+ *   {@link runningOutsideFlow}); read here when none is handed in.
  * @returns {true|{caller: object|null}} `true` for the host's own code. Otherwise `caller`: for host code a module's
  *   code called, the leaf whose code called it (null when no single leaf stands for that code), and null for a module's
  *   code, evaluated code, code inside a call slothlet entered, and when the frames say nothing or cannot be read in full.
  * @internal
  */
-function hostCodeStart(instanceID) {
+function hostCodeStart(instanceID, stack = null) {
 	const none = { caller: null };
 	const reference = MapMethods.get(LIVE_INSTANCES, instanceID);
 	const slothlet = reference ? WeakRefMethods.deref(reference) : null;
 	if (!slothlet) return none;
-	let frames;
+	let frames = stack;
 	try {
-		frames = runtime_captureFrames(NEAR_FRAMES);
-		// Every frame down to where the stack ends decides: a stack cut off is read in full.
-		if (frames.truncated) frames = runtime_captureFrames(Infinity);
+		frames ??= runtime_captureFrames(NEAR_FRAMES);
 	} catch {
 		// The stack could not be read with slothlet's own formatter: the code is not taken for the host's.
 		return none;
 	}
-	if (frames.truncated) return none;
 	// Whether a frame of the host's own code was found, and whether a module's override frame waits for the host's frame
 	// that called it (the override's leaf, should none come).
 	let host = false;
@@ -5650,57 +5735,129 @@ function hostCodeStart(instanceID) {
 	const leafOf = (leaves, frame, index) =>
 		leaves?.length > 1 ? runtime_narrowToLeaf(leaves, frame, runtime_framesAfter(frames, index)) : leaves;
 	let index = -1;
-	for (const frame of framesOf(frames)) {
-		index++;
-		if (calling) {
-			if (isFrameworkPath(frame.path) || StringMethods.startsWith(frame.path, "node:")) continue;
-			const leaves = leafOf(runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame), frame, index);
-			if (leaves?.length === 1) return { caller: leaves[0] };
-			if (leaves?.length) continue;
-			return none;
-		}
-		if (isFrameworkPath(frame.path)) {
-			// Code inside a call slothlet entered is that call's. Further out, a call slothlet entered for whoever runs the
-			// code (a pinned resource's scope, say) says nothing of who that is: the frames below it do.
-			if (frame.enter && !host) return none;
-			continue;
-		}
-		if (StringMethods.startsWith(frame.path, "node:")) {
-			// Code compiled under a `node:` name is no one's.
-			if (!runtime_isNodeScript(frame)) return none;
-			continue;
-		}
-		if (frame.evaluated || isForeignScript(frame) || runtime_leafFileCopyOf(frame) !== null) return none;
-		// A frame of a file an instance loaded under its tag is a module's code, as a leaf's is.
-		const tagged = runtime_frameInstanceTag(frame.line) !== null;
-		const leaves = runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame);
-		if (tagged || leaves?.length) {
-			if (!host) return none;
-			// A module's code called the host's: the host's code runs as far as that code may. The module's override of a
-			// resource's method is passed over when the host's own code called it.
-			const narrowed = leafOf(leaves, frame, index);
-			const caller = narrowed?.length === 1 ? narrowed[0] : null;
-			if (override !== null) return override.caller !== null ? override : caller !== null ? { caller } : none;
-			if (RegExpMethods.exec(SCOPE_OVERRIDE, frame.head ?? "") !== null) {
-				override = { caller };
+	// Nearly always a few frames settle it: the walk stops at the first frame that does, and only one that reaches the end
+	// of a capture cut off goes on in the stack read in full, from the frame after the last one read.
+	let steps = runtime_walkOf(frames);
+	for (;;) {
+		for (const frame of framesOf(steps)) {
+			index++;
+			if (calling) {
+				// A call slothlet entered ends the code that called the host's: a leaf further out is that call's caller, not
+				// the code that called the host's.
+				if (isFrameworkPath(frame.path)) {
+					if (frame.enter) return none;
+					continue;
+				}
+				if (StringMethods.startsWith(frame.path, "node:")) continue;
+				const leaves = leafOf(runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame), frame, index);
+				if (leaves?.length === 1) return { caller: leaves[0] };
+				if (leaves?.length) continue;
+				return none;
+			}
+			if (isFrameworkPath(frame.path)) {
+				// Code inside a call slothlet entered is that call's. Further out, a call slothlet entered for whoever runs the
+				// code (a pinned resource's scope, say) says nothing of who that is: the frames below it do.
+				if (frame.enter && !host) return none;
 				continue;
 			}
-			if (caller !== null) return { caller };
-			calling = true;
-			continue;
+			if (StringMethods.startsWith(frame.path, "node:")) {
+				// Code compiled under a `node:` name is no one's.
+				if (!runtime_isNodeScript(frame)) return none;
+				continue;
+			}
+			if (frame.evaluated || isForeignScript(frame) || runtime_leafFileCopyOf(frame) !== null) return none;
+			// A frame of a file an instance loaded under its tag is a module's code, as a leaf's is.
+			const tagged = runtime_frameInstanceTag(frame.line) !== null;
+			const leaves = runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame);
+			if (tagged || leaves?.length) {
+				if (!host) return none;
+				// A module's code called the host's: the host's code runs as far as that code may. The module's override of a
+				// resource's method is passed over when the host's own code called it.
+				const narrowed = leafOf(leaves, frame, index);
+				const caller = narrowed?.length === 1 ? narrowed[0] : null;
+				if (override !== null) return override.caller !== null ? override : caller !== null ? { caller } : none;
+				if (runtime_isScopeOverride(frame)) {
+					override = { caller };
+					continue;
+				}
+				if (caller !== null) return { caller };
+				calling = true;
+				continue;
+			}
+			if (runtime_actsForCaller(slothlet, frame)) continue;
+			// The host's code.
+			host = true;
+			override = null;
 		}
-		if (runtime_isInstanceFile(frame.path) || runtime_helperOwner(frame, null)) continue;
-		if (
-			(StringMethods.includes(frame.path, "/node_modules/") && !isInstanceOwnerFile(slothlet, frame.path)) ||
-			SetMethods.size(runtime_packageImportingLeaves(slothlet, frame.path))
-		)
-			continue;
-		// The host's code.
-		host = true;
-		override = null;
+		if (!frames.truncated) break;
+		try {
+			frames = runtime_captureFrames(Infinity);
+		} catch {
+			// Read a moment before, so it can only fail where the settings were changed between: not taken for the host's.
+			return none;
+		}
+		if (frames.truncated) return none;
+		steps = runtime_framesAfter(frames, index);
 	}
 	if (override !== null) return override;
 	return host ? true : none;
+}
+
+/**
+ * The innermost frames of the stack, for readers that each ask something of the same moment: hand it to
+ * {@link hostCodeStart} and {@link frameDefiner}, which read further themselves where it was cut off.
+ * @returns {Iterable<object>} The capture.
+ * @internal
+ */
+function readNearStack() {
+	return runtime_captureFrames(NEAR_FRAMES);
+}
+
+/**
+ * Whether the host's code is what called the module's code running now (#1524), in the same synchronous stack: a frame
+ * of a module's, with the host's code further out and no call slothlet entered between them. A module's function the
+ * host holds (on an object of its own) and calls is told by its frames even while other calls wait, as none of them
+ * accounts for it.
+ * @param {string} instanceID - The instance.
+ * @returns {boolean} True when the host's code called it.
+ * @internal
+ */
+function calledByHost(instanceID) {
+	const reference = MapMethods.get(LIVE_INSTANCES, instanceID);
+	const slothlet = reference ? WeakRefMethods.deref(reference) : null;
+	if (!slothlet) return false;
+	let module = false;
+	for (const frame of framesOf(runtime_captureFrames(FAR_FRAMES))) {
+		if (isFrameworkPath(frame.path)) {
+			if (frame.enter) return false;
+			continue;
+		}
+		if (frame.async || isRunnerFrame(frame)) return false;
+		if (StringMethods.startsWith(frame.path, "node:")) continue;
+		if (frame.evaluated || isForeignScript(frame) || runtime_leafFileCopyOf(frame) !== null) return false;
+		if (runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame)?.length) {
+			module = true;
+			continue;
+		}
+		if (runtime_frameInstanceTag(frame.line) !== null || runtime_actsForCaller(slothlet, frame)) continue;
+		if (module) return true;
+	}
+	return false;
+}
+
+/**
+ * Whether a frame of no leaf's is a helper file's or a package's, whose code acts for whoever called it.
+ * @param {object} slothlet - The instance.
+ * @param {object} frame - The frame.
+ * @returns {boolean} True when it is; false for the host's code.
+ * @private
+ */
+function runtime_actsForCaller(slothlet, frame) {
+	if (runtime_isInstanceFile(frame.path) || runtime_helperOwner(frame, null)) return true;
+	return (
+		(StringMethods.includes(frame.path, "/node_modules/") && !isInstanceOwnerFile(slothlet, frame.path)) ||
+		SetMethods.size(runtime_packageImportingLeaves(slothlet, frame.path)) !== 0
+	);
 }
 
 /**
@@ -5708,11 +5865,12 @@ function hostCodeStart(instanceID) {
  * it (see {@link hostCodeStart}). False for a module's code, evaluated code, code inside a call slothlet entered,
  * host code a module's code called, and when the frames say nothing or cannot be read in full.
  * @param {string} instanceID - The instance.
+ * @param {Iterable<object>|null} [stack=null] - The stack, when already read (see {@link hostCodeStart}).
  * @returns {boolean} True for the host's code.
  * @internal
  */
-function hostCodeRunning(instanceID) {
-	return hostCodeStart(instanceID) === true;
+function hostCodeRunning(instanceID, stack = null) {
+	return hostCodeStart(instanceID, stack) === true;
 }
 
 /**
@@ -5749,9 +5907,11 @@ function hostCodeRunning(instanceID) {
  * @param {boolean} [hostOwns=true] - Whether the host's code is the flow's. False for the scope of a resource another
  *   module's call made inside a module's run: only the maker's code keeps it there (#1524), and the host's code is
  *   told as anyone else's, with no leaf to stand for it.
+ * @param {Iterable<object>|null} [stack=null] - The stack, when already read (see {@link readNearStack}). The answer
+ *   carries the one it read as `stack`, for a question asked right after (see {@link hostCodeStart}).
  * @internal
  */
-function runningOutsideFlow(instanceID, owners, making = false, hostOwns = true) {
+function runningOutsideFlow(instanceID, owners, making = false, hostOwns = true, stack = null) {
 	const reference = MapMethods.get(LIVE_INSTANCES, instanceID);
 	const slothlet = reference ? WeakRefMethods.deref(reference) : null;
 	if (!slothlet) return null;
@@ -5816,7 +5976,7 @@ function runningOutsideFlow(instanceID, owners, making = false, hostOwns = true)
 		// Whether the first code of anyone's that is not the flow's is the host's (only where the host's code is not the
 		// flow's, see hostOwns).
 		let host;
-		for (const frame of framesOf(frames)) {
+		for (const frame of framesOf(runtime_walkOf(frames))) {
 			if (isFrameworkPath(frame.path)) {
 				if (pastHook) leading = false;
 				if (frame.enter) {
@@ -5872,12 +6032,12 @@ function runningOutsideFlow(instanceID, owners, making = false, hostOwns = true)
 	};
 	// The deciding frame is nearly always a few frames below slothlet's own: a short capture settles it, and the stack is
 	// read further only when it does not. Cut off even then, the code is not taken for the flow's.
-	let answer = decide(runtime_captureFrames(NEAR_FRAMES));
+	const near = stack ?? runtime_captureFrames(NEAR_FRAMES);
+	let answer = decide(near);
 	if (answer.own === undefined) answer = decide(runtime_captureFrames(FAR_FRAMES));
-	if (answer.own === true) return { outside: false, clean: answer.clean, found: answer.found };
+	if (answer.own === true) return { outside: false, clean: answer.clean, found: answer.found, stack: near };
 	// The leaf the code running is, read as code run while no call runs is read.
 	const trace = { ranOut: false };
-	const near = runtime_captureFrames(24);
 	let definer = runtime_definerAt(near, instanceID, trace, false);
 	// A capture that ended before the walk could say (the module's frame lies past the frames of slothlet's own, or what
 	// places it does) is read further, as the frames above are: a stack read to the end says who the code is, and one
@@ -5888,10 +6048,16 @@ function runningOutsideFlow(instanceID, owners, making = false, hostOwns = true)
 		const further = runtime_definerAt(far, instanceID, farTrace, false);
 		if (!far.truncated || !farTrace.ranOut) definer = further;
 	}
+	// Making a resource: Node's frames that make it (which the walk takes for the job's start) lie inside the code making it.
+	if (making && definer === null) {
+		const maker = makingLeaf(instanceID);
+		if (maker !== null) definer = { wrapper: maker };
+	}
 	const reader = definer?.wrapper?.____slothlet === slothlet ? definer.wrapper : null;
 	// The host's code, where it is not the flow's (see hostOwns): told as the host, outside every flow.
-	if (answer.host === true && definer === null) return { outside: true, reader: null, begun: answer.begun === true, host: true };
-	return { outside: true, reader, begun: answer.begun === true };
+	if (answer.host === true && definer === null)
+		return { outside: true, reader: null, begun: answer.begun === true, host: true, stack: near };
+	return { outside: true, reader, begun: answer.begun === true, stack: near };
 }
 
 /**
@@ -5959,7 +6125,7 @@ function runtime_definerAt(frames, running, trace = null, withCallers = true) {
 	let index = -1;
 	// The helper file of an instance the innermost code runs in, while the walk looks for the leaf that called it.
 	let helper = null;
-	for (const frame of framesOf(frames)) {
+	for (const frame of framesOf(runtime_walkOf(frames))) {
 		index++;
 		if (isFrameworkPath(frame.path)) continue;
 		// A helper's code with no leaf's code calling it (the helper's function handed out as it is): the modules of the
@@ -7779,6 +7945,7 @@ export function internals(consumer) {
 	if (consumer === "lib/handlers/context-async") runtime_learnAsBuiltinScript();
 	return {
 		attributeResult,
+		calledByHost,
 		createFramePlacer,
 		createModuleLoad,
 		releaseModuleLoads,
@@ -7800,6 +7967,7 @@ export function internals(consumer) {
 		hostCodeRunning,
 		hostCodeStart,
 		makingLeaf,
+		readNearStack,
 		outerCallerCeiling,
 		ownReceiver,
 		recordInstanceBoundApi,

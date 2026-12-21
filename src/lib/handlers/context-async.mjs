@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T01:57:33-08:00 (1797760653)
+ *	@Last modified time: 2026-12-20T08:43:34-08:00 (1797785014)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -77,7 +77,6 @@ import {
 	Promise,
 	Promises,
 	PrototypeFunctions,
-	queueMicrotask,
 	Reflect,
 	Set,
 	SetMethods,
@@ -94,7 +93,7 @@ import {
 } from "#helpers/intrinsics";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
 import { closeLayer, holdsValue, markLayer, matchShape, openLayer } from "#helpers/boundary-patch-layers";
-import { internals as asyncResourceInternals } from "#helpers/async-resource-context";
+import { internals as asyncResourceInternals, noteScopeOverrides } from "#helpers/async-resource-context";
 
 const { runtime_unwrapClassInstance, runtime_wrapClassInstance } = classInstanceWrapperInternals("lib/handlers/context-async");
 const { setApiContextChecker, setListenerFlow } = eventemitterContextInternals("lib/handlers/context-async");
@@ -203,6 +202,46 @@ const HOST_OUTSIDE = Symbol("slothlet.hostOutside");
  * @private
  */
 const HOST_CALLED = Symbol("slothlet.hostCalled");
+
+/**
+ * The async resources made while a stand-in store was in place (see {@link AsyncContextManager#outsideView}) by code
+ * that is not the host's own (a module's code outside the flow, or host code such code called), each with that
+ * stand-in. Node runs such a resource's callback later in the stand-in with nothing of that code on the stack: the
+ * host's function it runs was started by that code, so it stays in the stand-in (see
+ * {@link AsyncContextManager#stillOutside}). What the host's own code makes there is not kept: its callback is the
+ * host's.
+ * @type {WeakMap<object, object>}
+ * @private
+ */
+const VIEW_JOBS = new WeakMap();
+
+/**
+ * The resources Node makes for `queueMicrotask()` callbacks: an `AsyncResource` each, entered by Node to run the
+ * callback, not a scope code holds.
+ * @type {WeakSet<object>}
+ * @private
+ */
+const MICROTASKS = new WeakSet();
+
+/**
+ * Whether an async resource is an `AsyncResource` whose scope the code holding it can enter.
+ * @param {*} resource - The resource.
+ * @returns {boolean} True for one, false for a job Node runs (a timer, a promise, a microtask).
+ * @private
+ */
+function isScopeResource(resource) {
+	return AsyncResource !== null && inheritsFrom(resource, AsyncResource) && !WeakSetMethods.has(MICROTASKS, resource);
+}
+
+/**
+ * The async resources the host's own code made in a module's flow where it acts in a stand-in of its own (see
+ * {@link AsyncContextManager#hostInScope} and {@link AsyncContextManager#hostOutside}), each with that stand-in: made
+ * before the stand-in went in place, the resource holds the flow, and its callback would otherwise run as the flow's
+ * own continuation. It runs as the host's, as the code that made it.
+ * @type {WeakMap<object, object>}
+ * @private
+ */
+const HOST_JOBS = new WeakMap();
 
 /**
  * The async resources code that entered a flow by itself made there (a promise, a timer, an immediate, a microtask, an
@@ -1497,7 +1536,7 @@ export class AsyncContextManager {
 		if (this.#telling || this.store === null) return store;
 		// Code that entered the scope of a resource made outside every flow runs in the run that was ambient around the
 		// entry, as on the live runtime (#1524).
-		if (store === undefined) return this.#carriedIntoScope(null, undefined);
+		if (store === undefined) return this.#carriedIntoScope(null, undefined) ?? this.#withoutStore();
 		// Work the host's code handed Node where it was not the flow's: no store, as it was told then.
 		if (store[HOST_OUTSIDE] === true) return undefined;
 		if (this.store.entered() === store) return store;
@@ -1515,6 +1554,11 @@ export class AsyncContextManager {
 		if (jobs.length !== 0) return this.#inOutsideJob(jobs[jobs.length - 1].view, store);
 		// Inside an async resource's scope the flow was put in place by whoever called it: told every time.
 		const resource = executionAsyncResource?.();
+		// The job of a resource the host's own code made in the flow where it acted in a stand-in of its own: the host's.
+		if (resource !== null && typeof resource === "object") {
+			const hostJob = WeakMapMethods.get(HOST_JOBS, resource);
+			if (hostJob !== undefined) return this.#inHostJob(hostJob);
+		}
 		const scoped = AsyncResource !== null && inheritsFrom(resource, AsyncResource);
 		// The job of a promise, a timer, an immediate, a tick or a microtask the flow's own code made (code it called that
 		// awaits, a reaction it registered, a function it handed `setTimeout()`) carries on that code: the flow's, with
@@ -1539,7 +1583,7 @@ export class AsyncContextManager {
 		// The host's own code in the scope of a resource made in a module's flow, which the host keeps: it counts as the
 		// host's in whatever store it runs (#1524), so it acts with the flow's context and the host's standing.
 		if (scoped && !answer.outside && answer.found) {
-			const host = this.#hostInScope(store, instanceID, resource);
+			const host = this.#hostInScope(store, instanceID, resource, answer.stack);
 			if (host !== undefined) return host;
 		}
 		// A function bound to a resource of the flow, which the flow's own code handed Node: the flow, as the bind meant.
@@ -1550,7 +1594,7 @@ export class AsyncContextManager {
 		let reader = answer.outside ? answer.reader : null;
 		let called = false;
 		if (answer.outside && answer.host === true) {
-			const started = this.#hostStart(instanceID);
+			const started = this.#hostStart(instanceID, answer.stack);
 			if (started === true) return this.#hostOutside(instanceID);
 			reader = started.caller;
 			called = true;
@@ -1589,7 +1633,7 @@ export class AsyncContextManager {
 			const mark = Objects.freeze(Objects.create(null));
 			this.#witness.enterWith(mark);
 			this.#told = { store, mark };
-			queueMicrotask(() => {
+			this.#afterStretch(() => {
 				if (this.#told?.mark === mark) this.#told = null;
 			});
 		}
@@ -1969,6 +2013,10 @@ export class AsyncContextManager {
 	#jobMade(resource, type) {
 		try {
 			if (this.store === null) return;
+			// A resource of a subclass: its overrides of `runInAsyncScope()` and `bind()` are noted, so their frames are told
+			// apart from functions that only share the names (see `runtime_isScopeOverride` in `handlers/frame-placement`).
+			if (type === "Microtask") WeakSetMethods.add(MICROTASKS, resource);
+			else if (type !== "PROMISE" && isScopeResource(resource)) noteScopeOverrides(resource);
 			const store = this.store.getStore();
 			// Inside a job such code made, what it makes in the flow it stood outside of (or in its stand-in) is its too;
 			// a call slothlet enters there is that call's.
@@ -1979,7 +2027,14 @@ export class AsyncContextManager {
 				return;
 			}
 			if (this.#telling) return;
-			if (store === undefined || store[FLOW_OF] !== undefined) return;
+			if (store === undefined) {
+				this.#markScopeJob(resource);
+				return;
+			}
+			if (store[FLOW_OF] !== undefined) {
+				this.#markViewJob(resource, store);
+				return;
+			}
 			// A file's load whose module is not known yet is no flow to tell code in, but what its code makes there is the
 			// load's own: recorded, so its callback is the load's continuation once the module is known (a lazy node's file
 			// loads before its node takes it).
@@ -2016,6 +2071,12 @@ export class AsyncContextManager {
 			if (active !== undefined && active !== store && active[FLOW_OF] !== undefined) {
 				WeakMapMethods.set(OUTSIDE_JOBS, resource, active);
 				this.#jobsMarked = true;
+			} else if (active !== store) {
+				// The host's own code, which acts in a stand-in of its own there (put in place as it was told): its job is the
+				// host's, not the flow's continuation.
+				const now = this.store.getStore();
+				if (now !== store && now !== undefined && now !== null && (now[HOST_OUTSIDE] === true || now[HOST_VIEW] !== undefined))
+					WeakMapMethods.set(HOST_JOBS, resource, now);
 			}
 		} catch {
 			// The resource is left unmarked: its callback is told as before, by its frames when it touches slothlet.
@@ -2177,7 +2238,26 @@ export class AsyncContextManager {
 	 */
 	#adopt(view) {
 		const restore = this.store.enterAdopted(view);
-		if (restore !== null) queueMicrotask(restore);
+		if (restore !== null) this.#afterStretch(restore);
+	}
+
+	/**
+	 * Run a function of slothlet's own once this stretch of synchronous code ends, before anything queued after it: as a
+	 * promise's reaction. Node runs a `queueMicrotask()` callback through `AsyncResource.prototype.runInAsyncScope()`,
+	 * which {@link wrapScopeEntry} covers: telling the entry would queue the next one, and so on without end.
+	 * @param {function(): void} fn - The function.
+	 * @returns {void}
+	 * @private
+	 */
+	#afterStretch(fn) {
+		// The promises made here are slothlet's: no code's job to tell (see {@link AsyncContextManager#jobMade}).
+		const telling = this.#telling;
+		this.#telling = true;
+		try {
+			nativeThen(Promises.resolve(), fn);
+		} finally {
+			this.#telling = telling;
+		}
 	}
 
 	/**
@@ -2298,11 +2378,16 @@ export class AsyncContextManager {
 	 * @param {object} store - The flow the resource was made in.
 	 * @param {string} instanceID - The instance.
 	 * @param {*} resource - The resource whose scope it is.
+	 * @param {Iterable<object>} stack - The stack, as it was told a moment before.
 	 * @returns {object|undefined} The host's store, or undefined.
 	 * @private
 	 */
-	#hostInScope(store, instanceID, resource) {
-		if (!store.currentWrapper || !this.#hostKeepsScope(store, resource) || !this.#hostRuns(instanceID)) return undefined;
+	#hostInScope(store, instanceID, resource, stack) {
+		if (!store.currentWrapper || !this.#hostKeepsScope(store, resource) || this.#hostStart(instanceID, stack) !== true) return undefined;
+		// A job a module's code handed Node set the host's code off (a timer of the module's running a host emitter's
+		// `emit()`): the module started it, so the flow stays the module's.
+		const starter = this.#jobStarter();
+		if (starter !== undefined) return starter.currentWrapper === store.currentWrapper ? undefined : starter;
 		const view = this.#hostView(store, this.#madeBy(store, resource));
 		// What the host's code hands Node in the scope (a timer, a listener's flow) stays the host's in the flow.
 		this.#adopt(view);
@@ -2332,32 +2417,17 @@ export class AsyncContextManager {
 	}
 
 	/**
-	 * Whether the code running now is the host's own (see `hostCodeRunning` in `handlers/frame-placement`): who makes the
-	 * call counts, so host code a module's code called is the host's too.
-	 * @param {string} instanceID - The instance.
-	 * @returns {boolean} True for the host's code.
-	 * @private
-	 */
-	#hostRuns(instanceID) {
-		this.#telling = true;
-		try {
-			return hostCodeRunning(instanceID);
-		} finally {
-			this.#telling = false;
-		}
-	}
-
-	/**
 	 * Who started the code running now (see `hostCodeStart` in `handlers/frame-placement`): `true` for the host's own
 	 * code, otherwise the leaf whose code called the host's code (null when none stands for it).
 	 * @param {string} instanceID - The instance.
+	 * @param {Iterable<object>|null} [stack=null] - The stack, when told a moment before (see `runningOutsideFlow`).
 	 * @returns {true|{caller: object|null}} The answer.
 	 * @private
 	 */
-	#hostStart(instanceID) {
+	#hostStart(instanceID, stack = null) {
 		this.#telling = true;
 		try {
-			return hostCodeStart(instanceID);
+			return hostCodeStart(instanceID, stack);
 		} finally {
 			this.#telling = false;
 		}
@@ -2413,8 +2483,8 @@ export class AsyncContextManager {
 		try {
 			// Told as in the resource's scope: the maker's code and the host's keep the flow, and so does code either runs.
 			answer = runningOutsideFlow(instanceID, hostOf.owners, this.#making, true);
-			// Of that, only the host's own code keeps the host's standing (see hostRuns).
-			if (answer !== null && !answer.outside) host = hostCodeRunning(instanceID);
+			// Of that, only the host's own code keeps the host's standing (see hostStart).
+			if (answer !== null && !answer.outside) host = hostCodeRunning(instanceID, answer.stack);
 		} finally {
 			this.#telling = false;
 		}
@@ -2507,9 +2577,120 @@ export class AsyncContextManager {
 		if (answer === null || !answer.outside) return flow;
 		if (answer.host !== true) return this.outsideView(flow, instanceID, answer.reader, true);
 		// The host's own code is the host's; host code a module's code called runs as the leaf whose code called it.
-		const started = this.#hostStart(instanceID);
+		const started = this.#hostStart(instanceID, answer.stack);
 		if (started === true) return this.#hostOutside(instanceID);
 		return this.outsideView(flow, instanceID, started.caller, true, true);
+	}
+
+	/**
+	 * The stand-in for the module whose code handed Node the job running now: the innermost job Node itself began, below
+	 * any resource scope entered since (a host listener's, which the job's `emit()` runs). That is the stand-in the job
+	 * was made in (see {@link OUTSIDE_JOBS} and {@link VIEW_JOBS}); for a job of a module's flow whose callback entered a
+	 * scope, one for the call the flow names. A scope alone names no job: anyone holding the resource can enter it.
+	 * Undefined for a job of the host's own, and where no job runs.
+	 * @returns {object|undefined} The stand-in, or undefined.
+	 * @private
+	 */
+	#jobStarter() {
+		const stack = this.#jobStack;
+		let entered = false;
+		for (let index = stack.length - 1; index >= 0; index--) {
+			const job = stack[index];
+			if (job === null || typeof job !== "object") continue;
+			if (isScopeResource(job)) {
+				entered = true;
+				continue;
+			}
+			if (WeakMapMethods.has(HOST_JOBS, job)) return undefined;
+			const view = WeakMapMethods.get(OUTSIDE_JOBS, job) ?? WeakMapMethods.get(VIEW_JOBS, job);
+			if (view !== undefined) return view;
+			if (!entered) return undefined;
+			const made = PromiseFlow.of(job) ?? WeakMapMethods.get(MADE_IN, job);
+			if (made === undefined || made === null || typeof made !== "object" || !made.currentWrapper) return undefined;
+			const instanceID = storeInstanceID(made);
+			const base = MapMethods.get(this.instances, instanceID);
+			return base === undefined ? undefined : this.outsideView(base, instanceID, made.currentWrapper, false, true);
+		}
+		return undefined;
+	}
+
+	/**
+	 * Mark a resource made while a stand-in store is in place (see {@link VIEW_JOBS}), unless the host's own code made it.
+	 * @param {object} resource - The resource.
+	 * @param {object} view - The stand-in store.
+	 * @returns {void}
+	 * @private
+	 */
+	#markViewJob(resource, view) {
+		const flow = view[FLOW_OF];
+		if (flow === undefined || flow === null || typeof flow !== "object" || isScopeResource(resource)) return;
+		if (this.#hostStart(storeInstanceID(flow)) !== true) WeakMapMethods.set(VIEW_JOBS, resource, view);
+	}
+
+	/**
+	 * The store the host's code acts in where no store is in place but the job running is not the host's: a job a module's
+	 * code handed Node from the scope of a resource that holds no store (see {@link AsyncContextManager#markScopeJob}), or
+	 * such a scope entered from a job of a module's flow (a timer of a module's that runs a host listener's bound
+	 * `emit()`). Code runs as the host only where the host started it, so the host's function runs there as far as that
+	 * module may, in a stand-in for it. Undefined (no store, as before) for any other code: host code a module's code calls
+	 * is told by its frames where its access is checked (see `hostRunDefiner` in `handlers/unified-wrapper/rules`).
+	 * @returns {object|undefined} The stand-in, or undefined.
+	 * @private
+	 */
+	#withoutStore() {
+		if (this.#jobStack.length === 0) return undefined;
+		const view = this.#jobStarter();
+		// Only the host's code with nothing of a module's calling it: the job started it.
+		return view !== undefined && this.#hostStart(storeInstanceID(view)) === true ? view : undefined;
+	}
+
+	/**
+	 * Mark a resource made inside the scope of a resource that holds no store (see
+	 * {@link AsyncContextManager#withoutStore}) by a module's code, or by host code such code called: its callback runs as
+	 * that leaf (see {@link OUTSIDE_JOBS}). Nothing is marked for the host's own code.
+	 * @param {object} resource - The resource.
+	 * @returns {void}
+	 * @private
+	 */
+	#markScopeJob(resource) {
+		if (MapMethods.size(this.instances) === 0) return;
+		const scope = executionAsyncResource?.();
+		if (scope === resource || AsyncResource === null || !inheritsFrom(scope, AsyncResource) || isScopeResource(resource)) return;
+		this.#telling = true;
+		try {
+			for (let ofIndex = 0, ofList = mapEntriesToArray(this.instances); ofIndex < ofList.length; ofIndex++) {
+				const instanceID = ofList[ofIndex][0];
+				const base = ofList[ofIndex][1];
+				const leaf = makingLeaf(instanceID);
+				let view = null;
+				if (leaf !== null) view = this.outsideView(base, instanceID, leaf, false, false);
+				else {
+					const started = hostCodeStart(instanceID);
+					if (started !== true && started.caller !== null) view = this.outsideView(base, instanceID, started.caller, false, true);
+				}
+				if (view !== null && view !== undefined) {
+					WeakMapMethods.set(OUTSIDE_JOBS, resource, view);
+					this.#jobsMarked = true;
+					return;
+				}
+			}
+		} finally {
+			this.#telling = false;
+		}
+	}
+
+	/**
+	 * The store code acts in inside a job of a resource the host's own code made in a module's flow (see
+	 * {@link HOST_JOBS}): no store where the host's code acted outside every flow there, the host's stand-in for the flow
+	 * otherwise, told again against the flow (see {@link AsyncContextManager#inHostView}).
+	 * @param {object} view - The stand-in the host's code acted in.
+	 * @returns {object|undefined} The store.
+	 * @private
+	 */
+	#inHostJob(view) {
+		this.#adopt(view);
+		if (view[HOST_OUTSIDE] === true) return undefined;
+		return this.#inHostView(view, view[HOST_VIEW]);
 	}
 
 	/**
@@ -2551,8 +2732,16 @@ export class AsyncContextManager {
 			// The host's own code is the host's. Host code a module's code called runs as the leaf whose code called it, and
 			// so does what it runs after its own `await` in the stand-in it was told in: the frames show the host's code
 			// alone there, with nothing of the leaf's any more.
-			const started = this.#hostStart(instanceID);
-			if (started === true) return view[HOST_CALLED] === true ? view : this.#hostOutside(instanceID);
+			const started = this.#hostStart(instanceID, answer.stack);
+			// A job the code the stand-in stands for handed Node (a timer, an immediate, a microtask, a promise's reaction,
+			// an `await` of host code it called) stays in the stand-in: the host's function it runs was started by that
+			// code. Anything else of the host's own is the host's: a resource or a snapshot made there that the host's code
+			// enters later included.
+			if (started === true) {
+				const starter = this.#jobStarter();
+				if (starter === undefined) return this.#hostOutside(instanceID);
+				return starter.currentWrapper === view.currentWrapper ? view : starter;
+			}
 			reader = started.caller;
 			called = true;
 		}
@@ -2840,6 +3029,7 @@ export class AsyncContextManager {
 			// non-enumerable (never spread onto a module's execution store), so apply it explicitly — the
 			// same marker the instance's base store carries for a genuinely host-initiated call.
 			Objects.defineProperty(executionStore, trustedRootOwn.TRUSTED_ROOT, { __proto__: null, value: true, configurable: true });
+			Objects.defineProperty(executionStore, trustedRootOwn.HOST_PIN, { __proto__: null, value: true, configurable: true });
 		} else if (currentWrapper) {
 			const parent = executionStore.record;
 			// The caller is the call executing in this flow — or, when that call was handed code and the code is
@@ -3612,7 +3802,8 @@ export class AsyncContextManager {
 			ceiling: identity.ceiling,
 			callerCeiling: store.callerCeiling ?? undefined,
 			made: record?.made === true,
-			record: record ?? undefined
+			record: record ?? undefined,
+			pinnedToHost: !identity.currentWrapper && store[trustedRootOwn.HOST_PIN] === true
 		};
 	}
 

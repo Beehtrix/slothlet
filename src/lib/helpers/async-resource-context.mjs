@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T21:44:51-08:00 (1797745491)
+ *	@Last modified time: 2026-12-20T08:43:35-08:00 (1797785015)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -40,11 +40,15 @@ import { pinScopeToCurrentCaller } from "#helpers/caller-pinning";
 import { openLayer, closeLayer, holdsValue, isOwnActiveLayer, markLayer } from "#helpers/boundary-patch-layers";
 import {
 	concatLists,
+	functionSource,
 	FunctionMethods,
 	listPush,
+	Objects,
 	Processes,
 	PrototypeFunctions,
 	Reflect,
+	Set,
+	SetMethods,
 	Symbol,
 	WeakMap,
 	WeakMapMethods,
@@ -309,6 +313,101 @@ export function isResourcePatch(value) {
 }
 
 /**
+ * The source text of each override of `runInAsyncScope()` or `bind()` found on the prototype chain of an
+ * `AsyncResource` below Node's own `AsyncResource.prototype` (a subclass's, see {@link noteScopeOverrides}), by name.
+ * The frame walk tells a frame of such an override by its place in its source (see `runtime_isScopeOverride` in
+ * `handlers/frame-placement`): a function of the same name anywhere else is not one. Capped: a process that makes
+ * unboundedly many classes with distinct overrides starts over.
+ * @type {{runInAsyncScope: Set<string>, bind: Set<string>}}
+ * @private
+ */
+const SCOPE_OVERRIDES = Objects.freeze({ __proto__: null, runInAsyncScope: new Set(), bind: new Set() });
+
+/**
+ * The names {@link SCOPE_OVERRIDES} keeps.
+ * @type {ReadonlyArray<string>}
+ * @private
+ */
+const SCOPE_OVERRIDE_NAMES = Objects.freeze(["runInAsyncScope", "bind"]);
+
+/**
+ * The prototypes {@link noteScopeOverrides} has read already.
+ * @type {WeakSet<object>}
+ * @private
+ */
+const SCOPE_OVERRIDES_READ = new WeakSet();
+
+/**
+ * Node's own `AsyncResource.prototype`, where a subclass's overrides are looked for below. Undefined where the platform
+ * has no `node:async_hooks`.
+ * @type {object|undefined}
+ * @private
+ */
+const NODE_RESOURCE_PROTOTYPE = ASYNC_HOOKS?.AsyncResource?.prototype;
+
+/**
+ * Note the overrides of `runInAsyncScope()` and `bind()` an `AsyncResource` resolves those names to, as it is made:
+ * the functions found for them on its prototype chain below Node's own `AsyncResource.prototype` (the live runtime's
+ * class and its methods are slothlet's, not a subclass's). Only the prototype chain is read: a function the resource
+ * holds as its own property is no override. A chain that never reaches Node's prototype, or holds a Proxy, notes
+ * nothing.
+ * @param {*} resource - The resource.
+ * @returns {void}
+ * @internal
+ */
+export function noteScopeOverrides(resource) {
+	if (NODE_RESOURCE_PROTOTYPE === undefined || resource === null || typeof resource !== "object") return;
+	try {
+		const chain = [];
+		let proto = Reflect.getPrototypeOf(resource);
+		for (let depth = 0; proto !== NODE_RESOURCE_PROTOTYPE; depth++) {
+			if (proto === null || depth > 64 || util?.types?.isProxy?.(proto) === true) return;
+			listPush(chain, proto);
+			proto = Reflect.getPrototypeOf(proto);
+		}
+		// What each name resolves to: the first prototype holding it, below Node's.
+		const found = { __proto__: null, runInAsyncScope: false, bind: false };
+		for (let index = 0; index < chain.length; index++) {
+			const holder = chain[index];
+			const read = WeakSetMethods.has(SCOPE_OVERRIDES_READ, holder);
+			WeakSetMethods.add(SCOPE_OVERRIDES_READ, holder);
+			for (let at = 0; at < SCOPE_OVERRIDE_NAMES.length; at++) {
+				const name = SCOPE_OVERRIDE_NAMES[at];
+				if (found[name]) continue;
+				const own = Objects.getOwnPropertyDescriptor(holder, name);
+				if (own === undefined) continue;
+				found[name] = true;
+				if (read || typeof own.value !== "function" || WeakSetMethods.has(PATCH_FUNCTIONS, own.value)) continue;
+				const texts = SCOPE_OVERRIDES[name];
+				if (SetMethods.size(texts) >= 1024) SetMethods.clear(texts);
+				SetMethods.add(texts, functionSource(own.value));
+			}
+		}
+	} catch {
+		// Nothing noted: a frame of the override is told as any module's code.
+	}
+}
+
+/**
+ * The source texts of the overrides {@link noteScopeOverrides} has noted under a name.
+ * @param {string} name - `runInAsyncScope` or `bind`.
+ * @returns {Set<string>|null} The texts; null for any other name.
+ * @internal
+ */
+export function scopeOverrideTexts(name) {
+	return name === "runInAsyncScope" || name === "bind" ? SCOPE_OVERRIDES[name] : null;
+}
+
+/**
+ * Whether any override of `runInAsyncScope()` or `bind()` has been noted (see {@link noteScopeOverrides}).
+ * @returns {boolean} True once one has.
+ * @internal
+ */
+export function overridesNoted() {
+	return SetMethods.size(SCOPE_OVERRIDES.runInAsyncScope) !== 0 || SetMethods.size(SCOPE_OVERRIDES.bind) !== 0;
+}
+
+/**
  * Install a wrapper over `host[name]` and remember it for removal.
  * @param {object} host - The object carrying the function.
  * @param {string} name - Its key.
@@ -408,6 +507,7 @@ function enableAsyncResourcePatching() {
 			constructor(...args) {
 				// Node's AsyncResource takes (type, options); read by index so the rest array is not iterated.
 				super(args[0], args[1]);
+				noteScopeOverrides(this);
 				const pinned = layer.active ? runtime_pinNow() : null;
 				if (pinned) WeakMapMethods.set(RESOURCE_PINS, this, pinned);
 			}
