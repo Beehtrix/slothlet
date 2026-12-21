@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T21:44:52-08:00 (1797745492)
+ *	@Last modified time: 2026-12-19T23:02:21-08:00 (1797750141)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -52,6 +52,18 @@
  * resource the module's own callback makes inside another module's call is the module's: its file made it, so the host
  * and the module's own call keep its run, and the other module's call reads nothing of it.
  *
+ * Who code in the scope runs as is read off three leaves the rules deny some callers (`probe.vault` to `guest`, `other`
+ * and `job`, `probe.gv` to `guest`, `probe.ov` to `other`): the host's own code reads `ok,ok,ok` there, with the run's
+ * context where the host keeps the run and none where it does not, and so does what it starts in the scope (a timer,
+ * an immediate, a promise reaction, a listener), on both runtimes, eager or lazy, permissions off or on, while the run
+ * is open and after it has returned, whoever made the resource: `guest`'s own code, `guest`'s callback or class inside
+ * `other`'s call, a package `guest`'s callback calls, a module's run returning it as its value, or another module's call
+ * inside `guest`'s run. Host code a module's subclass calls from its overridden `runInAsyncScope()` or `bind()` is the
+ * host's too, and another module's function the host runs in the scope acts as that module (`D,ok,D`). A host read of
+ * the context does not change what the next call reads. Where slothlet reads stacks from the global `Error` and a
+ * module fixes the stack settings in place inside its call, a resource that call makes is the call's, as its store
+ * names, and the run keeps its context.
+ *
  * Fixture (written to tmp/): `guest.enter(res)` opens `run({ user: "visitor" })` around the entry, and
  * `guest.enter.await`, `guest.enter.timer` and `guest.enter.chain` read after an `await`, in a timer and in a promise
  * chain of the scope; `guest.nested(res)` opens a visitor run and an inner run around it; `guest.spawn()` makes a
@@ -69,7 +81,13 @@
  * `third.relay.run(gate, opened)` calls it inside a run of its own; `guest.denied()` hands out a function that enters a
  * resource and calls `job.use()`, `other.peek()` one that reads the context where it runs, which the rules deny `guest`; `guest.viaOther()` has `other.callback()` run a callback
  * of `guest`'s own that makes a resource inside a visitor run, and returns it after the run has returned;
- * `job.makePlain()` returns a resource made inside a `jobrun` run as the run's value.
+ * `job.makePlain()` returns a resource made inside a `jobrun` run as the run's value. `guest.maker.<name>(gate, opened)`
+ * makes a resource inside a visitor run and holds the run open until the host resolves `gate`: with its own code
+ * (`own`), through `other.callback()` (`callback`), by `other.construct()` constructing a class of its own (`klass`),
+ * through a package its callback calls (`pkg`), by `other.make()` (`made`), or from a subclass of its own that
+ * overrides `runInAsyncScope()` and `bind()` (`sub`); `other.probe()` hands out a function that calls the three probe
+ * leaves and reads the context where it runs. `stack/` holds a child process that loads slothlet with no `vm` realm of
+ * its own and has `other.fix()` fix the stack settings in place before it makes a resource inside `guest.made()`'s run.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -78,6 +96,7 @@ import { EventEmitter } from "node:events";
 import { types } from "node:util";
 import path from "node:path";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import slothlet from "@cldmv/slothlet";
 
 const ROOT = path.join(process.cwd(), "tmp", "async-resource-entered-run");
@@ -505,6 +524,167 @@ beforeAll(() => {
 		"export function makePlain() {",
 		'\treturn self.slothlet.context.run({ user: "jobrun" }, () => new AsyncResource("job"));',
 		"}"
+	]);
+	for (const name of ["vault", "gv", "ov"])
+		write(`api/probe/${name}.mjs`, [
+			"/**",
+			` * A leaf the rules deny some callers (\`${name}\`), answering "ok" to anyone they let through.`,
+			' * @returns {string} "ok".',
+			" */",
+			`export default function ${name}() {`,
+			'\treturn "ok";',
+			"}"
+		]);
+	write("api/other/probe.mjs", [
+		'import { self, context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Call a leaf and say how it went: `ok`, `D` when the rules refused the call, `E` for anything else.",
+		" * @param {Function} call - The call.",
+		" * @returns {string} The answer.",
+		" */",
+		"function attempt(call) {",
+		"\ttry {",
+		'\t\treturn call() === "ok" ? "ok" : "?";',
+		"\t} catch (error) {",
+		'\t\treturn error?.code === "PERMISSION_DENIED" ? "D" : "E";',
+		"\t}",
+		"}",
+		"/**",
+		" * A function of the module's own, handed out, which calls the three probe leaves and reads the context where it runs.",
+		" * @returns {Function} The function.",
+		" */",
+		"export default function probe() {",
+		"\treturn () => [",
+		'\t\t[() => self.probe.vault(), () => self.probe.gv(), () => self.probe.ov()].map(attempt).join(","),',
+		"\t\tcontext.user ?? null",
+		"\t];",
+		"}"
+	]);
+	write("api/other/construct.mjs", [
+		"/**",
+		" * Construct a class another module hands in.",
+		" * @param {Function} Made - The class.",
+		" * @returns {null} Nothing.",
+		" */",
+		"export default function construct(Made) {",
+		"\tnew Made();",
+		"\treturn null;",
+		"}"
+	]);
+	write("node_modules/slothlet-probe-maker/package.json", [
+		JSON.stringify({ name: "slothlet-probe-maker", version: "1.0.0", type: "module", exports: "./index.mjs" })
+	]);
+	write("node_modules/slothlet-probe-maker/index.mjs", [
+		'import { AsyncResource } from "node:async_hooks";',
+		"/**",
+		" * Make a resource for whoever calls.",
+		" * @returns {AsyncResource} The resource.",
+		" */",
+		"export function makeResource() {",
+		'\treturn new AsyncResource("pkg");',
+		"}"
+	]);
+	/**
+	 * A maker of `guest`'s: makes a resource inside a visitor run with `body`, hands it to `opened`, then holds the run
+	 * open across an `await` until the host resolves `gate`.
+	 * @param {string} file - The file below `api/guest/maker/`.
+	 * @param {string[]} head - Import lines.
+	 * @param {string[]} body - Lines that set `res` inside the run.
+	 * @returns {void}
+	 */
+	const maker = (file, head, body) =>
+		write(`api/guest/maker/${file}.mjs`, [
+			...head,
+			'import { self, context } from "@cldmv/slothlet/runtime";',
+			"/**",
+			" * Make a resource inside the module's own run, hand it to `opened`, and hold the run open until `gate` resolves.",
+			" * @param {Promise<void>} gate - The promise the host resolves to let the run resume.",
+			" * @param {Function} opened - Called inside the run with the resource, before the `await`.",
+			" * @returns {Promise<*>} What the run read after the await.",
+			" */",
+			"export default function (gate, opened) {",
+			'\treturn self.slothlet.context.run({ user: "visitor" }, async () => {',
+			"\t\tlet res;",
+			...body.map((line) => `\t\t${line}`),
+			"\t\topened(res);",
+			"\t\tawait gate;",
+			"\t\treturn context.user ?? null;",
+			"\t});",
+			"}"
+		]);
+	maker("own", ['import { AsyncResource } from "node:async_hooks";'], ['res = new AsyncResource("job");']);
+	maker("callback", ['import { AsyncResource } from "node:async_hooks";'], ['res = self.other.callback(() => new AsyncResource("job"));']);
+	maker(
+		"klass",
+		['import { AsyncResource } from "node:async_hooks";'],
+		["self.other.construct(", "\tclass Made {", "\t\tconstructor() {", '\t\t\tres = new AsyncResource("job");', "\t\t}", "\t}", ");"]
+	);
+	maker("pkg", ['import { makeResource } from "slothlet-probe-maker";'], ["res = self.other.callback(() => makeResource());"]);
+	maker("made", [], ["res = self.other.make();"]);
+	maker(
+		"sub",
+		['import { AsyncResource } from "node:async_hooks";'],
+		[
+			"res = new (class Job extends AsyncResource {",
+			"\trunInAsyncScope(fn, thisArg, ...args) {",
+			"\t\treturn super.runInAsyncScope(fn, thisArg, ...args);",
+			"\t}",
+			"\tbind(fn, thisArg) {",
+			"\t\treturn super.bind(fn, thisArg);",
+			"\t}",
+			'})("job");'
+		]
+	);
+	write("stack/api/other/other.mjs", [
+		'import { AsyncResource } from "node:async_hooks";',
+		"/**",
+		" * Fix the stack settings in place so no stack can be read any more, then make a resource.",
+		" * @returns {AsyncResource} The resource.",
+		" */",
+		"export function fix() {",
+		'\tObject.defineProperty(Error, "stackTraceLimit", { configurable: false, writable: false, value: 0 });',
+		'\treturn new AsyncResource("job");',
+		"}"
+	]);
+	write("stack/api/guest/guest.mjs", [
+		'import { self, context } from "@cldmv/slothlet/runtime";',
+		"/**",
+		" * Have `other.fix()` make a resource inside the module's own run, and answer what the run reads after it.",
+		" * @returns {Promise<{made: boolean, user: *}>} Whether a resource came back, and the run's context user.",
+		" */",
+		"export function made() {",
+		'\treturn self.slothlet.context.run({ user: "visitor" }, async () => {',
+		"\t\tconst res = self.other.fix();",
+		"\t\tawait null;",
+		'\t\treturn { made: typeof res?.runInAsyncScope === "function", user: context.user ?? null };',
+		"\t});",
+		"}"
+	]);
+	write("stack/child.mjs", [
+		"// Slothlet reads stacks from the global `Error` here: the `vm` it loads with has no option for a realm of its own.",
+		"const real = process.getBuiltinModule;",
+		'const vm = { ...real("node:vm"), constants: {} };',
+		'process.getBuiltinModule = (id) => (id === "node:vm" || id === "vm" ? vm : real(id));',
+		'const { default: slothlet } = await import("@cldmv/slothlet");',
+		"process.getBuiltinModule = real;",
+		"const [mode, permissions] = process.argv.slice(2);",
+		"const api = await slothlet({",
+		'\tbase: new URL("./api", import.meta.url).pathname,',
+		'\truntime: "async",',
+		"\tmode,",
+		"\tsilent: true,",
+		'\t...(permissions === "on" ? { permissions: { mode: "on", policy: "allow", rules: [] } } : {})',
+		"});",
+		"await api.guest;",
+		"await api.other;",
+		"let answer;",
+		"try {",
+		"\tanswer = await api.guest.made();",
+		"} catch (error) {",
+		"\tanswer = { threw: error?.code ?? String(error?.message ?? error) };",
+		"}",
+		"process.stdout.write(`RESULT ${JSON.stringify(answer)}\\n`);",
+		"process.exit(0);"
 	]);
 });
 
@@ -1249,5 +1429,219 @@ describe("Node's runInAsyncScope() around async instances", () => {
 			await api.shutdown();
 		}
 		expect(NodeAsyncResource.prototype.runInAsyncScope).toBe(NODE_RUN_IN_ASYNC_SCOPE);
+	});
+});
+
+/**
+ * Rules for telling who code runs as by what it may call: `probe.vault` is denied to `guest`, `other` and `job`,
+ * `probe.gv` to `guest` alone and `probe.ov` to `other` alone, so the three answers read `D,D,ok` for `guest`, `D,ok,D`
+ * for `other`, `D,ok,ok` for `job` and `ok,ok,ok` for the host.
+ * @type {Array<object>}
+ */
+const PROBE_RULES = [
+	{ caller: "guest.**", target: "job.**", effect: "deny" },
+	{ caller: "guest.**", target: "probe.vault", effect: "deny" },
+	{ caller: "other.**", target: "probe.vault", effect: "deny" },
+	{ caller: "guest.**", target: "probe.gv", effect: "deny" },
+	{ caller: "other.**", target: "probe.ov", effect: "deny" },
+	{ caller: "job.**", target: "probe.vault", effect: "deny" }
+];
+const PROBE_MATRIX = ["async", "live"].flatMap((runtime) =>
+	MODES.flatMap((mode) =>
+		[
+			["permissions off", undefined],
+			["permissions on", { mode: "on", policy: "allow", rules: PROBE_RULES }]
+		].map(([name, permissions]) => ({ runtime, mode, name, permissions }))
+	)
+);
+
+describe.each(PROBE_MATRIX)("who code in a resource's scope runs as > $runtime / $mode / $name", ({ runtime, mode, permissions }) => {
+	let api;
+	const HOST = "ok,ok,ok";
+	const OTHER = permissions ? "D,ok,D" : "ok,ok,ok";
+
+	beforeAll(async () => {
+		api = await slothlet({ base: path.join(ROOT, "api"), runtime, mode, silent: true, ...(permissions ? { permissions } : {}) });
+		await api.guest;
+		await api.guest.maker;
+		await api.other;
+		await api.job;
+		await api.probe;
+	});
+
+	afterAll(async () => {
+		await api?.shutdown();
+		api = null;
+	});
+
+	/**
+	 * Call a leaf and say how it went: `ok`, `D` when the rules refused the call, `E` for anything else.
+	 * @param {Function} call - The call.
+	 * @returns {string} The answer.
+	 */
+	const attempt = (call) => {
+		try {
+			return call() === "ok" ? "ok" : "?";
+		} catch (error) {
+			return error?.code === "PERMISSION_DENIED" ? "D" : "E";
+		}
+	};
+
+	/**
+	 * The host's own read of the context.
+	 * @returns {*} The context user, or what the read threw.
+	 */
+	const read = () => {
+		try {
+			return api.slothlet.context.get()?.user ?? null;
+		} catch (error) {
+			return `threw ${error?.code ?? error?.message}`;
+		}
+	};
+
+	/**
+	 * What the host's own code sees where it runs: who its calls run as, and its read of the context.
+	 * @returns {Array<string|null>} The three answers joined, and the context user.
+	 */
+	const hostSees = () => [[() => api.probe.vault(), () => api.probe.gv(), () => api.probe.ov()].map(attempt).join(","), read()];
+
+	/**
+	 * Have a maker of `guest`'s make a resource inside its visitor run, held open across an `await`, and run `use` with it
+	 * while the run is open or after it has returned.
+	 * @param {string} file - The maker, below `guest.maker`.
+	 * @param {boolean} returned - Whether to let the run return before `use` runs.
+	 * @param {function(*): Promise<*>} use - What to do with the resource.
+	 * @returns {Promise<*>} What `use` answered; the run is checked to have kept its context.
+	 */
+	async function withHeld(file, returned, use) {
+		let release;
+		const gate = new Promise((resolve) => (release = resolve));
+		let made = null;
+		const held = api.guest.maker[file](gate, (value) => (made = value));
+		expect(made).not.toBe(null);
+		if (returned) {
+			release();
+			expect(await held).toBe("visitor");
+			return use(made);
+		}
+		let answer;
+		try {
+			answer = await use(made);
+		} finally {
+			release();
+		}
+		expect(await held).toBe("visitor");
+		return answer;
+	}
+
+	describe.each([
+		["guest's own code", "own", "visitor"],
+		["guest's own callback inside another module's call", "callback", "visitor"],
+		["constructing guest's own class inside another module's call", "klass", "visitor"],
+		["a package guest's own callback calls inside another module's call", "pkg", "visitor"],
+		["another module's call inside guest's run", "made", null],
+		["guest's own subclass that overrides runInAsyncScope() and bind()", "sub", "visitor"]
+	])("a resource made by %s", (_, file, user) => {
+		describe.each([
+			["while the run is open", false],
+			["after the run returns", true]
+		])("%s", (__, returned) => {
+			it("the host's own code in the scope runs as the host", async () => {
+				expect(await withHeld(file, returned, (res) => res.runInAsyncScope(hostSees))).toEqual([HOST, user]);
+			});
+
+			it("a timer the host starts in the scope runs as the host", async () => {
+				const inTimer = (res) => res.runInAsyncScope(() => new Promise((resolve) => setTimeout(() => resolve(hostSees()), 0)));
+				expect(await withHeld(file, returned, inTimer)).toEqual([HOST, user]);
+			});
+
+			it("an immediate the host starts in the scope runs as the host", async () => {
+				const inImmediate = (res) => res.runInAsyncScope(() => new Promise((resolve) => setImmediate(() => resolve(hostSees()))));
+				expect(await withHeld(file, returned, inImmediate)).toEqual([HOST, user]);
+			});
+
+			it("a promise reaction the host queues in the scope runs as the host", async () => {
+				expect(await withHeld(file, returned, (res) => res.runInAsyncScope(() => Promise.resolve().then(hostSees)))).toEqual([HOST, user]);
+			});
+
+			it("a listener the host adds in the scope runs as the host", async () => {
+				const inListener = (res) => {
+					const emitter = new EventEmitter();
+					const heard = new Promise((resolve) => res.runInAsyncScope(() => emitter.once("go", () => resolve(hostSees()))));
+					emitter.emit("go");
+					return heard;
+				};
+				expect(await withHeld(file, returned, inListener)).toEqual([HOST, user]);
+			});
+
+			it("the host's own code in the scope runs as the host after an await", async () => {
+				const later = (res) =>
+					res.runInAsyncScope(async () => {
+						await null;
+						return hostSees();
+					});
+				expect(await withHeld(file, returned, later)).toEqual([HOST, user]);
+			});
+
+			it("the host's own code in the scope that read before an await runs as the host after it", async () => {
+				const later = (res) =>
+					res.runInAsyncScope(async () => {
+						read();
+						await null;
+						return hostSees();
+					});
+				expect(await withHeld(file, returned, later)).toEqual([HOST, user]);
+			});
+
+			it("a host read of the context does not change what a leaf the host calls next reads", async () => {
+				const both = (res) => res.runInAsyncScope(() => [read(), api.other.read()]);
+				expect(await withHeld(file, returned, both)).toEqual([user, user]);
+			});
+
+			it("another module's code the host runs in the scope runs as that module", async () => {
+				const probe = await api.other.probe();
+				expect(await withHeld(file, returned, (res) => res.runInAsyncScope(() => probe()))).toEqual([OTHER, user]);
+			});
+		});
+	});
+
+	describe.each([
+		["while the run is open", false],
+		["after the run returns", true]
+	])("a resource of guest's own subclass %s", (_, returned) => {
+		it("the host's own function bound through the subclass's bind() runs as the host", async () => {
+			expect(await withHeld("sub", returned, (res) => res.bind(hostSees)())).toEqual([HOST, "visitor"]);
+		});
+	});
+
+	it("the host's own read of the context with the run open is the run's (#1771)", async () => {
+		expect(await withHeld("own", false, (res) => res.runInAsyncScope(read))).toBe("visitor");
+	});
+
+	it("a resource a module's run returned as its value: the host's own code in the scope runs as the host", async () => {
+		const res = await api.job.makePlain();
+		expect(await res.runInAsyncScope(hostSees)).toEqual([HOST, "jobrun"]);
+	});
+
+	it("a resource a module's run returned as its value: another module's code the host runs in the scope runs as that module", async () => {
+		const res = await api.job.makePlain();
+		const probe = await api.other.probe();
+		expect(await res.runInAsyncScope(() => probe())).toEqual([OTHER, "jobrun"]);
+	});
+});
+
+describe.each(MATRIX)("a resource made after the stack can no longer be read > async / $mode / $name", ({ mode, permissions }) => {
+	it("is the call's, as its store names, and the run it was made in keeps its context", () => {
+		const result = spawnSync(
+			process.execPath,
+			["--conditions=slothlet-dev", path.join(ROOT, "stack", "child.mjs"), mode, permissions ? "on" : "off"],
+			{
+				encoding: "utf8",
+				timeout: 120_000
+			}
+		);
+		const line = result.stdout.split("\n").find((text) => text.startsWith("RESULT "));
+		expect(line, result.stderr).toBeDefined();
+		expect(JSON.parse(line.slice("RESULT ".length))).toEqual({ made: true, user: "visitor" });
 	});
 });

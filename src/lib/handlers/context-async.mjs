@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T21:44:48-08:00 (1797745488)
+ *	@Last modified time: 2026-12-19T23:02:19-08:00 (1797750139)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -141,6 +141,7 @@ const {
 	attributeResult,
 	enterCall,
 	handedCallArguments,
+	hostCodeRunning,
 	makingLeaf,
 	ownReceiver,
 	resolveSupplier,
@@ -184,6 +185,14 @@ const SCOPE_VIEW = Symbol("slothlet.scopeView");
  * @private
  */
 const HOST_VIEW = Symbol("slothlet.hostView");
+
+/**
+ * Marks the stand-in put in place around what the host's code hands Node where the host's code is not the flow's (see
+ * {@link AsyncContextManager#hostOutside}): code running in it acts in no store, as where nothing of anyone's is in place.
+ * @type {symbol}
+ * @private
+ */
+const HOST_OUTSIDE = Symbol("slothlet.hostOutside");
 
 /**
  * The async resources code that entered a flow by itself made there (a promise, a timer, an immediate, a microtask, an
@@ -1323,6 +1332,13 @@ export class AsyncContextManager {
 	#hostViews = new WeakMap();
 
 	/**
+	 * The stand-ins for no store at all put in place around what the host's code hands Node where it is not the flow's
+	 * (see {@link AsyncContextManager#hostOutside}), keyed by the instance's own store.
+	 * @type {WeakMap<object, object>}
+	 */
+	#hostOutsideViews = new WeakMap();
+
+	/**
 	 * How many instances live on this runtime: the async hook that tells jobs apart (see
 	 * {@link AsyncContextManager#holdJobHook}) is installed while any does, in every permission mode.
 	 * @type {number}
@@ -1472,6 +1488,8 @@ export class AsyncContextManager {
 		// Code that entered the scope of a resource made outside every flow runs in the run that was ambient around the
 		// entry, as on the live runtime (#1524).
 		if (store === undefined) return this.#carriedIntoScope(null, undefined);
+		// Work the host's code handed Node where it was not the flow's: no store, as it was told then.
+		if (store[HOST_OUTSIDE] === true) return undefined;
 		if (this.store.entered() === store) return store;
 		// The host's code acting in a module's flow, in a resource's scope: told again against that flow.
 		const hostOf = store[HOST_VIEW];
@@ -1518,7 +1536,7 @@ export class AsyncContextManager {
 		if (answer.outside && answer.begun && scoped && this.#jobHook !== null && this.#flowJobBelow(resource, store)) return store;
 		// The host's code in the scope of a resource another module's call made inside a module's run: the host, outside
 		// every flow, as it is where nothing of anyone's is in place (#1524).
-		if (answer.outside && answer.host === true) return undefined;
+		if (answer.outside && answer.host === true) return this.#hostOutside(instanceID);
 		if (answer.outside) {
 			// Code that entered a resource's scope runs in the run that was ambient around the entry (#1524): its own
 			// run when its module opened one, the caller's when the call was made inside one — the live runtime's
@@ -2266,20 +2284,49 @@ export class AsyncContextManager {
 	 * @private
 	 */
 	#hostInScope(store, instanceID, resource) {
-		if (!store.currentWrapper || !this.#hostKeepsScope(store, resource)) return undefined;
-		this.#telling = true;
-		let answer;
-		try {
-			// Told again with the host's code apart from the flow's: only code the frames say is the host's is answered.
-			answer = runningOutsideFlow(instanceID, this.#scopeOwnersOf(store, resource), this.#making, false);
-		} finally {
-			this.#telling = false;
-		}
-		if (answer === null || !answer.outside || answer.host !== true) return undefined;
+		if (!store.currentWrapper || !this.#hostKeepsScope(store, resource) || !this.#hostRuns(instanceID)) return undefined;
 		const view = this.#hostView(store, this.#madeBy(store, resource));
 		// What the host's code hands Node in the scope (a timer, a listener's flow) stays the host's in the flow.
 		this.#adopt(view);
 		return view;
+	}
+
+	/**
+	 * The store the host's code acts in where it is not the flow's (the scope of a resource another module's call made
+	 * inside a module's run, #1524): none, as where nothing of anyone's is in place. A stand-in for that (see
+	 * {@link HOST_OUTSIDE}) goes in place around what the host's code hands Node there (a timer, an immediate, a promise
+	 * reaction), so that work runs outside every flow too, not in the flow the resource was made in.
+	 * @param {string} instanceID - The instance.
+	 * @returns {undefined} No store.
+	 * @private
+	 */
+	#hostOutside(instanceID) {
+		const base = MapMethods.get(this.instances, instanceID);
+		if (base === undefined) return undefined;
+		let view = WeakMapMethods.get(this.#hostOutsideViews, base);
+		if (view === undefined || view.context !== base.context || view.instanceID !== base.instanceID) {
+			view = pinnedStore(base);
+			Objects.defineProperty(view, HOST_OUTSIDE, { __proto__: null, value: true });
+			WeakMapMethods.set(this.#hostOutsideViews, base, view);
+		}
+		this.#adopt(view);
+		return undefined;
+	}
+
+	/**
+	 * Whether the code running now is the host's own (see `hostCodeRunning` in `handlers/frame-placement`): who makes the
+	 * call counts, so host code a module's code called is the host's too.
+	 * @param {string} instanceID - The instance.
+	 * @returns {boolean} True for the host's code.
+	 * @private
+	 */
+	#hostRuns(instanceID) {
+		this.#telling = true;
+		try {
+			return hostCodeRunning(instanceID);
+		} finally {
+			this.#telling = false;
+		}
 	}
 
 	/**
@@ -2328,18 +2375,18 @@ export class AsyncContextManager {
 		const instanceID = storeInstanceID(flow);
 		this.#telling = true;
 		let answer;
-		let host = null;
+		let host = false;
 		try {
 			// Told as in the resource's scope: the maker's code and the host's keep the flow, and so does code either runs.
 			answer = runningOutsideFlow(instanceID, hostOf.owners, this.#making, true);
-			// Of that, only code the frames say is the host's own keeps the host's standing.
-			if (answer !== null && !answer.outside) host = runningOutsideFlow(instanceID, hostOf.owners, this.#making, false);
+			// Of that, only the host's own code keeps the host's standing (see hostRuns).
+			if (answer !== null && !answer.outside) host = hostCodeRunning(instanceID);
 		} finally {
 			this.#telling = false;
 		}
 		if (answer === null) return view;
 		if (answer.outside) return this.outsideView(flow, instanceID, answer.reader, true);
-		if (host !== null && host.outside && host.host === true) return view;
+		if (host) return view;
 		return answer.found ? flow : view;
 	}
 
@@ -2424,7 +2471,7 @@ export class AsyncContextManager {
 			this.#telling = false;
 		}
 		if (answer === null || !answer.outside) return flow;
-		if (answer.host === true) return undefined;
+		if (answer.host === true) return this.#hostOutside(instanceID);
 		return this.outsideView(flow, instanceID, answer.reader, true);
 	}
 
@@ -2461,7 +2508,7 @@ export class AsyncContextManager {
 			this.#telling = false;
 		}
 		if (answer === null) return view;
-		if (answer.outside && answer.host === true) return undefined;
+		if (answer.outside && answer.host === true) return this.#hostOutside(instanceID);
 		if (answer.outside)
 			return answer.reader === view.currentWrapper ? view : this.outsideView(flow, instanceID, answer.reader, scoped ? told : false);
 		return answer.found ? flow : view;

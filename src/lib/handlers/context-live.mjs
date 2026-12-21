@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T21:44:49-08:00 (1797745489)
+ *	@Last modified time: 2026-12-19T23:02:20-08:00 (1797750140)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -111,6 +111,7 @@ const {
 	createFramePlacer,
 	describeCall,
 	handedCallArguments,
+	hostCodeRunning,
 	resolveSupplier,
 	loadOnStack,
 	makingLeaf,
@@ -1008,6 +1009,21 @@ export class LiveContextManager {
 	#jobGeneration = [];
 
 	/**
+	 * For each running promise job, the stores the host's standing was pushed onto for it (see
+	 * {@link LiveContextManager#enterHost}), or null: the job carries on code the host's own code ran in a resource's
+	 * scope with the host's standing (see {@link LiveContextManager#settleScope}), so it runs as the host as well.
+	 * @type {Array<object[]|null>}
+	 */
+	#jobHost = [];
+
+	/**
+	 * Whether the promise job running now carries on the host's own code from a resource's scope (see
+	 * {@link LiveContextManager#jobHost}): a promise it makes carries that on in turn.
+	 * @type {boolean}
+	 */
+	#runningHost = false;
+
+	/**
 	 * Whether the promises a `run()` / `scope()` makes are counted as its work (see `watchRuns` in
 	 * `helpers/flow-stores`): while any run is live and the promise hooks are installed.
 	 * @type {boolean}
@@ -1116,6 +1132,14 @@ export class LiveContextManager {
 						if (!scope.own && !scope.swapped && manager.#tellingScope) flow = scope.before;
 						else flow = manager.#activeID;
 					}
+					// The host's own code, run in a resource's scope with the host's standing, or a job that carries it on: what
+					// runs after its `await` carries that standing on, unless a module's call is running synchronously now.
+					let host = (scope !== null && scope.host !== null) || manager.#runningHost;
+					if (host && manager.#syncDepth > 0 && flow !== null) {
+						const entered = MapMethods.get(manager.instances, flow)?.__enteredCalls;
+						const top = entered?.[entered.length - 1];
+						if (top !== undefined && top !== HOST_ENTRY) host = false;
+					}
 					// A run() / scope() flow's promise holds the flow's store, so a job of it can still run there once the
 					// run() has returned and its store has left the instances (see reopenFlowStore).
 					const flowStore = flow === null ? undefined : MapMethods.get(manager.instances, flow);
@@ -1158,6 +1182,10 @@ export class LiveContextManager {
 						);
 						return;
 					}
+					if (host) {
+						promiseFlow.stamp(promise, { flow, starter: null, store: held, generation: counted, host: true });
+						return;
+					}
 					let starter = manager.#runningStarter;
 					if (manager.#syncDepth > 0) {
 						const entered = MapMethods.get(manager.instances, flow)?.__enteredCalls;
@@ -1184,6 +1212,7 @@ export class LiveContextManager {
 				// Reactions run one at a time from the microtask queue, never inside one another.
 				before(promise) {
 					manager.#jobReopened[manager.#jobDepth] = null;
+					manager.#jobHost[manager.#jobDepth] = null;
 					manager.#jobOuter[manager.#jobDepth++] = manager.#activeID;
 					// The generation the job's reaction inherited goes back when the job ends (see after).
 					manager.#jobGeneration[manager.#jobDepth - 1] = manager.#countingGeneration;
@@ -1200,6 +1229,11 @@ export class LiveContextManager {
 							manager.#jobReopened[manager.#jobDepth - 1] = record.store;
 						manager.#activeID = manager.#flowIfOpen(record.flow);
 						manager.#runningStarter = record.starter;
+						// Code the host's own code ran in a resource's scope, carried on: the host's standing goes with it.
+						if (record.host === true) {
+							manager.#jobHost[manager.#jobDepth - 1] = manager.#enterHost();
+							manager.#runningHost = true;
+						}
 						// A reaction of a promise counted toward a load's generation counts toward the same generation (see init).
 						manager.#countingGeneration = record.generation ?? null;
 					} else {
@@ -1210,7 +1244,13 @@ export class LiveContextManager {
 				},
 				after() {
 					manager.#runningStarter = null;
+					manager.#runningHost = false;
 					if (manager.#jobDepth > 0) {
+						const host = manager.#jobHost[manager.#jobDepth - 1];
+						if (host !== null && host !== undefined) {
+							manager.#jobHost[manager.#jobDepth - 1] = null;
+							manager.#leaveHost(host);
+						}
 						// The flow the job ran inside may have been an instance that shut down while the job ran: what the job
 						// returns to then has no store, as on the async runtime.
 						manager.#activeID = manager.#flowIfOpen(manager.#jobOuter[--manager.#jobDepth]);
@@ -1257,6 +1297,8 @@ export class LiveContextManager {
 		this.#jobOuter.length = 0;
 		this.#jobGeneration.length = 0;
 		this.#jobReopened.length = 0;
+		this.#jobHost.length = 0;
+		this.#runningHost = false;
 		stop();
 	}
 
@@ -2747,7 +2789,8 @@ export class LiveContextManager {
 	 * host's for a pin to the host. Code of the scope's own, or the host's, putting the scope in place keeps it, as in the
 	 * async runtime (see `runningOutsideFlow` in `handlers/frame-placement`): nothing in the scope is told then.
 	 * @param {object|false|null} source - What the scope was pinned to (see {@link LiveContextManager#pinSource}).
-	 * @returns {{owners: Array<object>, family: string|null, kept: boolean}} The scope's code.
+	 * @returns {{owners: Array<object>, family: string|null, kept: boolean, hostKeeps?: boolean, tellsHost?: boolean}} The
+	 *   scope's code; `tellsHost` when the host's own code in the scope is told apart even where the scope is kept.
 	 * @private
 	 */
 	#scopeSource(source) {
@@ -2806,7 +2849,9 @@ export class LiveContextManager {
 		} finally {
 			this.#tellingScope = false;
 		}
-		return { owners, family, hostKeeps, kept: answer === null || !answer.outside };
+		// Code that keeps the scope puts the pin in place as it is; where the host keeps the run, the host's own code in the
+		// scope is still told apart once it reads anything, the maker's own code calling it included (see settleScope).
+		return { owners, family, hostKeeps, tellsHost: hostKeeps, kept: answer === null || !answer.outside };
 	}
 
 	/**
@@ -2823,10 +2868,14 @@ export class LiveContextManager {
 		let maker;
 		try {
 			maker = makingLeaf(store.parentInstanceID ?? store.instanceID);
+			/* v8 ignore start */
 		} catch {
-			// The stack could not be read: the resource is the call's, as its store names.
+			// Defensive: a stack that cannot be read can occur, but the pin read the stack a moment before in the same step
+			// to place the call the resource is made in, with no code running between, and refused there first, so the suite
+			// cannot reproduce it here. The resource is then the call's, as its store names.
 			return null;
 		}
+		/* v8 ignore stop */
 		const file = maker?.____slothletInternal?.filePath;
 		if (!maker || maker === store.currentWrapper || file === store.currentWrapper?.____slothletInternal?.filePath) return null;
 		const hostKeeps = hostKeepsRunOf(MapMethods.get(this.instances, store.instanceID), file) ?? false;
@@ -2870,25 +2919,31 @@ export class LiveContextManager {
 	#runScope(listener, thisArg, args) {
 		const pending = this.#pendingScope;
 		this.#pendingScope = null;
-		// Put in place by the scope's own code, or not told at all: the pin stands, as for any callback.
-		if (pending === null || pending.kept) return FunctionMethods.apply(listener, thisArg, args);
+		// Put in place by the scope's own code, or not told at all: the pin stands, as for any callback. Where the host keeps
+		// the run, the host's own code in it is still told apart (see settleScope).
+		if (pending === null || (pending.kept && !pending.tellsHost)) return FunctionMethods.apply(listener, thisArg, args);
 		const scope = this.#scopeOf(pending.state, this.#scopeState(), pending);
 		// Nothing was entered (the instance the pin was made for is gone): the callback runs as it is.
 		if (scope === null) return FunctionMethods.apply(listener, thisArg, args);
+		scope.kept = pending.kept;
 		listPush(this.#scopes, scope);
 		let result;
 		try {
 			result = FunctionMethods.apply(listener, thisArg, args);
 		} finally {
 			ArrayMethods.pop(this.#scopes);
+			// The host's standing the host's code was given in the scope goes before the pin's own exit (see settleScope).
+			if (scope.host !== null) this.#leaveHost(scope.host);
 			// Put the pin back in place for its own exit, which restores what it replaced.
 			if (scope.swapped) this.#applyScopeState(scope, "after");
 		}
 		// The pin holds its state until a promise the callback returns settles, for the code after the callback's
 		// `await`s. It is not held for code that was told to be someone else's, nor for an async callback that read
 		// nothing before its first `await`: nothing said whose code that is, and what runs after the `await` is told from
-		// the stack, as any code no pin holds. The pin's exit then restores its state at once.
-		if (scope.swapped || (!scope.own && util.types.isPromise(result))) {
+		// the stack, as any code no pin holds. The pin's exit then restores its state at once. Nor is it held for the
+		// host's own code, which ran with the host's standing (see settleScope): what runs after its `await`s carries the
+		// flow its promises were made in, as the host. A scope kept by the code that put it in place holds as before.
+		if (scope.swapped || ((scope.host !== null || (!scope.own && !scope.kept)) && util.types.isPromise(result))) {
 			this.#scopeResult = result;
 			return SCOPE_RESULT;
 		}
@@ -2919,7 +2974,9 @@ export class LiveContextManager {
 	 * @param {object} before - The state before the pin (see {@link LiveContextManager#scopeState}).
 	 * @param {object} after - The state inside it.
 	 * @param {{owners: Array<object>, family: string}} source - The code that keeps it.
-	 * @returns {{before: string|null, after: string|null, touched: Array<object>, owners: Array<object>, family: string, swapped: boolean, own: boolean}|null} The scope.
+	 * @returns {{before: string|null, after: string|null, touched: Array<object>, owners: Array<object>, family: string, hostKeeps: boolean, kept: boolean, host: object[]|null, swapped: boolean, own: boolean}|null}
+	 *   The scope: `kept` when the code that put it in place keeps it (only the host's own code in it is told then), and
+	 *   `host` the stores the host's standing was pushed onto once the host's own code in it was told (see settleScope).
 	 * @private
 	 */
 	#scopeOf(before, after, source) {
@@ -2942,6 +2999,8 @@ export class LiveContextManager {
 			owners: source.owners,
 			family: source.family,
 			hostKeeps: source.hostKeeps !== false,
+			kept: false,
+			host: null,
 			swapped: false,
 			own: false
 		};
@@ -2981,21 +3040,32 @@ export class LiveContextManager {
 	 */
 	#settleScope() {
 		const scope = this.#scopes[this.#scopes.length - 1];
-		if (scope.swapped || this.#tellingScope) return;
+		if (scope.swapped || scope.host !== null || this.#tellingScope) return;
 		for (let ofIndex = 0, ofList = scope.touched; ofIndex < ofList.length; ofIndex++) {
 			const touched = ofList[ofIndex];
 			if (this.#enteredFor(touched.store).length !== touched.after.entered.length) return;
 		}
 		this.#tellingScope = true;
 		let answer;
+		let host = false;
 		try {
-			answer = runningOutsideFlow(scope.family, scope.owners, false, scope.hostKeeps !== false);
+			// The host's own code, where the host keeps the run: it counts as the host's in whatever store it runs (#1524),
+			// whoever called it, so it keeps the run's context with the host's standing.
+			if (scope.hostKeeps !== false) host = hostCodeRunning(scope.family);
+			answer = host || scope.kept ? null : runningOutsideFlow(scope.family, scope.owners, false, scope.hostKeeps !== false);
 		} catch {
 			// The stack could not be read (the global `Error` was changed): the code is not taken for the scope's.
 			answer = { outside: true };
 		} finally {
 			this.#tellingScope = false;
 		}
+		if (host) {
+			scope.own = true;
+			scope.host = this.#enterHost();
+			return;
+		}
+		// Put in place by the scope's own code: the pin stands for everything else, as for any callback.
+		if (scope.kept) return;
 		if (answer === null || !answer.outside) {
 			if (answer !== null) scope.own = true;
 			return;

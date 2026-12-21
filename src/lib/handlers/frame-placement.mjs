@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T21:44:49-08:00 (1797745489)
+ *	@Last modified time: 2026-12-19T23:02:21-08:00 (1797750141)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5571,20 +5571,77 @@ function frameDefiner(running = null) {
  * The leaf whose code is making an async resource now (#1524): the innermost frame below slothlet's own and Node's, placed
  * on a leaf of the instance by its location. A resource is its maker file's, as everywhere a resource's code is told,
  * so a callback one module's leaf handed another module's call makes its resources as that leaf, whichever call runs
- * it. Null when that frame is no leaf's (the host's, a package's or a helper's, evaluated code), or when the frames say
- * nothing.
+ * it. A helper's or a package's frame acts for its caller, so the walk goes on past it to the code that called it. Null
+ * when the code making the resource is the host's or evaluated code, or when the frames say nothing.
  * @param {string} instanceID - The instance the resource is made in.
  * @returns {object|null} The leaf's wrapper, or null.
  * @internal
  */
 function makingLeaf(instanceID) {
+	const reference = MapMethods.get(LIVE_INSTANCES, instanceID);
+	const slothlet = reference ? WeakRefMethods.deref(reference) : null;
+	if (!slothlet) return null;
 	for (const frame of framesOf(runtime_captureFrames(24))) {
 		if (isFrameworkPath(frame.path) || StringMethods.startsWith(frame.path, "node:")) continue;
 		if (frame.evaluated || isForeignScript(frame) || runtime_leafFileCopyOf(frame) !== null) return null;
 		const leaves = runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame);
-		return leaves?.length ? leaves[0] : null;
+		if (leaves?.length) return leaves[0];
+		// A helper's or a package's file acts for whoever called it, as everywhere code is told (see runningOutsideFlow):
+		// the module file whose code called it is the maker.
+		if (runtime_isInstanceFile(frame.path) || runtime_helperOwner(frame, null)) continue;
+		if (
+			(StringMethods.includes(frame.path, "/node_modules/") && !isInstanceOwnerFile(slothlet, frame.path)) ||
+			SetMethods.size(runtime_packageImportingLeaves(slothlet, frame.path))
+		)
+			continue;
+		// The host's code.
+		return null;
 	}
 	return null;
+}
+
+/**
+ * Whether the code running now is the host's own (#1524): the innermost frame below slothlet's own and Node's, past the
+ * frames of helpers and packages (which act for whoever called them), is code no leaf and no file of the instance
+ * accounts for. Who makes the call counts: host code a module's code called (a module's subclass that overrides an
+ * `AsyncResource` method and calls the method it covers, say) is still the host's. False for a module's code, evaluated
+ * code, code inside a call slothlet entered, and when the frames say nothing.
+ * @param {string} instanceID - The instance.
+ * @returns {boolean} True for the host's code.
+ * @internal
+ */
+function hostCodeRunning(instanceID) {
+	const reference = MapMethods.get(LIVE_INSTANCES, instanceID);
+	const slothlet = reference ? WeakRefMethods.deref(reference) : null;
+	if (!slothlet) return false;
+	for (const frame of framesOf(runtime_captureFrames(NEAR_FRAMES))) {
+		if (isFrameworkPath(frame.path)) {
+			if (frame.enter) return false;
+			continue;
+		}
+		if (StringMethods.startsWith(frame.path, "node:")) {
+			// Code compiled under a `node:` name is no one's.
+			if (!runtime_isNodeScript(frame)) return false;
+			continue;
+		}
+		if (
+			frame.evaluated ||
+			isForeignScript(frame) ||
+			runtime_frameInstanceTag(frame.line) !== null ||
+			runtime_leafFileCopyOf(frame) !== null
+		)
+			return false;
+		const leaves = runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null, frame);
+		if (leaves?.length) return false;
+		if (runtime_isInstanceFile(frame.path) || runtime_helperOwner(frame, null)) continue;
+		if (
+			(StringMethods.includes(frame.path, "/node_modules/") && !isInstanceOwnerFile(slothlet, frame.path)) ||
+			SetMethods.size(runtime_packageImportingLeaves(slothlet, frame.path))
+		)
+			continue;
+		return true;
+	}
+	return false;
 }
 
 /**
@@ -7669,6 +7726,7 @@ export function internals(consumer) {
 		isLeafFileFunction,
 		leafOfCopy,
 		loadOnStack,
+		hostCodeRunning,
 		makingLeaf,
 		outerCallerCeiling,
 		ownReceiver,
