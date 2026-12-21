@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T10:43:49-08:00 (1797792229)
+ *	@Last modified time: 2026-12-20T11:06:21-08:00 (1797793581)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2980,13 +2980,27 @@ export class AsyncContextManager {
 			permissions &&
 			(permissions.mode === undefined || permissions.mode === true || permissions.mode === "on" || permissions.mode === "strict")
 		) {
-			store.__countsPermissions = true;
-			this.#permissionInstances++;
+			this.countPermissions(instanceID);
 		}
 		// In every permission mode the jobs code that entered a flow by itself makes there are told apart for as long as
 		// the instance lives (see holdJobHook): a `run()` / `scope()` is isolated whether permissions are on or not.
 		this.holdJobHook();
 		return store;
+	}
+
+	/**
+	 * Count an instance as one with permissions on (see {@link AsyncContextManager#markScopeJob}): at its start with them
+	 * on, and when they are switched on later. Counted once; a later switch off does not count it down (a run's copy or a
+	 * later switch back may still need it, and the cost of leaving it counted is a slower path), only its shutdown does.
+	 * @param {string} instanceID - The instance.
+	 * @returns {void}
+	 * @internal
+	 */
+	countPermissions(instanceID) {
+		const store = MapMethods.get(this.instances, instanceID);
+		if (store === undefined || store.__countsPermissions === true) return;
+		store.__countsPermissions = true;
+		this.#permissionInstances++;
 	}
 
 	/**

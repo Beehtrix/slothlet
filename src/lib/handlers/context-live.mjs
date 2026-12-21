@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
+ *	@Last modified time: 2026-12-20T11:06:21-08:00 (1797793581)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4008,8 +4008,7 @@ export class LiveContextManager {
 			permissions &&
 			(permissions.mode === undefined || permissions.mode === true || permissions.mode === "on" || permissions.mode === "strict")
 		) {
-			store.__recordsFlowStarters = true;
-			this.#holdFlowStarters();
+			this.countPermissions(instanceID);
 		}
 
 		// In live mode, automatically set as current if it's the first/only instance
@@ -4018,6 +4017,21 @@ export class LiveContextManager {
 		}
 
 		return store;
+	}
+
+	/**
+	 * Count an instance as one with permissions on (see {@link LiveContextManager#holdFlowStarters}): at its start with them
+	 * on, and when they are switched on later. Counted once; a later switch off does not count it down (a run's copy or a
+	 * later switch back may still need it, and the cost of leaving it counted is a slower path), only its shutdown does.
+	 * @param {string} instanceID - The instance.
+	 * @returns {void}
+	 * @internal
+	 */
+	countPermissions(instanceID) {
+		const store = MapMethods.get(this.instances, instanceID);
+		if (store === undefined || store.__recordsFlowStarters === true) return;
+		store.__recordsFlowStarters = true;
+		this.#holdFlowStarters();
 	}
 
 	/**

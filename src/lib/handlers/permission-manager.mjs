@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T14:22:35-08:00 (1797632555)
+ *	@Last modified time: 2026-12-20T11:06:22-08:00 (1797793582)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3123,6 +3123,8 @@ export class PermissionManager extends ComponentBase {
 		// The event pool follows the mode: levels resolved under the old one are resolved again.
 		this.#eventRulesEpoch = nextEpoch();
 		this.#clearCache();
+		// An instance that started with them off is one with them on now (see AsyncContextManager#countPermissions).
+		this.slothlet?.contextManager?.countPermissions?.(this.slothlet.instanceID);
 	}
 
 	/**
