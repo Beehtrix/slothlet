@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T11:52:22-08:00 (1797709942)
+ *	@Last modified time: 2026-12-20T19:27:34-08:00 (1797823654)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -44,8 +44,9 @@ describe.each([
 		api = null;
 	});
 
-	// Eager live still answers the deferred call as its definer, raw, where lazy live refuses it (#1726): that row
-	// fails against the issue until the hold applies there too, with the refusal expected.
+	// Eager live asks the hold too, but the hold leaves out the module the deferred call targets, so the deny on
+	// px.** does not refuse it where lazy live does (#1726): that row fails against the issue until the hold covers
+	// the target, with the refusal expected.
 	(runtime === "live" && mode === "eager" ? it.fails : it)(
 		"refuses the built module's deferred call under a deny on another module",
 		async () => {
@@ -74,8 +75,9 @@ describe.each([
 			} else if (runtime === "live") {
 				// Eager live: the hold applies here as it does in lazy — docs/PERMISSIONS.md, "A flow no call waits for",
 				// holds code of the instance that picks up after an await with no call waiting for it to every module of
-				// the instance as well as to its definer. On this mode the call is answered as its definer, raw, and the
-				// hold is never asked (#1726): until the difference is fixed, the row fails against the issue.
+				// the instance as well as to its definer. On this mode the hold is asked, but it leaves out the module the
+				// call targets, so the deny on px.** does not refuse it (#1726): until the difference is fixed, the row
+				// fails against the issue.
 				expect(outcome).toBe("PERMISSION_DENIED");
 			} else {
 				// Async: there is no promise-hook path and no inherited mark to stop; the async runtime's own attribution
