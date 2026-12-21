@@ -393,9 +393,10 @@ const SNAPSHOT_LIVE_MEMBER = Objects.freeze({ __proto__: null, live: true });
 
 /**
  * Whether neither the node nor anything it holds has changed on the instance since the run's start: each node and each
- * object below it is read by its descriptors against the snapshot's saved versions, and none has one. An accessor, a
- * Proxy the module holds, or a tree too large to look through in one pass answers false (the caller then reads the
- * node through the run's view).
+ * object below it is read by its descriptors against the snapshot's saved versions, and none has one. An accessor or a
+ * Proxy the module holds answers false (the caller then reads the node through the run's view). The tree is walked once,
+ * with a set of the nodes already seen and a work list in place of recursion, so a cycle, a node reached twice and a
+ * deep chain cannot run it away.
  * @param {UnifiedWrapper} wrapper - The node's wrapper.
  * @param {object} snap - The run's snapshot.
  * @returns {boolean} True when nothing below it changed.
@@ -420,8 +421,7 @@ function subtreeAsStarted(wrapper, snap) {
 		}
 		return true;
 	};
-	for (let steps = 0; work.length > 0; steps++) {
-		if (steps > 20000) return false;
+	while (work.length > 0) {
 		const item = ArrayMethods.pop(work);
 		const held = resolveWrapper(item);
 		if (held !== null) {
@@ -7117,14 +7117,17 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		const untouched = () => {
 			if (snap === null || snap.closed || snap.parent !== null || run.forked || atInstanceRoot || local) return false;
 			if (snap.copyList.length !== 0) return false;
-			const held = nodeWrapperOf(real);
-			if (held === null || !subtreeAsStarted(held, snap)) return false;
+			// What the run wrote is looked at first: it costs the records of the run, where reading the node's tree costs
+			// the tree.
 			const under = `${key}${RUN_PATH_SEPARATOR}`;
 			const helds = [run.entries, run.below, run.protos, run.closes, run.arrays, run.synthetic, run.nsEntries];
 			for (let index = 0; index < helds.length; index++) {
 				for (const name of mapKeys(helds[index])) if (key === "" || name === key || StringMethods.startsWith(name, under)) return false;
 			}
-			return run.nsLog.length === 0;
+			if (run.nsLog.length !== 0) return false;
+			const held = nodeWrapperOf(real);
+			if (held === null) return false;
+			return subtreeAsStarted(held, snap);
 		};
 		/**
 		 * Answer the walk of a node's view that a member of a result holds, inside the walk that reached it (#1441):
@@ -7153,6 +7156,176 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				const built = FunctionMethods.call(serializer, value, names[index], shape, results);
 				if (built !== undefined) shape[names[index]] = built;
 			}
+		};
+		/**
+		 * Fill the shape with the members the view reports, reading each once (#1441): a member the run wrote answers as
+		 * the view's own read does, a plain primitive the run started with answers from the version it was saved in
+		 * (what the node holds now reads the same whether it changed since or not), and everything else is read through
+		 * the view's own descriptor — the value its read answers, with an accessor run only for one the node still
+		 * holds, so its live-adopted early return is never skipped. A member this reader may not read is left out, as
+		 * the node's serializer leaves one out.
+		 * @param {object} shape - The result object to fill.
+		 * @returns {void}
+		 */
+		const fillShape = (shape) => {
+			const version = snapshotOf();
+			const gate = real === undefined || real === null ? null : nodeWrapperOf(real);
+			const names = Reflect.ownKeys(view);
+			for (let index = 0; index < names.length; index++) {
+				const name = names[index];
+				if (typeof name !== "string") continue;
+				try {
+					const entry = own(name);
+					if (entry !== undefined) {
+						if (entry.op === "delete") {
+							shape[name] = undefined;
+							continue;
+						}
+						if (entry.op === "define" && !("value" in entry.descriptor)) {
+							// An accessor the run defined: read through the view, as the view's own read does.
+							____noteJsonWalkRead();
+							shape[name] = view[name];
+							continue;
+						}
+						if (entry.op === "define" && entry.descriptor.enumerable === false) continue;
+						const value = entry.op === "define" ? entry.descriptor.value : entry.value;
+						____noteJsonWalkRead();
+						gateShadow(name, value);
+						shape[name] = handOut(name, value, true);
+						continue;
+					}
+					const held = version === null || real === undefined || real === null ? undefined : MapMethods.get(version.members, name);
+					if (
+						held !== undefined &&
+						startAccessor(name) === undefined &&
+						!held.live &&
+						held.enumerable !== false &&
+						(held.value === null || (typeof held.value !== "object" && typeof held.value !== "function")) &&
+						viewAccessor(real, name) === null
+					) {
+						// A plain primitive the run started with, and no accessor the node holds now: what the node holds
+						// reads the same whether the instance changed it since or not, so the live read the view's own
+						// trap makes is skipped.
+						____noteJsonWalkRead();
+						if (gate) enforceRead(gate, name, unwrapSelfView(held.value));
+						shape[name] = handOut(name, held.value, local);
+						continue;
+					}
+					const described = Reflect.getOwnPropertyDescriptor(view, name);
+					if (described === undefined || described.enumerable === false) continue;
+					____noteJsonWalkRead();
+					if ("value" in described) shape[name] = described.value;
+					// An accessor the node holds: run it as the view's own read does — a data-to-accessor transition
+					// since the run start is served live by intent.
+					else shape[name] = view[name];
+				} catch (error) {
+					// A member this reader may not read is left out, as the node's serializer leaves one out.
+					if (error?.code === "PERMISSION_DENIED") continue;
+					throw error;
+				}
+			}
+		};
+		/**
+		 * Fill the JSON shape of a node the instance has held as it was since the run started, whether the run wrote at
+		 * it or not (#1441): the node's own serializer answers the members it holds, as it does for a node the run
+		 * changed nothing at, and what the run wrote at the node goes on top of what it returned. A member holding a
+		 * node is read through the view all the same, so what the run wrote below it answers; so is a member the run
+		 * defined an accessor at. The node's own store is read by descriptors, so nothing runs before the serializer
+		 * does, and the walk answers for everything this does not cover.
+		 * @param {object} shape - The result object to fill.
+		 * @returns {boolean} True when the shape is filled.
+		 */
+		const serializerShape = (shape) => {
+			if (snap === null || snap.closed || snap.parent !== null || run.forked) return false;
+			if (viewForked() || borrowedHere() || WeakMapMethods.has(RUN_OF_VIEW, real) || snapshotOf() !== null) return false;
+			// A name the run created below, a prototype it set, a closing, an array change, a synthetic or namespace
+			// member, at the node or below it, is answered by the view's own walk: the serializer's answer plus the
+			// node's write entries does not cover it.
+			const under = `${key}${RUN_PATH_SEPARATOR}`;
+			const helds = [run.below, run.protos, run.closes, run.arrays, run.synthetic, run.nsEntries];
+			for (let index = 0; index < helds.length; index++) {
+				for (const name of mapKeys(helds[index])) if (key === "" || name === key || StringMethods.startsWith(name, under)) return false;
+			}
+			const wrapper = nodeWrapperOf(real);
+			if (wrapper === null) return false;
+			// An accessor the node holds is served live, with the view as its receiver, so the serializer's answer is
+			// not the view's. The scan reads the node's own store by descriptors, so nothing runs, and it goes before
+			// the serializer is called, so an accessor's getter runs at most once.
+			const store = Reflect.ownKeys(wrapper);
+			for (let index = 0; index < store.length; index++) {
+				if (typeof store[index] !== "string") continue;
+				const described = Reflect.getOwnPropertyDescriptor(wrapper, store[index]);
+				if (described !== undefined && !("value" in described)) return false;
+			}
+			const raw = Reflect.get(wrapper.____slothletInternal.proxy, "toJSON");
+			if (typeof raw !== "function" || !WeakMapMethods.has(FRAMEWORK_SERIALIZERS, raw)) return false;
+			let base;
+			try {
+				base = raw();
+			} catch {
+				// A serializer that does not answer (a node still to load, say) leaves the answer to the walk.
+				return false;
+			}
+			if (base === null || typeof base !== "object" || Arrays.isArray(base)) return false;
+			const names = Objects.keys(base);
+			for (let index = 0; index < names.length; index++) {
+				____noteJsonWalkRead();
+				shape[names[index]] = base[names[index]];
+			}
+			// What the run wrote at the node answers as the view's own read of it does, and one this reader may not
+			// read is left out, as the node's serializer leaves one out.
+			const members = outerHeld(MapMethods.get(run.entries, key));
+			let written = null;
+			if (members !== undefined) {
+				written = setFrom([]);
+				for (const entry of mapValues(members)) if (typeof entry.prop === "string") SetMethods.add(written, entry.prop);
+			}
+			// A member holding a node is read through the view: what the run wrote below it answers, and one this
+			// reader may not read is left out, as the node's serializer leaves one out.
+			for (let index = 0; index < names.length; index++) {
+				const name = names[index];
+				if (written !== null && SetMethods.has(written, name)) continue;
+				const value = shape[name];
+				if (value === null || (typeof value !== "object" && typeof value !== "function")) continue;
+				try {
+					shape[name] = view[name];
+				} catch (error) {
+					if (error?.code === "PERMISSION_DENIED") Reflect.deleteProperty(shape, name);
+					else throw error;
+				}
+			}
+			if (members === undefined) return true;
+			for (const entry of mapValues(members)) {
+				const prop = entry.prop;
+				if (typeof prop !== "string") continue;
+				try {
+					____noteJsonWalkRead();
+					if (entry.op === "delete") {
+						Reflect.deleteProperty(shape, prop);
+						continue;
+					}
+					if (entry.op === "define") {
+						if (!("value" in entry.descriptor)) {
+							// An accessor the run defined: read through the view, as the view's own read does.
+							shape[prop] = view[prop];
+							continue;
+						}
+						if (entry.descriptor.enumerable === false) {
+							Reflect.deleteProperty(shape, prop);
+							continue;
+						}
+						gateShadow(prop, entry.descriptor.value);
+						shape[prop] = handOut(prop, entry.descriptor.value, true);
+						continue;
+					}
+					gateShadow(prop, entry.value);
+					shape[prop] = handOut(prop, entry.value, true);
+				} catch (error) {
+					if (error?.code === "PERMISSION_DENIED") Reflect.deleteProperty(shape, prop);
+					else throw error;
+				}
+			}
+			return true;
 		};
 		/**
 		 * What `JSON.stringify` calls on the view of a node inside the run (#1367): the members the view reports, as the
@@ -7194,7 +7367,9 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					____noteJsonWalkRead();
 					listPush(shape, view[index]);
 				}
-			} else {
+			} else if (atInstanceRoot) {
+				// The root's reads run the root's own branches (a member the root replaced, added or deleted since the run
+				// started reads as it was then): the view answers each, as it always has.
 				const names = Objects.keys(view);
 				for (let index = 0; index < names.length; index++) {
 					try {
@@ -7206,6 +7381,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 						throw error;
 					}
 				}
+			} else if (serializerShape(shape)) {
+				// The node's own serializer answered the members it holds, and what the run wrote at the node went on top.
+			} else {
+				fillShape(shape);
 			}
 			inlineNodeViews(shape, results);
 			return shape;
