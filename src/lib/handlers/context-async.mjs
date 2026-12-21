@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T11:29:20-08:00 (1797794960)
+ *	@Last modified time: 2026-12-20T11:56:14-08:00 (1797796574)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -245,6 +245,16 @@ function isScopeResource(resource) {
  * @private
  */
 const HOST_JOBS = new WeakMap();
+
+/**
+ * The scope resources the host's own code made where it acted in a stand-in of its own (see {@link HOST_OUTSIDE} and
+ * {@link HOST_VIEW}), inside the scope of a resource a module's run made. Only the file that made a resource keeps the run
+ * it was made in, and the host made these, so code that enters one later runs in the run around its own entry (see
+ * {@link AsyncContextManager#carriedIntoHostMade}).
+ * @type {WeakSet<object>}
+ * @private
+ */
+const HOST_MADE = new WeakSet();
 
 /**
  * The async resources code that entered a flow by itself made there (a promise, a timer, an immediate, a microtask, an
@@ -1601,6 +1611,10 @@ export class AsyncContextManager {
 		// Code that entered the scope of a resource made outside every flow runs in the run that was ambient around the
 		// entry, as on the live runtime (#1524).
 		if (store === undefined) return this.#carriedIntoScope(null, undefined) ?? this.#withoutStore();
+		// A resource the host made in a module's run, entered by code that ran in a run of its own: that run, not the one the
+		// resource's scope carries (#1524).
+		const carried = this.#carriedIntoHostMade(store);
+		if (carried !== undefined) return carried;
 		// Work the host's code handed Node where it was not the flow's: no store, as it was told then.
 		if (store[HOST_OUTSIDE] === true) return undefined;
 		if (this.store.entered() === store) return store;
@@ -2102,6 +2116,18 @@ export class AsyncContextManager {
 				this.#markViewJob(resource, store);
 				return;
 			}
+			// The host's own code made a scope resource in a stand-in of its own (a resource of a module's run it entered): the
+			// resource is the host's, not the run's.
+			if ((store[HOST_OUTSIDE] === true || store[HOST_VIEW] !== undefined) && isScopeResource(resource)) {
+				let maker;
+				this.#telling = true;
+				try {
+					maker = makingLeaf(storeInstanceID(store[HOST_VIEW]?.flow ?? store));
+				} finally {
+					this.#telling = false;
+				}
+				if (maker === null) WeakSetMethods.add(HOST_MADE, resource);
+			}
 			// A file's load whose module is not known yet is no flow to tell code in, but what its code makes there is the
 			// load's own: recorded, so its callback is the load's continuation once the module is known (a lazy node's file
 			// loads before its node takes it).
@@ -2142,8 +2168,10 @@ export class AsyncContextManager {
 				// The host's own code, which acts in a stand-in of its own there (put in place as it was told): its job is the
 				// host's, not the flow's continuation.
 				const now = this.store.getStore();
-				if (now !== store && now !== undefined && now !== null && (now[HOST_OUTSIDE] === true || now[HOST_VIEW] !== undefined))
+				if (now !== store && now !== undefined && now !== null && (now[HOST_OUTSIDE] === true || now[HOST_VIEW] !== undefined)) {
 					WeakMapMethods.set(HOST_JOBS, resource, now);
+					if (isScopeResource(resource)) WeakSetMethods.add(HOST_MADE, resource);
+				}
 			}
 		} catch {
 			// The resource is left unmarked: its callback is told as before, by its frames when it touches slothlet.
@@ -2325,6 +2353,27 @@ export class AsyncContextManager {
 		} finally {
 			this.#telling = telling;
 		}
+	}
+
+	/**
+	 * The run around an entry of a resource the host's own code made in the scope of a resource of a module's run, for code
+	 * that entered it from a run a module opened: that run, as for a resource made outside every flow (see
+	 * {@link AsyncContextManager#carriedIntoScope}). Only the file that made a resource keeps the run it was made in, and
+	 * the host made this one. The host's own code keeps the host's answer. Undefined for any other resource.
+	 * @param {object} store - The store in place in the scope.
+	 * @returns {object|undefined} The ambient flow's store, or undefined.
+	 * @private
+	 */
+	#carriedIntoHostMade(store) {
+		if (this.#jobHook === null) return undefined;
+		const resource = executionAsyncResource?.();
+		if (resource === undefined || resource === null || typeof resource !== "object" || !WeakSetMethods.has(HOST_MADE, resource))
+			return undefined;
+		const instanceID = storeInstanceID(store[HOST_VIEW]?.flow ?? store);
+		const ambient = this.#ambientScopeFlow(instanceID, undefined);
+		if (ambient === undefined || this.#hostStart(instanceID) === true) return undefined;
+		this.#adopt(ambient);
+		return ambient;
 	}
 
 	/**
