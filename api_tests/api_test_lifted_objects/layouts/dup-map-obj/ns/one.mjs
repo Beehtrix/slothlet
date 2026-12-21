@@ -19,3 +19,6 @@
  */
 
 export const dup = new Map([["k", "v"]]);
+
+// The file's own export, kept where a test reads it: the build must never write into it.
+(globalThis.lifted_own ??= {})["dup-map-obj"] = dup;

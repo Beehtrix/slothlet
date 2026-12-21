@@ -38,3 +38,6 @@ export const nul = DATA.nul();
 export const undef = DATA.undef();
 export const fn = DATA.fn();
 export const secret = SHAPES.plain();
+
+// The file's own export, kept where a test reads it: the build must never write into it.
+(globalThis.lifted_own ??= {}).main_plain = plain;

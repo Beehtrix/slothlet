@@ -19,3 +19,6 @@
  */
 
 export const dup = { a: 1, x: 1 };
+
+// The file's own export, kept where a test reads it: the build must never write into it.
+(globalThis.lifted_own ??= {})["dup-obj-fn"] = dup;

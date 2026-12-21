@@ -31,9 +31,9 @@
 import { describe, it, expect, afterEach, beforeAll, afterAll } from "vitest";
 import { types } from "node:util";
 import { resolve, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import slothlet from "@cldmv/slothlet";
 import { probe, attempt } from "../../../../api_tests/api_test_lifted_objects/lib/probe.mjs";
+import { SHAPES } from "../../../../api_tests/api_test_lifted_objects/lib/shapes.mjs";
 
 const FIX = resolve("api_tests/api_test_lifted_objects");
 const OBJECTS = ["plain", "nested", "arr", "inst", "instPrivate", "getterObj", "frozen", "nullProto", "ownProxy"];
@@ -43,6 +43,22 @@ const FIELDS = Object.keys(probe({}));
 const WHO_FIELDS = ["who", "nestedWho"];
 const PAIR_FIELDS = FIELDS.filter((field) => !WHO_FIELDS.includes(field));
 const setups = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));
+const setupsByPermissions = setups.flatMap((setup) => ["off", "on"].map((perm) => ({ ...setup, perm })));
+// The option a row's permissions setting stands for.
+const permissionsOf = (perm) => (perm === "on" ? { permissions: { mode: "on", policy: "allow", rules: [] } } : {});
+
+/**
+ * The export a fixture file keeps for the test, as the file itself evaluated it: slothlet loads each file as an instance of
+ * its own, so importing the file from the test gives another copy that a write through the api never reaches.
+ * @param {string} key - The name the file keeps its export under.
+ * @returns {*} The file's own export.
+ */
+const ownExport = (key) => globalThis.lifted_own?.[key];
+
+/** Forget what the fixture files kept, so a row reads only what the instance it built evaluated. */
+const forgetOwn = () => {
+	delete globalThis.lifted_own;
+};
 
 /**
  * The same answers with the path of a node written without the folder it sits in.
@@ -517,50 +533,185 @@ describe.each(setups)("a :read rule reaches a lifted object as it reaches the re
 	});
 });
 
+/** An object answer, as the rows summarize one. */
+const objectAnswer = (value, json = JSON.stringify(value)) => ({
+	type: "object",
+	ctor: "Object",
+	json,
+	call: null,
+	keys: Object.keys(value).sort()
+});
+const TEXT = { type: "string", ctor: "String", json: '"text"', call: null, keys: ["0", "1", "2", "3"] };
+const functionAnswer = (keys) => ({ type: "function", ctor: "Function", json: "undefined", call: "f", keys });
+const MAP = { type: "object", ctor: "Map", json: "{}", call: null, keys: [] };
+const arrayAnswer = (items) => ({
+	type: "object",
+	ctor: "Array",
+	json: JSON.stringify(items),
+	call: null,
+	keys: items.map((_, i) => `${i}`)
+});
+const REFUSED = "COLLISION_ERROR";
+
+// What each pair answers per collision mode, written out. The first file loads first: it keeps the slot under merge, skip and
+// warn (warn merges as merge does), the second takes it under merge-replace and replace, and `error` refuses the build. A
+// value that stays a value (a string, a Map, a function) takes no members from the other file in a merge.
 const DUPS = [
-	["dup-obj-obj", "object, then object", { a: 1, x: 1 }],
-	["dup-obj-str", "object, then string", { a: 1, x: 1 }],
-	["dup-str-obj", "string, then object", "text"],
-	["dup-obj-fn", "object, then function", { a: 1, x: 1 }],
-	["dup-fn-str", "function, then string", null],
-	["dup-obj-map", "object, then Map", { a: 1, x: 1 }],
-	["dup-arr-arr", "array, then array", [1, 2]]
+	[
+		"dup-obj-obj",
+		"object, then object",
+		{ a: 1, x: 1 },
+		{
+			merge: objectAnswer({ a: 1, x: 1, y: 2 }),
+			"merge-replace": objectAnswer({ x: 1, a: 2, y: 2 }),
+			replace: objectAnswer({ a: 2, y: 2 }),
+			skip: objectAnswer({ a: 1, x: 1 }),
+			warn: objectAnswer({ a: 1, x: 1, y: 2 }),
+			error: REFUSED
+		}
+	],
+	[
+		"dup-obj-str",
+		"object, then string",
+		{ a: 1, x: 1 },
+		{
+			merge: objectAnswer({ a: 1, x: 1 }),
+			"merge-replace": TEXT,
+			replace: TEXT,
+			skip: objectAnswer({ a: 1, x: 1 }),
+			warn: objectAnswer({ a: 1, x: 1 }),
+			error: REFUSED
+		}
+	],
+	[
+		"dup-str-obj",
+		"string, then object",
+		"text",
+		{
+			merge: TEXT,
+			"merge-replace": objectAnswer({ a: 2, y: 2 }),
+			replace: objectAnswer({ a: 2, y: 2 }),
+			skip: TEXT,
+			warn: TEXT,
+			error: REFUSED
+		}
+	],
+	[
+		"dup-obj-fn",
+		"object, then function",
+		{ a: 1, x: 1 },
+		{
+			merge: functionAnswer(["a", "x"]),
+			"merge-replace": functionAnswer(["a", "x"]),
+			replace: functionAnswer([]),
+			skip: objectAnswer({ a: 1, x: 1 }),
+			warn: functionAnswer(["a", "x"]),
+			error: REFUSED
+		}
+	],
+	[
+		"dup-fn-str",
+		"function, then string",
+		null,
+		{
+			merge: functionAnswer([]),
+			"merge-replace": TEXT,
+			replace: TEXT,
+			skip: functionAnswer([]),
+			warn: functionAnswer([]),
+			error: REFUSED
+		}
+	],
+	[
+		"dup-obj-map",
+		"object, then Map",
+		{ a: 1, x: 1 },
+		{
+			merge: objectAnswer({ a: 1, x: 1 }),
+			"merge-replace": MAP,
+			replace: MAP,
+			skip: objectAnswer({ a: 1, x: 1 }),
+			warn: objectAnswer({ a: 1, x: 1 }),
+			error: REFUSED
+		}
+	],
+	[
+		"dup-arr-arr",
+		"array, then array",
+		[1, 2],
+		{
+			merge: arrayAnswer([1, 2]),
+			"merge-replace": arrayAnswer([1, 2]),
+			replace: arrayAnswer([3]),
+			skip: arrayAnswer([1, 2]),
+			warn: arrayAnswer([1, 2]),
+			error: REFUSED
+		}
+	]
 ];
 
-describe.each(setups)("two lifted files exporting one name answer as lazy does > $mode / $runtime", ({ mode, runtime }) => {
-	describe.each(["merge", "merge-replace", "replace", "skip", "warn", "error"])("collision mode %s", (collision) => {
-		it.each(DUPS)("%s (%s)", async (name, _note, original) => {
-			const answerOf = async (m) => {
+describe.each(setupsByPermissions)(
+	"two lifted files exporting one name answer as written out > $mode / $runtime / permissions $perm",
+	({ mode, runtime, perm }) => {
+		describe.each(["merge", "merge-replace", "replace", "skip", "warn", "error"])("collision mode %s", (collision) => {
+			it.each(DUPS)("%s (%s)", async (name, _note, original, answers) => {
+				forgetOwn();
+				let api = null;
+				let refused = null;
 				try {
-					const api = await slothlet({ base: join(FIX, "layouts", name), mode: m, runtime, silent: true, api: { collision } });
-					try {
-						await api.ns;
-						await api.ns.dup;
-						return { threw: null, dup: summary(api.ns.dup), keys: attempt(() => Object.keys(api.ns.dup ?? {}).sort()) };
-					} finally {
-						await api.shutdown();
-					}
+					api = await slothlet({
+						base: join(FIX, "layouts", name),
+						mode,
+						runtime,
+						silent: true,
+						...permissionsOf(perm),
+						api: { collision }
+					});
+					await api.ns;
+					await api.ns.dup;
 				} catch (error) {
-					return { threw: error?.code ?? error?.name ?? "threw" };
+					refused = error?.code ?? error?.name ?? "threw";
 				}
-			};
-			expect(normal(await answerOf(mode))).toBe(normal(await answerOf("lazy")));
-			// The first file's own export is never changed by the second.
-			const first = (await import(pathToFileURL(join(FIX, "layouts", name, "ns", "one.mjs")).href)).dup;
-			if (original !== null) expect(JSON.parse(JSON.stringify(first))).toEqual(original);
+				try {
+					const expected = answers[collision];
+					if (expected === REFUSED) {
+						expect(refused).toBe(REFUSED);
+					} else {
+						expect(refused).toBeNull();
+						const answer = summary(api.ns.dup);
+						expect({
+							type: answer.type,
+							ctor: answer.ctor,
+							json: answer.json,
+							call: answer.call,
+							keys: attempt(() => Object.keys(api.ns.dup ?? {}).sort())
+						}).toEqual(expected);
+					}
+					// The first file's own export, as the file evaluated it, is never changed by the second.
+					const first = ownExport(name);
+					expect(first).not.toBeUndefined();
+					if (typeof first === "function") {
+						expect([first(), Object.keys(first)]).toEqual(["f", []]);
+					} else expect(JSON.parse(JSON.stringify(first))).toEqual(original);
+				} finally {
+					await api?.shutdown?.();
+				}
+			});
 		});
-	});
-});
+	}
+);
 
 describe.each(setups)("a module's own exported object keeps its members after the build > $mode / $runtime", ({ mode, runtime }) => {
 	it("the object a lifted file exports still holds every member, and the api's node answers", async () => {
-		const mod = await import(pathToFileURL(join(FIX, "main", "ns", "one.mjs")).href);
-		const before = Object.keys(mod.plain).sort();
+		forgetOwn();
 		const api = await boot(mode, runtime);
 		try {
 			await api.ns.plain;
-			expect(Object.keys(mod.plain).sort()).toEqual(before);
-			expect(before.length).toBeGreaterThan(3);
+			// The object the file evaluated, read where the file kept it, still has every member a fresh one has.
+			const own = ownExport("main_plain");
+			expect(Object.keys(own).sort()).toEqual(Object.keys(SHAPES.plain()).sort());
+			expect(Object.keys(own).length).toBeGreaterThan(3);
+			expect(own.token).toBe("S");
 			expect(api.ns.plain.token).toBe("S");
 		} finally {
 			await api.shutdown();
@@ -733,16 +884,19 @@ describe.each(setups)(
 	"a lifted object is not the module's own object, as a default export is not > $mode / $runtime",
 	({ mode, runtime }) => {
 		it("`api.ns.plain === the exported object` is false for the lifted one and for the ordinary default export", async () => {
-			const mod = await import(pathToFileURL(join(FIX, "main", "ns", "one.mjs")).href);
-			const ordinaryMod = await import(pathToFileURL(join(FIX, "layouts", "ref", "ns", "s_plain.mjs")).href);
+			forgetOwn();
 			const lifted = await slothlet({ base: join(FIX, "main"), mode, runtime, silent: true });
 			const ordinary = await slothlet({ base: join(FIX, "layouts", "ref"), mode, runtime, silent: true });
 			try {
 				await lifted.ns.plain;
 				await ordinary.ns.s_plain;
 				// An eager build gives the node of the export, never the export itself; lazy answers as eager does here.
-				expect(lifted.ns.plain === mod.plain).toBe(false);
-				expect(ordinary.ns.s_plain === ordinaryMod.default).toBe(false);
+				const own = ownExport("main_plain");
+				const ordinaryOwn = ownExport("s_plain");
+				expect(own).toBeTypeOf("object");
+				expect(ordinaryOwn).toBeTypeOf("object");
+				expect(lifted.ns.plain === own).toBe(false);
+				expect(ordinary.ns.s_plain === ordinaryOwn).toBe(false);
 			} finally {
 				await lifted.shutdown();
 				await ordinary.shutdown();
@@ -770,18 +924,44 @@ describe.each(setups)(
 	"two lifted files exporting one name with a getter keep the first, and the load does not fail > $mode / $runtime",
 	({ mode, runtime }) => {
 		it("the first file's accessor answers, and its own field is untouched", async () => {
+			forgetOwn();
 			const api = await slothlet({ base: join(FIX, "layouts", "dup-getter"), mode, runtime, silent: true });
 			try {
 				const acc = await api.h.acc;
 				expect(acc.v).toBe(0);
-				const mod = await import(pathToFileURL(join(FIX, "layouts", "dup-getter", "h", "a.mjs")).href);
-				expect(mod.acc._v).toBe(0);
+				expect(ownExport("dup-getter")._v).toBe(0);
 			} finally {
 				await api.shutdown();
 			}
 		});
 	}
 );
+
+/**
+ * What a build of the two same-name getter files under the `error` collision mode throws, `null` when it does not.
+ * Eager refuses at the build; lazy defers the collision to the load of the folder, so the await is where it surfaces there.
+ * @param {{ mode: string, runtime: string, perm: string }} setup - The setup to build with.
+ * @returns {Promise<string|null>} The error's code.
+ */
+const refusedBuild = async ({ mode, runtime, perm }) => {
+	let api = null;
+	try {
+		api = await slothlet({
+			base: join(FIX, "layouts", "dup-getter"),
+			mode,
+			runtime,
+			silent: true,
+			...permissionsOf(perm),
+			api: { collision: "error" }
+		});
+		await api.h;
+		return null;
+	} catch (error) {
+		return error?.code ?? error?.name ?? "threw";
+	} finally {
+		await api?.shutdown?.();
+	}
+};
 
 describe.each(setups)(
 	"a getter in a lifted-name collision reads as plain JS answers, with permissions on > $mode / $runtime",
@@ -812,6 +992,10 @@ describe.each(setups)(
 				await api.shutdown();
 			}
 		});
+
+		it("collision mode error refuses the build as COLLISION_ERROR", async () => {
+			expect(await refusedBuild({ mode, runtime, perm: "on" })).toBe("COLLISION_ERROR");
+		});
 	}
 );
 
@@ -841,12 +1025,16 @@ describe.each(setups)(
 				await api?.shutdown?.();
 			}
 		});
+
+		it("collision mode error refuses the build as COLLISION_ERROR", async () => {
+			expect(await refusedBuild({ mode, runtime, perm: "off" })).toBe("COLLISION_ERROR");
+		});
 	}
 );
 
-describe.each(setups)(
-	"two lifted files exporting one name where the first stays a value answer as the documented rule says > $mode / $runtime",
-	({ mode, runtime }) => {
+describe.each(setupsByPermissions)(
+	"two lifted files exporting one name where the first stays a value answer as the documented rule says > $mode / $runtime / permissions $perm",
+	({ mode, runtime, perm }) => {
 		// The answers are written out per pair and mode: the first loaded keeps the slot under merge, skip and warn, the
 		// second takes it under merge-replace and replace, and `error` refuses the build with COLLISION_ERROR. A value that
 		// stays a value (a `Map`, `null`) holds no members to merge, so the first file's export is never written into.
@@ -862,10 +1050,18 @@ describe.each(setups)(
 				["warn", "first"],
 				["error", "refused"]
 			])("collision mode %s: %s wins", async (collision, winner) => {
+				forgetOwn();
 				let api = null;
 				let refused = null;
 				try {
-					api = await slothlet({ base: join(FIX, "layouts", name), mode, runtime, silent: true, api: { collision } });
+					api = await slothlet({
+						base: join(FIX, "layouts", name),
+						mode,
+						runtime,
+						silent: true,
+						...permissionsOf(perm),
+						api: { collision }
+					});
 					await api.ns;
 				} catch (error) {
 					refused = error?.code ?? error?.name ?? "threw";
@@ -886,8 +1082,9 @@ describe.each(setups)(
 							expect(Object.keys(dup).sort()).toEqual([]);
 						} else expect(dup).toBeNull();
 					} else expect(Object.keys(dup).sort()).toEqual(["b", "y"]);
-					// The first file's own export is never changed by the second.
-					const first = (await import(pathToFileURL(join(FIX, "layouts", name, "ns", "one.mjs")).href)).dup;
+					// The first file's own export, as the file evaluated it, is never changed by the second.
+					const first = ownExport(name);
+					expect(name in globalThis.lifted_own).toBe(true);
 					if (name === "dup-map-obj") {
 						expect(first).toBeInstanceOf(Map);
 						expect([...first.keys()]).toEqual(["k"]);

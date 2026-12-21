@@ -24,3 +24,6 @@ export const acc = {
 		return this._v;
 	}
 };
+
+// The file's own export, kept where a test reads it: the build must never write into it.
+(globalThis.lifted_own ??= {})["dup-getter"] = acc;

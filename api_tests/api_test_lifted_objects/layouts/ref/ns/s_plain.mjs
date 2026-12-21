@@ -20,4 +20,9 @@
 
 import { SHAPES } from "../../../lib/shapes-ref.mjs";
 
-export default SHAPES.plain();
+const own = SHAPES.plain();
+
+// The file's own export, kept where a test reads it: the build must never write into it.
+(globalThis.lifted_own ??= {}).s_plain = own;
+
+export default own;
