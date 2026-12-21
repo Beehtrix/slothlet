@@ -2,12 +2,12 @@
  *
  *	@Project: @cldmv/slothlet
  *	@Filename: api_tests/api_test_run_json_walk/api/user/user.mjs
- *	@Date: 2026-12-14T00:00:00-0800
+ *	@Date: 2026-12-13T20:11:54-08:00 (1797221514)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T00:00:00-0800
+ *	@Last modified time: 2026-12-20T05:06:45-08:00 (1797772005)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
