@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T10:16:30-08:00 (1797790590)
+ *	@Last modified time: 2026-12-20T14:58:34-08:00 (1797807514)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1558,7 +1558,9 @@ function hostRunDefiner(slothlet, unaccounted = false, resolved = null, held = r
 	// Code of a file several running instances hold, with nothing naming which of them is running, or code at a file of
 	// theirs running in a script that is not the file's: it names some module's file, so it is not run as the host's.
 	if (definer?.shared || definer?.foreign) {
-		// Nothing says which module's code it is, on either runtime: it is refused, not run as the host.
+		// Nothing says which module's code it is, on either runtime: a leaf a rule could refuse some module through is
+		// not run for it as the host's. A leaf no rule could refuse anyone through never reads this far — its call is
+		// allowed without the read (see callerCouldBeRefused) — so shared or foreign code calling it is allowed too.
 		throw new SlothletError("PERMISSION_DENIED", { caller: null, target: segmentsOf("self") });
 	}
 	const leaf = definer?.wrapper;
@@ -1973,10 +1975,7 @@ function enforcePermission(wrapper, callArgs, promote = false, kept = null, reso
 	// allowed via the trusted-root marker (see resolveEnforcedCaller). A call no rule can refuse any module does not ask
 	// by its frames who made a call no flow names a caller for: whoever it was, it is allowed.
 	const told = callerCouldBeRefused(wrapper, permissionManager, targetPath, callArgs, thisArg, kept, preResolved);
-	let decision = resolveEnforcedCaller(wrapper, undefined, kept, preResolved, told);
-	// A call that would be refused for want of a caller is asked once more as every other call is, so the answer is the one the
-	// frames give.
-	if (!told && decision.verdict === "deny") decision = resolveEnforcedCaller(wrapper, undefined, kept, preResolved, true);
+	const decision = resolveEnforcedCaller(wrapper, undefined, kept, preResolved, told);
 	// The caller identity this gate resolved, for the call to enter with: re-reading it would walk the stack
 	// again, and after a deferred gate the stack no longer holds the caller at all.
 	if (resolved && decision.identity) {
