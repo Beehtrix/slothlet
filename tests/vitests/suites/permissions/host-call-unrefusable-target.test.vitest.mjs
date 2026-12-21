@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T13:08:00-08:00 (1797800880)
+ *	@Last modified time: 2026-12-20T14:58:34-08:00 (1797807514)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -391,11 +391,15 @@ describe.each(RUNTIMES)("a module's raw function, called by the host > %s", (run
 		expect(free).toBe(read);
 	});
 
-	it("metadata.caller() in the leaf's synchronous part and after an await answers as it does when the rules read the stack", async () => {
+	it("metadata.caller() in the leaf's synchronous part and after an await answers as the runtime names it", async () => {
 		await fresh({ policy: "allow" });
 		const [sync, syncRead] = await both("who", (call) => call());
 		const [later, laterRead] = await both("after", (call) => call());
-		expect([sync, later]).toEqual([syncRead, laterRead]);
+		// A raw function of a module the host calls is named by no call: on the async runtime the leaf reads null
+		// wherever it asks, with or without the read (the reading target gives null too); the live runtime names the
+		// module's function.
+		const expected = runtime === "async" ? null : "guest.run";
+		expect([sync, syncRead, later, laterRead]).toEqual([expected, expected, expected, expected]);
 	});
 
 	it("a hook on the leaf sees the same caller as it does when the rules read the stack", async () => {
