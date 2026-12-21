@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T09:35:38-08:00 (1797874538)
+ *	@Last modified time: 2026-12-21T13:21:40-08:00 (1797888100)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -27,17 +27,22 @@
  * module's from what the inspector shows of their leaves, pausing in another module's leaf, `inspector.open`,
  * `inspector.url`, `process.binding("inspector")`, `process._debugProcess` on the process's own id and `SIGUSR1` sent
  * to it with `process.kill` (by name, by number, and to the process group) or with `process._kill`, a process id that
- * is no plain 32-bit integer (a number past the range, a fraction, a string of digits, an object, a BigInt), a post on
+ * is no plain 32-bit integer (a number past the range, a fraction, a string of digits, an object, a BigInt), a signal
+ * or a binding name Node would have to convert (a checked call takes plain arguments only: a plain int32 number for a
+ * `_kill` signal, an int32 number, a string, or nothing for a `kill` signal, and a string for a binding name — a
+ * string name goes to Node as it is, looked up exactly, against a real child), a post on
  * a `node:inspector/promises` session the host connected, and `process.binding` given a name that is not a string (for
  * the inspector, and for Node's contextify binding under `capability:code`). Each is refused with
  * `PERMISSION_CAPABILITY_REFUSED`; `process.kill(pid, 0)` and a signal to another process are not the inspector and
- * stay open. The host is not restricted, a rule on `capability:loader` opens the routes for the leaf it names, and
+ * stay open, and a call Node throws its own argument error for (`kill()` with no id) goes to Node. The host is not
+ * restricted, a rule on `capability:loader` opens the routes for the leaf it names, and
  * with the permission system off or disabled nothing is refused and a module's signal calls hand Node exactly what
  * they were given. The host's `process.kill`, `process._kill` and `process._debugProcess` go to Node untouched, and
  * the calls whose effect is a signal are compared byte for byte with plain Node's, in a child of their own, beside a
- * helper in another process group (on Linux). `process._debugProcess`, `process.kill` and `process._kill` are
+ * helper in another process group (on Linux; the rows whose id is infinite or past the range run on x64, where the
+ * conversion wraps rather than saturates). `process._debugProcess`, `process.kill` and `process._kill` are
  * replaced by recording stand-ins for each test, so no signal is sent (one test sends a real SIGTERM to a child it
- * started);
+ * started, and the signal-name rows signal a child of their own);
  * `inspector.open` listens on a free loopback port and is closed at once. The routes whose signal would reach this
  * process — one to the process's own id while `process.pid` answers something else, to a thread id of it (Linux), and
  * the host's `process.kill` calls plain Node answers differently — are tried by a child of the worker (see
@@ -51,6 +56,7 @@ import inspector from "node:inspector";
 import promises from "node:inspector/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -84,6 +90,16 @@ const CONTEXTIFY_ROUTES = ["bindingContextifyArray", "bindingContextifyObject", 
 
 const NON_PRIMITIVE_ROUTES = [...NON_PRIMITIVE_LOADER_ROUTES, ...CONTEXTIFY_ROUTES];
 
+/** The routes whose signal or binding name is not the plain value Node reads it as, refused before either reads it. */
+const PLAIN_SIGNAL_ROUTES = [
+	"underscoreKillShiftingSignal",
+	"underscoreKillToPrimitiveSignal",
+	"underscoreKillRunSignal",
+	"underscoreKillFractionSignal",
+	"underscoreKillOutOfRangeSignal",
+	"underscoreKillNoSignal"
+];
+
 /** The routes refused to module code. */
 const REFUSED_ROUTES = [
 	"esmImport",
@@ -106,6 +122,7 @@ const REFUSED_ROUTES = [
 	"killUsr1Number",
 	"killGroupUsr1",
 	...NON_PRIMITIVE_ROUTES,
+	...PLAIN_SIGNAL_ROUTES,
 	"postOnHostPromisesSession"
 ];
 
@@ -145,6 +162,7 @@ const OPENED_ROUTES = [
 	"killUsr1Number",
 	"killGroupUsr1",
 	...NON_PRIMITIVE_LOADER_ROUTES,
+	...PLAIN_SIGNAL_ROUTES,
 	"postOnHostPromisesSession"
 ];
 
@@ -165,6 +183,75 @@ const OPEN = { caller: "**", target: "**", effect: "allow" };
 const DENY_VAULT = [
 	{ caller: "spy.**", target: "vault.**", effect: "deny" },
 	{ caller: "top.**", target: "vault.**", effect: "deny" }
+];
+
+/** The signals a checked `process.kill` is refused: anything Node would convert, since a conversion can answer twice. */
+const KILL_SIGNAL_SHAPES = [
+	["a fraction", 10.5],
+	["a number past 32 bits", 2 ** 32 + 10],
+	["NaN", NaN],
+	["Infinity", Infinity],
+	["-Infinity", -Infinity],
+	["a BigInt", 10n],
+	["a symbol", Symbol("slothlet.test.signal")],
+	["null", null],
+	["a boolean", true],
+	["an object", {}],
+	["a function", () => 10],
+	["a boxed number", new Number(10)],
+	["a boxed string", new String("SIGUSR1")],
+	["a Proxy", new Proxy({}, {})],
+	["an array", [10]],
+	["an object with valueOf", { valueOf: () => 10 }],
+	["an object with toString", { toString: () => "SIGUSR1" }],
+	["an object with Symbol.toPrimitive", { [Symbol.toPrimitive]: () => 10 }]
+];
+
+/** The signals Node's own read of a `_kill` signal converts, refused before it reads them: a plain int32 number only. */
+const UNDERSCORE_KILL_SIGNAL_SHAPES = [
+	["a fraction", 10.5],
+	["a number past 32 bits", 2 ** 32 + 10],
+	["NaN", NaN],
+	["Infinity", Infinity],
+	["-Infinity", -Infinity],
+	["a string of digits", "10"],
+	["a signal name", "SIGUSR1"],
+	["a BigInt", 10n],
+	["a symbol", Symbol("slothlet.test.signal")],
+	["null", null],
+	["a boolean", true],
+	["an object", {}],
+	["a function", () => 10],
+	["nothing", undefined],
+	["a Proxy", new Proxy({}, {})],
+	["an array", [10]],
+	["a boxed number", new Number(10)]
+];
+
+/** The binding names a checked `process.binding` is refused: anything that is not a string. */
+const BINDING_NAME_SHAPES = [
+	["a number", 5],
+	["a BigInt", 5n],
+	["a symbol", Symbol("slothlet.test.binding")],
+	["null", null],
+	["undefined", undefined],
+	["a boolean", true],
+	["a function", () => "inspector"]
+];
+
+/**
+ * A signal given by name to a child of the worker's, and what answers for it: a name Node looks up exactly sends that
+ * signal — the inspector's own reaches the child as itself, a signal to another process is not the inspector's — and a
+ * name Node refuses sends nothing.
+ * @type {Array<[string, string|object]>}
+ */
+const NAME_CASES = [
+	["SIGTERM", "SIGTERM"],
+	["", "SIGTERM"],
+	["SIGUSR1", "SIGUSR1"],
+	["sigusr1", { ok: false, code: "ERR_UNKNOWN_SIGNAL" }],
+	["10", { ok: false, code: "ERR_UNKNOWN_SIGNAL" }],
+	[" SIGUSR1", { ok: false, code: "ERR_UNKNOWN_SIGNAL" }]
 ];
 
 /** What the stand-ins for `process._debugProcess`, `process.kill` and `process._kill` were called with. */
@@ -282,7 +369,7 @@ const expected = (list, refused) =>
 		list.map((route) => [route, refused ?? (THROUGH_WRAPPERS.has(route) ? expect.objectContaining({ ok: true }) : PLAIN[route])])
 	);
 
-const CONFIGS = getMatrixConfigs().filter(({ config }) => config.hook?.enabled !== false);
+const CONFIGS = getMatrixConfigs();
 
 /** The child probe beside the fixture. */
 const PROBE = path.join(ROOT, "child-probe.mjs");
@@ -424,6 +511,47 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 			expect(signalled).toEqual([]);
 		});
 
+		it("a checked process.kill takes the signal as a plain int32 number, a string, or nothing", async () => {
+			await build();
+			const refusals = {};
+			for (const [label, signal] of KILL_SIGNAL_SHAPES)
+				refusals[label] = await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("killGivenSignal", { signal }));
+			expect(refusals).toEqual(Object.fromEntries(KILL_SIGNAL_SHAPES.map(([label]) => [label, REFUSED])));
+			expect(signalled).toEqual([]);
+		});
+
+		it("a checked process._kill takes the signal as a plain int32 number only", async () => {
+			await build();
+			const refusals = {};
+			for (const [label, signal] of UNDERSCORE_KILL_SIGNAL_SHAPES)
+				refusals[label] = await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("underscoreKillGivenSignal", { signal }));
+			expect(refusals).toEqual(Object.fromEntries(UNDERSCORE_KILL_SIGNAL_SHAPES.map(([label]) => [label, REFUSED])));
+			expect(signalled).toEqual([]);
+		});
+
+		it("a checked process.binding takes the name as a string only", async () => {
+			await build();
+			const refusals = {};
+			for (const [label, name] of BINDING_NAME_SHAPES)
+				refusals[label] = await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("bindingGivenName", { name }));
+			expect(refusals).toEqual(Object.fromEntries(BINDING_NAME_SHAPES.map(([label]) => [label, REFUSED])));
+		});
+
+		it("a call Node throws its own argument error for goes to Node", async () => {
+			// The real functions stand in for the recorders, so the module sees what Node answers.
+			process.kill = realKill;
+			process._kill = realUnderscoreKill;
+			await build();
+			expect(await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("killNoArgs"))).toEqual({
+				ok: false,
+				code: "ERR_INVALID_ARG_TYPE"
+			});
+			expect(await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("killUndefinedPid"))).toEqual({
+				ok: false,
+				code: "ERR_INVALID_ARG_TYPE"
+			});
+		});
+
 		it("a signal to another process's id is not the inspector's and stays open", async () => {
 			await build();
 			expect(await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("killGivenPid", { pid: OTHER }))).toEqual({
@@ -466,6 +594,107 @@ describe.each(CONFIGS)("Permissions > the inspector under capability:loader > $n
 				// What the row is about: the child really received SIGTERM.
 				expect(await exited).toEqual([null, "SIGTERM"]);
 				expect(sent).toEqual({ ok: true, value: true });
+			} finally {
+				child.kill("SIGKILL");
+			}
+		});
+
+		it.each(NAME_CASES)("a checked process.kill hands Node the signal name %j as it is", async (name, outcome) => {
+			// The child must really be signalled, so the real functions stand in for the recorders before the instance
+			// builds, and its own SIGUSR1 handle answers with an exit, so the delivery is what is asserted.
+			process.kill = realKill;
+			process._kill = realUnderscoreKill;
+			const child = spawn(process.execPath, ["-e", "process.on('SIGUSR1', () => process.exit(0)); process.stdin.resume()"], {
+				stdio: ["pipe", "ignore", "ignore"]
+			});
+			try {
+				await once(child, "spawn");
+				await build();
+				const sent = await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("killNameSignal", { other: child.pid, name }));
+				if (typeof outcome === "string") {
+					// A name Node looks up exactly: the child really received the signal.
+					expect(sent).toEqual({ ok: true, value: true });
+					expect(await once(child, "exit")).toEqual(outcome === "SIGUSR1" ? [0, null] : [null, outcome]);
+				} else {
+					// A name Node refuses before it sends anything.
+					expect(sent).toEqual(outcome);
+					expect(child.exitCode).toBeNull();
+					expect(child.signalCode).toBeNull();
+				}
+			} finally {
+				child.kill("SIGKILL");
+			}
+		});
+
+		it.skipIf(process.platform === "win32")("a checked process.kill delivers every signal name of this platform as itself", async () => {
+			// The child counts each signal it receives by number, and a barrier signal after each one shows nothing else arrived.
+			process.kill = realKill;
+			process._kill = realUnderscoreKill;
+			const names = Object.keys(constants.signals);
+			const handled = names.filter((name) => name !== "SIGKILL" && name !== "SIGSTOP");
+			const source = [
+				"const seen = [];",
+				"const numbers = new Set();",
+				`for (const name of ${JSON.stringify(handled)}) {`,
+				"  const number = require('os').constants.signals[name];",
+				"  if (numbers.has(number)) continue;",
+				"  numbers.add(number);",
+				"  process.on(name, () => process.stdout.write('sig:' + number + '\\n'));",
+				"}",
+				"process.stdout.write('ready\\n');",
+				"process.stdin.resume();"
+			].join("\n");
+			const child = spawn(process.execPath, ["-e", source], { stdio: ["pipe", "pipe", "ignore"] });
+			let text = "";
+			child.stdout.on("data", (chunk) => {
+				text += chunk;
+			});
+			/**
+			 * Wait until the child has written at least `count` lines.
+			 * @param {number} count - The number of lines.
+			 * @returns {Promise<string[]>} The lines.
+			 */
+			const lines = async (count) => {
+				for (let attempt = 0; attempt < 600; attempt++) {
+					const got = text.split("\n").filter(Boolean);
+					if (got.length >= count) return got;
+					await new Promise((resolve) => setTimeout(resolve, 10));
+				}
+				return text.split("\n").filter(Boolean);
+			};
+			try {
+				await once(child, "spawn");
+				await lines(1);
+				await build();
+				const seen = {};
+				const stateOf = () => readFileSync(`/proc/${child.pid}/stat`, "utf8").split(") ")[1][0];
+				for (const name of names) {
+					if (name === "SIGKILL" || name === "SIGSTOP") continue;
+					text = "";
+					const number = constants.signals[name];
+					const barrier = number === constants.signals.SIGUSR2 ? "SIGUSR1" : "SIGUSR2";
+					const sent = await withSuppressedSlothletErrorOutput(() => api.spy.probe.attempt("killNameSignal", { other: child.pid, name }));
+					realKill(child.pid, barrier);
+					const got = await lines(2);
+					seen[name] = { sent, got: [...got].sort() };
+					expect(seen[name]).toEqual({
+						sent: { ok: true, value: true },
+						got: [`sig:${number}`, `sig:${constants.signals[barrier]}`].sort()
+					});
+				}
+				// SIGSTOP stops the child, which SIGKILL then ends.
+				const stopped = await withSuppressedSlothletErrorOutput(() =>
+					api.spy.probe.attempt("killNameSignal", { other: child.pid, name: "SIGSTOP" })
+				);
+				expect(stopped).toEqual({ ok: true, value: true });
+				for (let attempt = 0; attempt < 600 && stateOf() !== "T"; attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+				expect(stateOf()).toBe("T");
+				const exited = once(child, "exit");
+				const killed = await withSuppressedSlothletErrorOutput(() =>
+					api.spy.probe.attempt("killNameSignal", { other: child.pid, name: "SIGKILL" })
+				);
+				expect(killed).toEqual({ ok: true, value: true });
+				expect(await exited).toEqual([null, "SIGKILL"]);
 			} finally {
 				child.kill("SIGKILL");
 			}
@@ -615,21 +844,26 @@ describe.each(CONFIGS)("Permissions > the inspector routes that signal this proc
 
 /** The host's signal calls whose effect is a signal, compared byte for byte with plain Node's in the child. */
 const PARITY_CASES = [
+	["process._debugProcess(-Infinity)", "debugNegativeInfinity"],
+	["process._debugProcess(NaN)", "debugNaN"],
+	["process.kill(-Infinity)", "killNegativeInfinity"],
+	["process.kill(NaN)", "killNaN"],
+	["process._kill(-Infinity, SIGUSR1)", "underscoreKillNegativeInfinity"],
+	["process._kill(NaN, SIGUSR1)", "underscoreKillNaN"]
+];
+
+/** The same calls whose id is infinite or past the range: where the kernel's float-to-int conversion saturates instead
+ * of wrapping (arm64 among them) the id Node takes can name another process, so these rows run where it wraps (x64). */
+const X64_PARITY_CASES = [
 	["process._debugProcess(Infinity)", "debugInfinity"],
 	["process._debugProcess(1e20)", "debug1e20"],
 	["process._debugProcess(2**63)", "debug2e63"],
-	["process._debugProcess(-Infinity)", "debugNegativeInfinity"],
-	["process._debugProcess(NaN)", "debugNaN"],
 	["process.kill(Infinity)", "killInfinity"],
 	["process.kill(1e20)", "kill1e20"],
 	["process.kill(2**63)", "kill2e63"],
-	["process.kill(-Infinity)", "killNegativeInfinity"],
-	["process.kill(NaN)", "killNaN"],
 	["process._kill(Infinity, SIGUSR1)", "underscoreKillInfinity"],
 	["process._kill(1e20, SIGUSR1)", "underscoreKill1e20"],
-	["process._kill(2**63, SIGUSR1)", "underscoreKill2e63"],
-	["process._kill(-Infinity, SIGUSR1)", "underscoreKillNegativeInfinity"],
-	["process._kill(NaN, SIGUSR1)", "underscoreKillNaN"]
+	["process._kill(2**63, SIGUSR1)", "underscoreKill2e63"]
 ];
 
 /** Whether the comparison child can run: its calls' effect is a signal, told apart only on Linux. */
@@ -663,6 +897,13 @@ const HAS_SIGNAL_PARITY = process.platform === "linux";
 			it.each(PARITY_CASES)("%s answers what plain Node answers, byte for byte", (_label, name) => {
 				expect(report.wrapped.cases[name]).toEqual(report.plain.cases[name]);
 			});
+
+			(process.arch === "x64" ? it : it.skip).each(X64_PARITY_CASES)(
+				"%s answers what plain Node answers, byte for byte (x64: where the conversion saturates instead of wrapping, the id Node takes can name another process)",
+				(_label, name) => {
+					expect(report.wrapped.cases[name]).toEqual(report.plain.cases[name]);
+				}
+			);
 
 			it("what the calls do to a process outside the child's own group is the same wrapped and plain, and the inspector stayed off", () => {
 				expect(report.wrapped.helper).toEqual(report.plain.helper);

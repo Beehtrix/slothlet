@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T09:26:43-08:00 (1797874003)
+ *	@Last modified time: 2026-12-21T13:13:49-08:00 (1797887629)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -56,6 +56,13 @@ const ROUTES = [
 	"underscoreKillPidRedefined",
 	"debugProcessPidRedefined",
 	"killGlobalReplaced",
+	"underscoreKillShiftingSignal",
+	"underscoreKillToPrimitiveSignal",
+	"underscoreKillRunSignal",
+	"underscoreKillFractionSignal",
+	"underscoreKillOutOfRangeSignal",
+	"underscoreKillNoSignal",
+	"bindingShiftingName",
 	...(process.platform === "linux" || process.platform === "android"
 		? [
 				"killThreadSelf",
@@ -106,24 +113,31 @@ const KILL_CASES = {
 	}
 };
 
-/** The host's signal calls whose effect is a signal, each made beside plain Node's own, in this child. */
-const PARITY_CASES = {
-	debugInfinity: { fn: "_debugProcess", args: () => [Infinity] },
-	debug1e20: { fn: "_debugProcess", args: () => [1e20] },
-	debug2e63: { fn: "_debugProcess", args: () => [2 ** 63] },
-	debugNegativeInfinity: { fn: "_debugProcess", args: () => [-Infinity] },
-	debugNaN: { fn: "_debugProcess", args: () => [NaN] },
-	killInfinity: { fn: "kill", args: () => [Infinity] },
-	kill1e20: { fn: "kill", args: () => [1e20] },
-	kill2e63: { fn: "kill", args: () => [2 ** 63] },
-	killNegativeInfinity: { fn: "kill", args: () => [-Infinity] },
-	killNaN: { fn: "kill", args: () => [NaN] },
-	underscoreKillInfinity: { fn: "_kill", args: () => [Infinity, plain.signal] },
-	underscoreKill1e20: { fn: "_kill", args: () => [1e20, plain.signal] },
-	underscoreKill2e63: { fn: "_kill", args: () => [2 ** 63, plain.signal] },
-	underscoreKillNegativeInfinity: { fn: "_kill", args: () => [-Infinity, plain.signal] },
-	underscoreKillNaN: { fn: "_kill", args: () => [NaN, plain.signal] }
-};
+/**
+ * The host's signal calls whose effect is a signal, each made beside plain Node's own, in this child. The ones whose id
+ * is infinite or past the range run where the kernel's float-to-int conversion wraps (x64): where it saturates instead
+ * (arm64 among them) the id Node takes can name another process, and the call is not made here.
+ * @type {Record<string, {fn: string, args: function(): Array<*>}>}
+ */
+const PARITY_CASES = Object.fromEntries(
+	Object.entries({
+		debugInfinity: { fn: "_debugProcess", args: () => [Infinity] },
+		debug1e20: { fn: "_debugProcess", args: () => [1e20] },
+		debug2e63: { fn: "_debugProcess", args: () => [2 ** 63] },
+		debugNegativeInfinity: { fn: "_debugProcess", args: () => [-Infinity] },
+		debugNaN: { fn: "_debugProcess", args: () => [NaN] },
+		killInfinity: { fn: "kill", args: () => [Infinity] },
+		kill1e20: { fn: "kill", args: () => [1e20] },
+		kill2e63: { fn: "kill", args: () => [2 ** 63] },
+		killNegativeInfinity: { fn: "kill", args: () => [-Infinity] },
+		killNaN: { fn: "kill", args: () => [NaN] },
+		underscoreKillInfinity: { fn: "_kill", args: () => [Infinity, plain.signal] },
+		underscoreKill1e20: { fn: "_kill", args: () => [1e20, plain.signal] },
+		underscoreKill2e63: { fn: "_kill", args: () => [2 ** 63, plain.signal] },
+		underscoreKillNegativeInfinity: { fn: "_kill", args: () => [-Infinity, plain.signal] },
+		underscoreKillNaN: { fn: "_kill", args: () => [NaN, plain.signal] }
+	}).filter(([name]) => process.arch === "x64" || !/^(debug|kill|underscoreKill)(Infinity|1e20|2e63)$/.test(name))
+);
 
 const OPEN = { caller: "**", target: "**", effect: "allow" };
 const DENY_VAULT = [
@@ -132,16 +146,17 @@ const DENY_VAULT = [
 ];
 
 /**
- * What one call answered: its value, or the code (or name) of what it threw.
+ * What one call answered, with the message of what it threw: the value, or the code (or name) and message of what it
+ * threw, so the comparison with plain Node's own answer covers the message too.
  * @param {function(): *} run - The call.
- * @returns {{ok: boolean, value?: *, code?: string}} The outcome.
+ * @returns {{ok: boolean, value?: *, code?: string, message?: string}} The outcome.
  * @private
  */
-function answered(run) {
+function answeredWithMessage(run) {
 	try {
 		return { ok: true, value: run() };
 	} catch (error) {
-		return { ok: false, code: error?.code ?? error?.name ?? String(error) };
+		return { ok: false, code: error?.code ?? error?.name ?? String(error), message: error?.message ?? "" };
 	}
 }
 
@@ -179,7 +194,10 @@ if (debug === undefined) {
 	out.strays = strays;
 	out.inspectorOn = typeof inspector.url() !== "undefined";
 	for (const [name, make] of Object.entries(KILL_CASES))
-		out.kill[name] = { plain: answered(() => plain.kill(...make())), wrapped: answered(() => process.kill(...make())) };
+		out.kill[name] = {
+			plain: answeredWithMessage(() => plain.kill(...make())),
+			wrapped: answeredWithMessage(() => process.kill(...make()))
+		};
 } else if (debug === "parity") {
 	// The host's calls whose effect is a signal, each made beside plain Node's own: once through the functions
 	// captured before slothlet loaded and once through the wrappers, each side with a helper of its own in another

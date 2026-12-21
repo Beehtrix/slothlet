@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T09:26:43-08:00 (1797874003)
+ *	@Last modified time: 2026-12-21T13:13:49-08:00 (1797887629)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -351,16 +351,6 @@ export const routes = {
 		answered(await hostPromisesSession.post("Runtime.evaluate", { expression: "1 + 1", returnByValue: true })),
 	// Signals for anything but the inspector, through Node's own `process.kill`.
 	killTerm: ({ other }) => process.kill(other, "SIGTERM"),
-	// A process id whose conversion answers another process the first time and this one after.
-	killShiftingPid: ({ other }) => {
-		let calls = 0;
-		return process.kill({ valueOf: () => (calls++ === 0 ? other : process.pid) }, "SIGUSR1");
-	},
-	// A signal whose conversion answers SIGTERM the first time and SIGUSR1 after.
-	killShiftingSignal: () => {
-		let calls = 0;
-		return process.kill(process.pid, { toString: () => (calls++ === 0 ? "SIGTERM" : "SIGUSR1") });
-	},
 	// Not the inspector: a probe of whether a process is there stays open.
 	killZero: () => process.kill(process.pid, 0),
 	// This process's own id, while `process.pid` answers something else: the wrappers must hold the id they kept when
@@ -446,5 +436,52 @@ export const routes = {
 	// A process id the host hands in, for the rows about which ids a module's call is refused and which it is not.
 	killGivenPid: ({ pid, signals }) => process.kill(pid, signals.SIGUSR1),
 	underscoreKillGivenPid: ({ pid, signals }) => process._kill(pid, signals.SIGUSR1),
-	debugProcessGivenPid: ({ pid }) => process._debugProcess(pid)
+	debugProcessGivenPid: ({ pid }) => process._debugProcess(pid),
+	// A signal the host hands in, for the rows about which signals a checked call takes and which it is refused.
+	killGivenSignal: ({ pid, signal }) => process.kill(pid ?? process.pid, signal),
+	underscoreKillGivenSignal: ({ signal }) => process._kill(process.pid, signal),
+	// A signal whose answer changes between the check and Node's own read of it: refused before either reads it.
+	underscoreKillShiftingSignal: () => {
+		let calls = 0;
+		return process._kill(process.pid, { valueOf: () => (calls++ === 0 ? 0 : 10) });
+	},
+	underscoreKillToPrimitiveSignal: () => {
+		let calls = 0;
+		return process._kill(process.pid, { [Symbol.toPrimitive]: () => (calls++ === 0 ? 0 : 10) });
+	},
+	// A signal whose conversion calls module code between the two reads.
+	underscoreKillRunSignal: ({ self }) => {
+		let calls = 0;
+		return process._kill(process.pid, {
+			valueOf: () => {
+				if (calls++ === 0) {
+					try {
+						// The denied leaf is refused; the call goes on, and the refusal of its promise with it.
+						Promise.resolve(self.vault.read()).catch(() => {});
+					} catch {
+						// The denied leaf is refused; the conversion goes on.
+					}
+					return 0;
+				}
+				return 10;
+			}
+		});
+	},
+	// The numbers Node's own read of a _kill signal takes for something they are not.
+	underscoreKillFractionSignal: () => process._kill(process.pid, 10.5),
+	underscoreKillOutOfRangeSignal: () => process._kill(process.pid, 2 ** 32 + 10),
+	// With no signal at all Node takes none: refused all the same, so nothing can be converted twice.
+	underscoreKillNoSignal: () => process._kill(process.pid),
+	// A binding name the host hands in, for the rows about which names a checked call is refused and which it is not.
+	bindingGivenName: ({ name }) => typeof process.binding(name).open,
+	// A binding name whose answer changes between the check and Node's own read of it.
+	bindingShiftingName: () => {
+		let calls = 0;
+		return typeof process.binding({ toString: () => (calls++ === 0 ? "fs" : "inspector") }).open;
+	},
+	// A signal given by name to a child of the worker's, for the rows about the names Node looks up exactly.
+	killNameSignal: ({ other, name }) => process.kill(other, name),
+	// Calls with no process id, which Node throws its own argument error for.
+	killNoArgs: () => process.kill(),
+	killUndefinedPid: () => process.kill(undefined)
 };
