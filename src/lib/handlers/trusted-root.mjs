@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-06T03:04:56-08:00 (1796555096)
+ *	@Last modified time: 2026-12-20T08:43:35-08:00 (1797785015)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -76,6 +76,15 @@ const { markSlothletProxy } = frameworkInternalsInternals("lib/handlers/trusted-
  * @internal
  */
 const TRUSTED_ROOT = Symbol("slothlet.trustedRoot");
+
+/**
+ * Marks a store slothlet pinned to the host on purpose (a callback the host pinned, a delivery of the host's own flow):
+ * the code in it is the host's even where a module's call set it off, so it is not told by its frames (#477, #497).
+ * Non-enumerable, as {@link TRUSTED_ROOT} is, so a module's call made from it never carries it.
+ * @type {symbol}
+ * @private
+ */
+const HOST_PIN = Symbol("slothlet.hostPin");
 
 /**
  * Marker on a `run()` / `scope()` store the live runtime has put back among the instances while work the run left
@@ -621,6 +630,7 @@ function buildCapturedFlowStore(instances, instanceID, captured) {
 	};
 	if (captured.trusted) {
 		Objects.defineProperty(childStore, TRUSTED_ROOT, { __proto__: null, value: true, configurable: true });
+		if (!captured.currentWrapper) Objects.defineProperty(childStore, HOST_PIN, { __proto__: null, value: true, configurable: true });
 	}
 	// Work the flow leaves behind can outlive it and a reload: the reload moves the store to the new ID.
 	trackFlowStore(childStore.slothlet, childStore);
@@ -692,6 +702,9 @@ export function internals(consumer) {
 	return {
 		get PROTECT_SENTINEL() {
 			return PROTECT_SENTINEL;
+		},
+		get HOST_PIN() {
+			return HOST_PIN;
 		},
 		get TRUSTED_ROOT() {
 			return TRUSTED_ROOT;

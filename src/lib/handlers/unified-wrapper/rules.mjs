@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T09:53:41-08:00 (1797702821)
+ *	@Last modified time: 2026-12-20T14:58:34-08:00 (1797807514)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -89,6 +89,10 @@ let trustedRootOwn,
 	releaseReplacedImplRecords,
 	handedLeafFunctions,
 	frameDefiner,
+	calledByHost,
+	hostCodeStart,
+	hostStartedByNames,
+	readNearStack,
 	runtime_codeWritersOnStack,
 	leafOfCopy,
 	hasOwn,
@@ -1083,11 +1087,13 @@ function takesAccess(key, target) {
  *   node, taken by the trap making the check (see {@link takeCapturedAccess}).
  * @param {{store: object|null, identity: object}|null} [preResolved=null] - A caller identity already resolved
  *   for this call, with the store it was read on; taken instead of reading either again.
+ * @param {boolean} [tellHost=true] - Whether to tell by its frames who made a call no flow names a caller for. False only
+ *   where no rule can refuse any module the target (see {@link callerCouldBeRefused}), so who made it cannot matter.
  * @returns {{verdict: "allow"|"deny", identity?: object, ctx?: object}|{verdict: "enforce", callerWrapper: object, ceilings: ReadonlyArray<object>, ctx: object, identity: object}}
  *   The verdict, with the identity it was decided on and the store it was read from.
  * @private
  */
-function resolveEnforcedCaller(wrapper, ctxOverride, kept = null, preResolved = null) {
+function resolveEnforcedCaller(wrapper, ctxOverride, kept = null, preResolved = null, tellHost = true) {
 	// Scope both the store and the caller lookup to THIS wrapper's instance. The context managers
 	// are singletons shared by every instance, so an outer instance mid-call (e.g. a leaf booting a
 	// second `slothlet()`) would otherwise be seen as this instance's caller and enforced against
@@ -1115,6 +1121,13 @@ function resolveEnforcedCaller(wrapper, ctxOverride, kept = null, preResolved = 
 	// module suspended and resuming in a file they share, with no frame to tell them apart (#512). Only
 	// code no suspended call accounts for, reaching in through a node a module kept, is settled by it: the
 	// access is that module's, and no more than it may do (#661). A tie between calls stays refused.
+	// A module's function the host called itself while other calls wait is no waiting call's, and its frames say whose it
+	// is: told by them, as while nothing waits (see hostRunDefiner) (#1524).
+	if (identity?.unresolved && identity.unaccounted && !kept && !preResolved && ctxOverride === undefined) {
+		const held = {};
+		const definer = hostRunDefiner(wrapper.____slothlet, false, null, held, identity);
+		if (definer) identity = { currentWrapper: definer, callerWrapper: identity.callerWrapper, ceiling: held.ceiling ?? undefined };
+	}
 	if (identity?.unresolved) {
 		if (!kept || !identity.unaccounted) return { verdict: "deny", identity, ctx };
 		identity = { currentWrapper: kept.reader };
@@ -1123,15 +1136,10 @@ function resolveEnforcedCaller(wrapper, ctxOverride, kept = null, preResolved = 
 	// is entered and nothing is suspended, so the identity is the host's. Code of the instance's own making the access
 	// then is told by its frames, as code run while no call runs is (see hostRunDefiner), and held to its definer and
 	// to every module of the instance (docs/PERMISSIONS.md, "A flow no call waits for"), so a node the host handed a
-	// module answers that code as a read through `self` does. The async runtime carries the call into the flow, and an
-	// identity handed in or read from a snapshot is taken as it is.
-	if (
-		!identity?.currentWrapper &&
-		!identity?.unresolved &&
-		!preResolved &&
-		ctxOverride === undefined &&
-		wrapper.____slothlet.contextManager?.carriesFlowCaller === false
-	) {
+	// module answers that code as a read through `self` does. Nor does either runtime name one for a module's function the
+	// host calls itself, or for a host function that function calls: they are told by their frames the same way (#1524).
+	// An identity handed in or read from a snapshot is taken as it is.
+	if (tellHost && !identity?.currentWrapper && !identity?.unresolved && !preResolved && ctxOverride === undefined) {
 		const held = {};
 		// The identity this gate just resolved is the one the definer read needs: nothing runs between the two
 		// points (the checks above are straight-line reads of the identity's fields), so the definer read takes
@@ -1530,8 +1538,9 @@ function frontsLiveValue(wrapper) {
 /**
  * The definer of the code making a call while no call runs (#726): when the frames tell it is a module's code (a
  * function the module handed out, run by the host), that code's definer, the nearest leaf frame of its file or the
- * file's module. Null while a call runs, for the host's own code, with the permission system off or `provenance` off,
- * and for code of another instance. With `unaccounted`, code the live runtime finds no call for is read the same way.
+ * file's module. For host code a module's code called while no call runs, the leaf whose code called it (#1524). Null
+ * while a call runs, for the host's own code, with the permission system off or `provenance` off, and for code of another
+ * instance. With `unaccounted`, code the live runtime finds no call for is read the same way.
  * @param {object} slothlet - The instance of the node called.
  * @param {boolean} [unaccounted=false] - Read code no call accounts for by its frames too.
  * @param {{store?: object|null, identity?: object}|null} [resolved=null] - Receives the caller identity this read
@@ -1556,11 +1565,28 @@ function hostRunDefiner(slothlet, unaccounted = false, resolved = null, held = r
 		resolved.store = contextManager.tryGetContext?.(slothlet.instanceID) ?? null;
 		resolved.identity = identity;
 	}
-	if (identity?.currentWrapper || (identity?.unresolved && !(unaccounted && identity.unaccounted))) return null;
-	const definer = frameDefiner(contextManager.runningInstanceID?.() ?? null);
+	if (identity?.currentWrapper) return null;
+	// Code no waiting call accounts for is told by its frames where the host's own code called it (#1524).
+	if (identity?.unresolved && !(identity.unaccounted && (unaccounted || calledByHost(slothlet.instanceID)))) return null;
+	// The host's own code started it, told by the scripts on the stack alone: no frame is converted for a file placed already.
+	if (!identity?.pinnedToHost && hostStartedByNames(slothlet.instanceID, hostRunDefiner)) return null;
+	const stack = readNearStack();
+	// The host's code: run as the host only where the host started it. Host code a module's code called runs as far as that
+	// code may (#717, #726), told by the frames further out (see hostCodeStart); code pinned to the host stays the host's.
+	if (!identity?.pinnedToHost) {
+		const started = hostCodeStart(slothlet.instanceID, stack);
+		if (started === true) return null;
+		if (started.caller !== null) return started.caller.____slothlet === slothlet ? started.caller : null;
+	}
+	const definer = frameDefiner(contextManager.runningInstanceID?.() ?? null, stack);
 	// Code of a file several running instances hold, with nothing naming which of them is running, or code at a file of
 	// theirs running in a script that is not the file's: it names some module's file, so it is not run as the host's.
-	if (definer?.shared || definer?.foreign) throw new SlothletError("PERMISSION_DENIED", { caller: null, target: segmentsOf("self") });
+	if (definer?.shared || definer?.foreign) {
+		// Nothing says which module's code it is, on either runtime: a leaf a rule could refuse some module through is
+		// not run for it as the host's. A leaf no rule could refuse anyone through never reads this far — its call is
+		// allowed without the read (see callerCouldBeRefused) — so shared or foreign code calling it is allowed too.
+		throw new SlothletError("PERMISSION_DENIED", { caller: null, target: segmentsOf("self") });
+	}
 	const leaf = definer?.wrapper;
 	if (!leaf || leaf.____slothlet !== slothlet) return null;
 	// The others the code is held to as well: the leaves further out on the stack, and, for a helper file's own code,
@@ -1896,6 +1922,43 @@ function refuseRemovedCaller(wrapper, callerWrapper, targetPath) {
 }
 
 /**
+ * Whether who made a call could matter to its verdict, so the frames have to be read to tell a function of a module's the
+ * host called itself from the host's own code. False for a call into a target no deny, no conditional rule and no `requires`
+ * can keep from any module (with a deny policy, one open to every module by an unconditional `**` allow), made on the async
+ * runtime with primitive arguments, no hook to fire, no module removed or reloaded, and no audit of each decision: whoever
+ * made it, the call is allowed, and nothing it is handed or hands back is decided by who made it.
+ * @param {object} wrapper - The target's wrapper.
+ * @param {object} permissionManager - The instance's permission manager.
+ * @param {string} targetPath - The called path.
+ * @param {Array<*>} callArgs - The call's arguments.
+ * @param {*} thisArg - The call's receiver.
+ * @param {object|null} kept - The access of a node a module kept, when the call is one.
+ * @param {object|null} preResolved - The caller identity resolved before the call, when there is one.
+ * @returns {boolean} True when who made the call has to be told.
+ * @private
+ */
+function callerCouldBeRefused(wrapper, permissionManager, targetPath, callArgs, thisArg, kept, preResolved) {
+	const slothlet = wrapper.____slothlet;
+	// The live runtime names a caller for what runs in a flow no call waits for, from its frames.
+	if (slothlet.contextManager?.carriesFlowCaller === false || kept !== null || preResolved !== null) return true;
+	if (!permissionManager.callerMatters || permissionManager.callerMatters(targetPath)) return true;
+	if (slothlet.handlers.apiManager.anyCallerGone || slothlet.handlers.hookManager?.mayMatch?.(targetPath)) return true;
+	// A value crossing the call is handed over as a view by who the caller is.
+	if (
+		thisArg !== undefined &&
+		thisArg !== null &&
+		!isSlothletValue(thisArg) &&
+		(typeof thisArg === "object" || typeof thisArg === "function")
+	)
+		return true;
+	for (let index = 0, count = callArgs?.length ?? 0; index < count; index++) {
+		const value = callArgs[index];
+		if (value !== null && (typeof value === "object" || typeof value === "function")) return true;
+	}
+	return false;
+}
+
+/**
  * Enforce call/construct-level permission gating for a wrapper invocation.
  *
  * Shared by `applyTrap` (function calls) and `constructTrap` (`new` construction) so
@@ -1933,8 +1996,10 @@ function enforcePermission(wrapper, callArgs, promote = false, kept = null, reso
 	// to any function condition on a matching rule as its second argument.
 	const callMeta = { args: callArgs, target: targetPath };
 	// Fail closed on an absent/forged caller inside an active context; host-initiated calls stay
-	// allowed via the trusted-root marker (see resolveEnforcedCaller).
-	const decision = resolveEnforcedCaller(wrapper, undefined, kept, preResolved);
+	// allowed via the trusted-root marker (see resolveEnforcedCaller). A call no rule can refuse any module does not ask
+	// by its frames who made a call no flow names a caller for: whoever it was, it is allowed.
+	const told = callerCouldBeRefused(wrapper, permissionManager, targetPath, callArgs, thisArg, kept, preResolved);
+	const decision = resolveEnforcedCaller(wrapper, undefined, kept, preResolved, told);
 	// The caller identity this gate resolved, for the call to enter with: re-reading it would walk the stack
 	// again, and after a deferred gate the stack no longer holds the caller at all.
 	if (resolved && decision.identity) {
@@ -2826,6 +2891,10 @@ export function RulesLayer(Base) {
 					checkedStandIn = methods.waiting.checkedStandIn;
 					ACTING_FOR = methods.uw.ACTING_FOR;
 					frameDefiner = methods.uw.frameDefiner;
+					calledByHost = methods.uw.calledByHost;
+					hostCodeStart = methods.uw.hostCodeStart;
+					hostStartedByNames = methods.uw.hostStartedByNames;
+					readNearStack = methods.uw.readNearStack;
 					handedLeafFunctions = methods.uw.handedLeafFunctions;
 					leafOfCopy = methods.uw.leafOfCopy;
 					resolveWrapper = methods.uw.resolveWrapper;

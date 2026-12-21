@@ -547,12 +547,20 @@ export class HookManager extends ComponentBase {
 	#strategyCache = new Map();
 
 	/**
+	 * Per-path answer of {@link HookManager#mayMatch}, dropped with the strategy cache whenever the registry changes.
+	 * @type {Map<string, boolean>}
+	 * @private
+	 */
+	#mayMatchCache = new Map();
+
+	/**
 	 * Invalidates every cached per-path dispatch strategy.
 	 * @returns {void}
 	 */
 	#bumpEpoch() {
 		this.#registryEpoch++;
 		MapMethods.clear(this.#strategyCache);
+		MapMethods.clear(this.#mayMatchCache);
 	}
 
 	/**
@@ -1392,6 +1400,34 @@ export class HookManager extends ComponentBase {
 		}
 
 		return hooks;
+	}
+
+	/**
+	 * Whether a hook of any type may run for a call of a path: one is registered and enabled for it. A hook is told who the
+	 * caller is, so a call it may fire for has to know. Answered from the registrations alone (not the fire-time permission
+	 * filter), kept per path until the registry changes.
+	 *
+	 * @param {string} path - API path about to be called.
+	 * @returns {boolean} True when a hook may run for the path.
+	 * @internal
+	 *
+	 * @example
+	 * hookManager.mayMatch("math.add"); // false with no hook registered
+	 */
+	mayMatch(path) {
+		if (this.enabled === false) return false;
+		let matches = MapMethods.get(this.#mayMatchCache, path);
+		if (matches === undefined) {
+			matches = false;
+			for (const type in this.#hooks) {
+				if (this.#matchHooksForPath(type, path).length > 0) {
+					matches = true;
+					break;
+				}
+			}
+			MapMethods.set(this.#mayMatchCache, path, matches);
+		}
+		return matches;
 	}
 
 	/**
@@ -2495,6 +2531,7 @@ export class HookManager extends ComponentBase {
 		// Clear all hooks
 		this.#hooks = emptyHookIndex();
 		MapMethods.clear(this.#byId);
+		MapMethods.clear(this.#mayMatchCache);
 		this.#idCounter = 0;
 	}
 }

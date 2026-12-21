@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T12:51:45-08:00 (1797627105)
+ *	@Last modified time: 2026-12-19T20:22:49-08:00 (1797740569)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -43,7 +43,7 @@ import { getLanguage, t, translate, internals as translationsInternals } from "#
 import { assertOptionKeys } from "#helpers/config-schema";
 import { rulePathPattern } from "#handlers/permission-manager";
 import { internals as instanceImportsInternals } from "#helpers/instance-imports";
-import { copyForRun, recordOperation, releaseRunWork, RUN_COPY, trackFlowStore, treeWrite } from "#helpers/flow-stores";
+import { copyForRun, recordOperation, recordRunStore, releaseRunWork, RUN_COPY, trackFlowStore, treeWrite } from "#helpers/flow-stores";
 import { setViewMarker } from "#helpers/run-snapshot";
 import { pinScopeToCurrentCaller, internals as callerPinningInternals } from "#helpers/caller-pinning";
 import {
@@ -5236,6 +5236,8 @@ export class ApiBuilder extends ComponentBase {
 					MapMethods.set(contextManager.instances, childInstanceID, childStore);
 					// Work the run leaves behind can outlive it and a reload: the reload moves the store to the new ID.
 					trackFlowStore(childStore.slothlet, childStore);
+					// The run's own store, told apart from its calls' copies of it (see hostKeepsMadeIn).
+					recordRunStore(childStore, currentStore);
 
 					try {
 						// Execute callback in the child store, marked on the stack as a run()/scope() callback (see runParent). The
@@ -5347,6 +5349,8 @@ export class ApiBuilder extends ComponentBase {
 					MapMethods.set(contextManager.instances, childInstanceID, childStore);
 					// Work the run leaves behind can outlive it and a reload: the reload moves the store to the new ID.
 					trackFlowStore(childStore.slothlet, childStore);
+					// The run's own store, told apart from its calls' copies of it (see hostKeepsMadeIn).
+					recordRunStore(childStore, currentStore);
 
 					try {
 						// Run the callback in the run's store. Its result is taken up there too: a thenable that is no native

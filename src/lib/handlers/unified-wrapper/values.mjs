@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:53:48-08:00 (1797724428)
+ *	@Last modified time: 2026-12-19T21:44:50-08:00 (1797745490)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -40,6 +40,7 @@ import { isFrameworkInternal, isSlothletProxy } from "#handlers/framework-intern
 import { isSharedExport } from "#handlers/shared-values";
 import { isBoxedPrimitive } from "#helpers/clone-context";
 import { isFunctionSourcePatch } from "#helpers/function-source-context";
+import { isResourcePatch, isScopeEntryRunner } from "#helpers/async-resource-context";
 import {
 	AggregateError,
 	ArrayBuffer,
@@ -1837,7 +1838,8 @@ function holdsOnlySharedCode(value, budget, seen) {
  * @private
  */
 function isSharedValue(value) {
-	if (!isSharedExport(value)) return false;
+	// The live runtime's `AsyncResource` class and its prototype stand in for Node's own (see isBuiltinFunction).
+	if (!isSharedExport(value) && !isResourcePatch(value)) return false;
 	return holdsOnlySharedCode(value, { remaining: SHARED_SEARCH_PROPERTIES }, new Set());
 }
 
@@ -1970,6 +1972,12 @@ function isBuiltinFunction(fn) {
 	// This copy's wrapper of `Function.prototype.toString` (see helpers/function-source-context) stands in for the
 	// engine's own while an instance is up, and runs none of a module's code. It is told by identity, never by its text.
 	if (isFunctionSourcePatch(fn)) return true;
+	// The async runtime's wrapper over Node's own `runInAsyncScope()` (see helpers/async-resource-context) stands in for
+	// that method while an instance on the async runtime is up, and runs none of a module's code. Told by identity.
+	if (isScopeEntryRunner(fn)) return true;
+	// The live runtime's `AsyncResource` class and the methods and wrappers its patches put in place of Node's (see
+	// helpers/async-resource-context) stand in for Node's own, and run none of a module's code. Told by identity.
+	if (isResourcePatch(fn)) return true;
 	return RegExpMethods.exec(/^function\s+(?:get\s+|set\s+)?[^\s(][^(]*\(\)\s*\{\s*\[native code\]\s*\}\s*$/, functionSource(fn)) !== null;
 }
 

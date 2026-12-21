@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-30T11:55:08-08:00 (1796068508)
+ *	@Last modified time: 2026-12-19T15:00:13-08:00 (1797721213)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -183,6 +183,18 @@ export function markLayer(marker, layer) {
  */
 export function isActiveLayer(marker) {
 	return runtime_layerOf(marker)?.active === true;
+}
+
+/**
+ * Whether a function is one of this copy's own layers that is still active: read from this copy's own records only, so
+ * nothing written to the shared registry can make a function pass for one.
+ * @param {*} marker - A function that may identify a layer.
+ * @returns {boolean} True for an active layer of this copy's.
+ * @internal
+ */
+export function isOwnActiveLayer(marker) {
+	if (marker === null || (typeof marker !== "function" && typeof marker !== "object")) return false;
+	return WeakMapMethods.get(OWN_LAYERS, marker)?.active === true;
 }
 
 /**

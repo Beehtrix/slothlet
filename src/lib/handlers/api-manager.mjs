@@ -2122,6 +2122,7 @@ export class ApiManager extends ComponentBase {
 	#markRemovedSubtree(wrapper, visited = new WeakSet(), root = String(wrapper?.____slothletInternal?.apiPath ?? "")) {
 		if (!wrapper || WeakSetMethods.has(visited, wrapper)) return;
 		WeakSetMethods.add(visited, wrapper);
+		this.noteCallerGone();
 		wrapper.____slothletInternal.removed = true;
 		for (let ofIndex = 0, ofList = Objects.keys(wrapper); ofIndex < ofList.length; ofIndex++) {
 			const key = ofList[ofIndex];
@@ -2131,6 +2132,36 @@ export class ApiManager extends ComponentBase {
 			const childPath = String(child?.____slothletInternal?.apiPath ?? "");
 			if (child && StringMethods.startsWith(childPath, root + ".")) this.#markRemovedSubtree(child, visited, root);
 		}
+	}
+
+	/**
+	 * Record that a module has been removed from the instance: from now on code of a module that is gone may be calling, and
+	 * is refused whatever the rules say (see {@link ApiManager#isRemovedCaller}). Never lowered.
+	 * @returns {void}
+	 * @internal
+	 */
+	noteCallerGone() {
+		this.slothlet._callerGone = true;
+	}
+
+	/**
+	 * Whether code of a module that is gone may be running: a module has been removed, the instance has been reloaded or
+	 * restarted, or a run has restarted its own copy. Until then no caller is refused for being gone, so a call that no rule
+	 * can refuse needs no caller to be told. Only ever turns true.
+	 * @returns {boolean} True once a caller can be gone.
+	 * @public
+	 *
+	 * @example
+	 * if (apiManager.anyCallerGone) readTheStack();
+	 */
+	get anyCallerGone() {
+		const slothlet = this.slothlet;
+		return (
+			slothlet._callerGone === true ||
+			(slothlet._liveEpoch ?? 0) > 0 ||
+			(slothlet._runRestarts ?? 0) > 0 ||
+			(slothlet[GENERATION_EPOCH] ?? 0) > 0
+		);
 	}
 
 	/**
