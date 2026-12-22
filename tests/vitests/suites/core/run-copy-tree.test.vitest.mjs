@@ -249,7 +249,6 @@ describe.each([["async"], ["live"]])("a run changes an api tree of its own — %
 			it("reload() in a run is refused and leaves the instance as it is", async () => {
 				const api = await make();
 				try {
-					// Loaded now: a lazy node the instance has not loaded yet loads the file as it is when first reached.
 					expect(await api.calls.stamp()).toBe(1);
 					globalThis[STAMP] = 2;
 					await api.slothlet.context.run({ user: "r" }, async () => {
