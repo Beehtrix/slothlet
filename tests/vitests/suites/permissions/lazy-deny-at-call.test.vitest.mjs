@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T03:25:56-08:00 (1797938756)
+ *	@Last modified time: 2026-12-22T07:58:52-08:00 (1797955132)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -50,7 +50,7 @@ for (const mode of ["eager", "lazy"])
 
 let api = null;
 beforeEach(() => {
-	globalThis.__t1705 = { getter: 0, loads: 0, deepLoads: 0, ran: 0 };
+	globalThis.__t1705 = { getter: 0, loads: 0, ran: 0 };
 });
 afterEach(async () => {
 	await api?.shutdown();
@@ -72,15 +72,23 @@ const outcome = async (fn) => {
 	}
 };
 
-/** Run `fn`, then give the event loop one turn, and return what it ended with and every rejection nothing handled. */
+/** Wait for the target's load to finish, then give the event loop one turn, so anything a refused call left behind has run. */
+const settled = async () => {
+	await api.secret;
+	await new Promise((resolve) => setImmediate(resolve));
+};
+
+/**
+ * Run `fn`, wait for the target's load to finish, give the event loop one turn, and return what it ended with and every
+ * rejection nothing handled. A refusal rejected again once the load finishes is caught by the row that caused it.
+ */
 const withReports = async (fn) => {
 	const reports = [];
 	const on = (reason) => reports.push(reason?.code ?? String(reason));
 	process.on("unhandledRejection", on);
 	try {
 		const ended = await outcome(fn);
-		await new Promise((resolve) => setImmediate(resolve));
-		await new Promise((resolve) => setImmediate(resolve));
+		await settled();
 		return { ended, reports };
 	} finally {
 		process.off("unhandledRejection", on);
@@ -141,8 +149,18 @@ describe.each(CONFIGS)("a denied call throws at the call: $name", (config) => {
 			await open(config);
 			if (loaded) await api.secret;
 			expect(await api.caller.inside("dotted")).toBe(DENIED);
-			// The load the call's own read started, awaited: a call queued behind it would have run by now.
-			await api.secret;
+			// A call queued behind the load would have run by now.
+			await settled();
+			expect(globalThis.__t1705.ran).toBe(0);
+		});
+
+		it(`a call through a node kept inside returned data is refused at the call and runs nothing, ${when}`, async () => {
+			await open(config);
+			if (loaded) await api.secret;
+			const box = await api.caller.handBox();
+			const { ended, reports } = await withReports(() => box.node.peek());
+			expect(ended).toBe(DENIED);
+			expect(reports).toEqual([]);
 			expect(globalThis.__t1705.ran).toBe(0);
 		});
 
@@ -150,7 +168,7 @@ describe.each(CONFIGS)("a denied call throws at the call: $name", (config) => {
 			await open(config);
 			if (loaded) await api.secret;
 			expect(await api.caller.inside("getterMember")).toBe(DENIED);
-			await api.secret;
+			await settled();
 			expect(globalThis.__t1705.getter).toBe(0);
 		});
 

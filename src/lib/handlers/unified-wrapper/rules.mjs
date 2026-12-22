@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T03:51:39-08:00 (1797940299)
+ *	@Last modified time: 2026-12-22T07:55:17-08:00 (1797954917)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -806,6 +806,7 @@ function enforceCallAtPath(wrapper, targetPath, args) {
  * the node, and when a principal a rule requires is stale (the call is then promoted, as a loaded node's is).
  * The check of a leaf's own function handed over as a value, the refusal of a removed caller, and the crossing of the arguments before
  * conditions see them are decided once the node has loaded.
+ * A node a module keeps inside returned data (`(await caller.handBox()).node.peek()`) reaches a stand-in that has not loaded and is decided here like any call.
  *
  * @param {object} wrapper - The wrapper the stand-in waits for.
  * @param {string} targetPath - The api path of the node the stand-in stands for.

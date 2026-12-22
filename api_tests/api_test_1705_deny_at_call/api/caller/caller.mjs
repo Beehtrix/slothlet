@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T03:15:52-08:00 (1797938152)
+ *	@Last modified time: 2026-12-22T07:47:55-08:00 (1797954475)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -139,6 +139,13 @@ export default {
 	 */
 	allowed() {
 		return self.open.ok();
+	},
+	/**
+	 * Returns the denied node inside an object.
+	 * @returns {{node: *}} The object holding the node.
+	 */
+	handBox() {
+		return { node: self.secret };
 	},
 	/**
 	 * Makes the named site's call inside a `try` and reports where it ended.
