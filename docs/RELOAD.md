@@ -496,7 +496,7 @@ A restart:
 
 See [LIFECYCLE.md](LIFECYCLE.md#instance-events) for the four events and who receives them.
 
-On a lazy api the rebuilt instance starts with nothing loaded, as a fresh lazy instance does. A synchronous read of a member that has not loaded yet gets the stand-in for it (see [LIFECYCLE.md](LIFECYCLE.md#changes-before-a-node-loads)), not its value, and starts the load. Every read made before the load finishes gets the stand-in too, in the same tick or after a microtask. Once the load has finished, reads give the value, and an awaited read (`await api.data.obj`) waits for it. A `restart()` in a `run()` / `scope()` rebuilds the run's copy the same way.
+On a lazy api the rebuilt instance starts with nothing loaded, as a fresh lazy instance does. A synchronous read of a member that has not loaded yet gets the stand-in for it (see [LIFECYCLE.md](LIFECYCLE.md#changes-before-a-node-loads)), not its value, and starts the load. Every read made before the load finishes gets the stand-in too, in the same tick or after a microtask. Once the load has finished, reads give the value, and an awaited read (`await api.data.obj`) waits for it. A `restart()` in a `run()` / `scope()` is refused with `RUN_LIFECYCLE_REFUSED`.
 
 ### Reload vs restart
 
