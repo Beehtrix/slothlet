@@ -3,7 +3,7 @@
  *	@Project: @cldmv/slothlet
  *	@Filename: api_tests/api_test_deny_new_members/mod-act/act/probe.mjs
  *	@Date: 2026-12-16T00:59:14-08:00 (1797411554)
- *	@Author: Shinrai
+ *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
