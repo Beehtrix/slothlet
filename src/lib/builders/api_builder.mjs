@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T14:10:44-08:00 (1797804644)
+ *	@Last modified time: 2026-12-22T12:15:11-08:00 (1797970511)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4956,6 +4956,9 @@ export class ApiBuilder extends ComponentBase {
 		slothlet._runShutdown = runShutdown;
 		const shutdownFunction = {
 			shutdown: async () => {
+				// A shutdown asked for inside a run() / scope() is refused at entry, before the teardown runs as the
+				// host: a run is a snapshot of the instance as of its start, and it does not tear a copy of it down.
+				slothlet._refuseRunLifecycle?.(["shutdown"]);
 				// #529: the root `shutdown` path is permission-checked at entry, like a call to any other api
 				// path — ordinary rules on `shutdown` govern it, and while the default `shutdown` routine is
 				// configured a built-in rule makes it host-only. Entry only: internal teardown is not gated.
@@ -5411,6 +5414,9 @@ export class ApiBuilder extends ComponentBase {
 			// Framework-internal teardown runs as the host (#529), so a module that may call destroy() is
 			// not refused halfway by a routine contribution's own call gate.
 			destroy: async () => {
+				// A destroy asked for inside a run() / scope() is refused at entry, before the teardown runs as the
+				// host: a run is a snapshot of the instance as of its start, and it does not tear a copy of it down.
+				slothlet._refuseRunLifecycle?.(["destroy"]);
 				// #529: the root `destroy` path is permission-checked at entry against ordinary rules on
 				// `destroy` (it is not a default routine, so no built-in rule applies). Entry only.
 				slothlet._enforceInternalPermission?.("destroy");

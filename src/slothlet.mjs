@@ -158,6 +158,7 @@ import {
 	Objects,
 	Promise,
 	promiseAllSettled,
+	Promises,
 	PromiseMethods,
 	Reflect,
 	Set,
@@ -2121,6 +2122,8 @@ class Slothlet {
 	 *   `contextManager.instances.has(preservedInstanceID)` to be TRUE inside `load()`,
 	 *   triggering the cleanup-then-reinitialise branch. Useful for testing and for callers
 	 *   that need the context store reset in place rather than migrated to a new ID.
+	 * @throws {SlothletError} RUN_LIFECYCLE_REFUSED when the caller is inside a `run()` / `scope()`: a run is a
+	 *   snapshot of the instance as of its start, and it does not rebuild its copy. Ask for the reload outside the run.
 	 *
 	 * @example
 	 * // Normal hot-reload (new instanceID each time)
@@ -2143,9 +2146,9 @@ class Slothlet {
 		}
 		const keepInstanceID = instance === "keep";
 
-		// A reload asked for in a run() / scope() rebuilds the run's own tree, and leaves the instance as it is.
-		const runWriter = this.#treeWriter();
-		if (runWriter !== null && runWriter !== undefined) return this.#reloadRun(runWriter);
+		// A reload asked for in a run() / scope() is refused: a run is a snapshot of the instance as of its start, and it
+		// does not rebuild its copy. The host asks for the reload outside the run.
+		this._refuseRunLifecycle(["slothlet", "reload"]);
 
 		// One full reload at a time: a reload asked for while another builds starts once that one has finished. One asked
 		// for by the build itself (a startup routine's) could never start, so it is refused.
@@ -3236,6 +3239,39 @@ class Slothlet {
 	}
 
 	/**
+	 * The refusal for a `reload()`, `restart()`, `shutdown()` or `destroy()` asked for inside a `run()` / `scope()`:
+	 * a run is a snapshot of the instance as of its start, and none of them rebuilds, starts over or tears down a copy
+	 * of it — not from the run's callback, its `run.self` view, a scope, a nested run, or the work the run left behind
+	 * that still carries its context (a timer, a promise chain, a listener). The host makes these calls outside the
+	 * run. Null outside any run.
+	 * @param {string[]} operation - The method refused, as path segments.
+	 * @returns {SlothletError|null} The error to answer the call with, or null when the caller is outside any run.
+	 * @private
+	 */
+	#runLifecycleRefusal(operation) {
+		const writer = this.#treeWriter();
+		if (writer === null || writer === undefined) return null;
+		return new SlothletError("RUN_LIFECYCLE_REFUSED", { operation });
+	}
+
+	/**
+	 * Refuse a lifecycle call the running code asks for inside a `run()` / `scope()` (see
+	 * {@link Slothlet#runLifecycleRefusal}): the root `shutdown()` / `destroy()` dispose builtins check this at their
+	 * entry, before they run their teardown as the host, since a host-context switch would no longer see the run.
+	 * @param {string[]} operation - The method refused, as path segments.
+	 * @returns {void}
+	 * @throws {SlothletError} RUN_LIFECYCLE_REFUSED when the caller is inside a run.
+	 * @private
+	 *
+	 * @example
+	 * this._refuseRunLifecycle(["slothlet", "reload"]);
+	 */
+	_refuseRunLifecycle(operation) {
+		const refusal = this.#runLifecycleRefusal(operation);
+		if (refusal !== null) throw refusal;
+	}
+
+	/**
 	 * [TREE_WRITE] - Ready the api tree for a change the calling code is about to make (see `treeWrite` in
 	 * `helpers/flow-stores`).
 	 *
@@ -3932,40 +3968,6 @@ class Slothlet {
 	}
 
 	/**
-	 * `reload()` in a `run()` / `scope()`: the run's tree is rebuilt as a reload rebuilds the instance's (every file read
-	 * again, the `add()` / `remove()` history replayed, rules, hooks, metadata and the event strategy carried), for the
-	 * run alone. The instance, sibling runs and a nested run still reading the run's tree keep what they have.
-	 * @param {object} record - The run's record.
-	 * @returns {Promise<object>} The api.
-	 * @private
-	 */
-	async #reloadRun(record) {
-		while (record.treeBusy) await record.treeBusy;
-		if (record.ownsTree === true) await this.#copyForSharers(record.values.api, record);
-		await this.#ownTree(record, "reload");
-		return this.boundApi;
-	}
-
-	/**
-	 * `restart()` in a `run()` / `scope()`: the run's copy starts over from the original config, as a restart starts the
-	 * instance over, for the run alone. `restart` and `shutdown` are announced to the run's lifecycle subscribers, and
-	 * `init` and `restarted` to those of its new copy. The instance and the other runs keep what they have.
-	 * @param {object} record - The run's record.
-	 * @returns {Promise<object>} The api.
-	 * @private
-	 */
-	async #restartRun(record) {
-		while (record.treeBusy) await record.treeBusy;
-		const lifecycle = this.handlers.lifecycle;
-		await lifecycle.emit("restart", { instance: this.instanceID });
-		await lifecycle.emit("shutdown", { instance: this.instanceID, restart: true });
-		if (record.ownsTree === true) await this.#copyForSharers(record.values.api, record);
-		await this.#ownTree(record, "restart");
-		await this.handlers.lifecycle.emit("restarted", { instance: this.instanceID, previous: this.instanceID });
-		return this.boundApi;
-	}
-
-	/**
 	 * The loader of the set a node's tree belongs to: a tree built for a run (see {@link Slothlet#buildCopy}) has a loader
 	 * of its own, which imported its files under the run's own queries, and the instance's tree has the instance's. Read
 	 * through the instance's fields, a node of the instance's tree would be answered with the loader of the run the
@@ -4005,7 +4007,8 @@ class Slothlet {
 	}
 
 	/**
-	 * The last `restart()` the running code's `run()` / `scope()` made of its copy (see {@link Slothlet#restartRun}):
+	 * The last `restart()` the running code's `run()` / `scope()` made of its copy, recorded by the tree it built
+	 * (see `#noteRunRestart`):
 	 * `epoch`, the epoch of the tree it built, which the nodes of the trees the run read before it are above, and
 	 * `stamps`, the reload stamps the files of the trees built for the run since were imported under; `seal`, the seal its
 	 * CommonJS leaves were sealed for (see `RUN_BUILD_SEAL`), and `seals`, those of every restart of the run, held so the
@@ -4040,31 +4043,6 @@ class Slothlet {
 		if (owner === undefined || owner.ns === undefined || owner.torn === true) return null;
 		const snap = owner.snap ?? null;
 		return snap === null || snap.closed ? null : snap;
-	}
-
-	/**
-	 * `shutdown()` in a `run()` / `scope()`: the run's copy is shut down (announced to its lifecycle subscribers; its
-	 * ownership, versions, permission rules and event subscriptions cleared; it stops being loaded), for the run alone.
-	 * The instance and the other runs keep what they have.
-	 * @param {object} record - The run's record.
-	 * @returns {Promise<void>}
-	 * @private
-	 */
-	async #shutdownRun(record) {
-		if (!this.isLoaded) return;
-		await this.handlers.lifecycle.emit("shutdown", { instance: this.instanceID, restart: false });
-		while (record.treeBusy) await record.treeBusy;
-		if (record.ownsTree === true) await this.#copyForSharers(record.values.api, record);
-		else await this.#ownTree(record, "copy");
-		const values = record.values;
-		values.isLoaded = false;
-		const handlers = values.handlers;
-		await runInReloadBuild(this, { copyOf: this, next: values }, async () => {
-			handlers.ownership?.clear?.();
-			handlers.versionManager?.shutdown?.();
-			await handlers.permissionManager?.shutdown?.();
-			handlers.eventManager?.shutdown?.();
-		});
 	}
 
 	/**
@@ -4906,14 +4884,19 @@ class Slothlet {
 	 *
 	 * @returns {Promise<Object>} The same bound API reference.
 	 * @throws {SlothletError} INSTANCE_NOT_LOADED when the instance was never created via `slothlet()`.
+	 * @throws {SlothletError} RUN_LIFECYCLE_REFUSED when the caller is inside a `run()` / `scope()`: a run is a
+	 *   snapshot of the instance as of its start, and it does not start a copy of it over. Ask for the restart outside
+	 *   the run.
 	 *
 	 * @example
 	 * await api.slothlet.restart();
 	 */
 	restart() {
-		// A restart asked for in a run() / scope() starts the run's own copy over, and leaves the instance as it is.
-		const runWriter = this.#treeWriter();
-		if (runWriter !== null && runWriter !== undefined) return this.#restartRun(runWriter);
+		// A restart asked for in a run() / scope() is refused: a run is a snapshot of the instance as of its start, and
+		// it does not start a copy of it over. The host asks for the restart outside the run. The refusal is a rejected
+		// promise (restart() is not async), so the caller awaits it like any other restart.
+		const refusal = this.#runLifecycleRefusal(["slothlet", "restart"]);
+		if (refusal !== null) return Promises.reject(refusal);
 		if (this._restartPromise) return this._restartPromise;
 		// ownThen, not the patch: the reactions only clear the restart's own record and hand the settle
 		// through — no user code, no self/context/caller read.
@@ -5260,11 +5243,14 @@ class Slothlet {
 	/**
 	 * Shutdown instance and cleanup resources
 	 * @public
+	 * @throws {SlothletError} RUN_LIFECYCLE_REFUSED when the caller is inside a `run()` / `scope()`: a run is a
+	 *   snapshot of the instance as of its start, and it does not tear its copy down. Ask for the shutdown outside the
+	 *   run.
 	 */
 	async shutdown() {
-		// A shutdown asked for in a run() / scope() shuts down the run's own copy, and leaves the instance as it is.
-		const runWriter = this.#treeWriter();
-		if (runWriter !== null && runWriter !== undefined) return this.#shutdownRun(runWriter);
+		// A shutdown asked for in a run() / scope() is refused: a run is a snapshot of the instance as of its start, and
+		// it does not tear its copy down. The host asks for the shutdown outside the run.
+		this._refuseRunLifecycle(["slothlet", "shutdown"]);
 		// A full reload under way finishes first: its new copy is swapped in, or it fails and the instance keeps its copy,
 		// and then what the instance has is shut down.
 		if (this.#reloadWindow !== null) await this.#reloadSettled();
