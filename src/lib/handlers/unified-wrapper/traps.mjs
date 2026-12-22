@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:20:18-08:00 (1797956418)
+ *	@Last modified time: 2026-12-22T13:21:07-08:00 (1797974467)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5029,6 +5029,24 @@ export function TrapsLayer(Base) {
 					return true;
 				};
 
+				/**
+				 * The descriptor a definition of a member the node's own store holds puts on the store (#2148): a partial
+				 * definition keeps the member as it is, as on an object — but the store holds an assigned member
+				 * read-only (the traps arbitrate its writability), so a definition that leaves `writable` out takes the
+				 * member's logical one for the store, not the store's own.
+				 * @param {object} wrapper - The node's wrapper.
+				 * @param {string|symbol} prop - The member.
+				 * @param {PropertyDescriptor} descriptor - What the definition asked for.
+				 * @returns {PropertyDescriptor} What the store takes.
+				 * @private
+				 */
+				const storeDescriptorOf = (wrapper, prop, descriptor) => {
+					if ("get" in descriptor || "set" in descriptor || "writable" in descriptor) return descriptor;
+					const held = Reflect.getOwnPropertyDescriptor(wrapper, prop);
+					if (held === undefined || !("value" in held)) return descriptor;
+					return { __proto__: null, ...descriptor, writable: reportsWritable(wrapper, prop) };
+				};
+
 				// A class's own `prototype` is read-only and not configurable, and a definition of a node that would make it
 				// configurable or enumerable, an accessor, writable or another value is refused, as a class refuses it (#1652).
 				const refusesClassPrototype = (prop, descriptor) => {
@@ -5883,7 +5901,8 @@ export function TrapsLayer(Base) {
 								markRunTreeHeld(wrapper, prop);
 							}
 							if (target === wrapper) {
-								if (!Reflect.defineProperty(target, prop, descriptor)) return false;
+								// This branch records no readOnlyKeys, so storeDescriptorOf relies on reportsWritable falling back to the holder.
+								if (!Reflect.defineProperty(target, prop, storeDescriptorOf(wrapper, prop, descriptor))) return false;
 								// A deletion of the member queued for the load is behind this definition, which lands
 								// at once: the member ends as the defined one, as on the plain object (#653), and — a
 								// deletion having come before it — lists where the definition put it (#1249 review).
@@ -5998,7 +6017,7 @@ export function TrapsLayer(Base) {
 							const wasData = hasOwn(wrapper, prop) && "value" in Reflect.getOwnPropertyDescriptor(wrapper, prop);
 							const wasWritable = wasData && reportsWritable(wrapper, prop);
 							if (bindsTarget) Reflect.defineProperty(target, prop, shellDescriptor);
-							if (!Reflect.defineProperty(wrapper, prop, descriptor)) return false;
+							if (!Reflect.defineProperty(wrapper, prop, storeDescriptorOf(wrapper, prop, descriptor))) return false;
 							// A deletion of the member queued for the load is behind this definition, which lands
 							// at once: the member ends as the defined one, as on the plain object (#653), and — a
 							// deletion having come before it — lists where the definition put it (#1249 review).
