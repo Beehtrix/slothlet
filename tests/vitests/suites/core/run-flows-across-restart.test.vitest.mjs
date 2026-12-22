@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:31:42-08:00 (1795869102)
+ *	@Last modified time: 2026-12-22T12:18:00-08:00 (1797970680)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -258,7 +258,7 @@ describe.each([["async"], ["live"]])("work a module begins at load belongs to th
 				await api.slothlet.shutdown();
 			});
 
-			it("a shutdown() in a run opened from work a restart()'s load began shuts down the run's copy only", async () => {
+			it("a shutdown() in a run opened from work a restart()'s load began is refused", async () => {
 				nextGeneration();
 				const api = await makeOne();
 				await api.ticker.generation();
@@ -266,13 +266,10 @@ describe.each([["async"], ["live"]])("work a module begins at load belongs to th
 				await api.slothlet.restart();
 				expect(await api.ticker.generation()).toBe(gen);
 				const down = await inPoller(gen, () =>
-					api.slothlet.context.run({}, async () => {
-						await api.slothlet.shutdown();
-						return "ran";
-					})
+					api.slothlet.context.run({}, async () => outcome(async () => await api.slothlet.shutdown()))
 				);
 				await idle();
-				expect([down, await outcome(async () => await api.calls.ping())]).toEqual(["ran", "pong"]);
+				expect([down, await outcome(async () => await api.calls.ping())]).toEqual(["RUN_LIFECYCLE_REFUSED", "pong"]);
 				await api.slothlet.shutdown();
 			});
 
