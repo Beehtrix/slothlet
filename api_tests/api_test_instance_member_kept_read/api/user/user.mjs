@@ -1,0 +1,40 @@
+/**
+ *
+ *	@Project: @cldmv/slothlet
+ *	@Filename: api_tests/api_test_instance_member_kept_read/api/user/user.mjs
+ *	@Date: 2026-12-21T06:44:08-08:00 (1797864248)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-21T06:44:08-08:00 (1797864248)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * The module that keeps a node it awaited and reads it again, so the rules' caller (`user.**`) matches it.
+ * @module api_test_instance_member_kept_read.api.user.user
+ */
+import { self } from "@cldmv/slothlet/runtime";
+
+/**
+ * Await the node once, keep it, and read one member of it `times` times.
+ * @param {string} name - The node's name under the api root.
+ * @param {string} member - The member read.
+ * @param {number} times - How many reads are made through the kept node.
+ * @returns {Promise<Array<*>>} Each read's answer, or the error's name when it was refused.
+ */
+export async function keptReads(name, member, times) {
+	const node = await self[name];
+	const answers = [];
+	for (let i = 0; i < times; i++) {
+		try {
+			answers.push(node[member]);
+		} catch (error) {
+			answers.push(error.constructor.name);
+		}
+	}
+	return answers;
+}
