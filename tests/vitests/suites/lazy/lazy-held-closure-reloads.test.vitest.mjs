@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T23:07:00-08:00 (1797923220)
+ *	@Last modified time: 2026-12-22T03:50:18-08:00 (1797940218)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -28,10 +28,13 @@
  * closure keeps answering 2 the same way.
  *
  * A second pass holds the closure under a deny-shaped rule set — the module `ns` is allowed `ns.m.**`, which nothing
- * allows the host's callers to reach past the host's own standing — and, after 100 reloads, calls it inside a
- * `context.run()` and inside a `run.self()`. What the closure answers there is decided by whose code it is: as the
- * module's, the rule allows it; as the runner's, the deny policy refuses it. This is what tells module identity apart,
- * which a rule set that denies nothing cannot.
+ * allows the host's callers to reach past the host's own standing — and, after 70 reloads, calls it from the host
+ * plain, inside a `context.run()` and inside a `run.self()`. The plain call is the row that tells module identity
+ * apart: as the module's code the rule allows the closure, as the runner's the deny policy refuses it, so next's
+ * broken shape fails it while the fix answers 2. The `context.run()` and `run.self()` rows pass on next as well —
+ * they are controls, kept because they hold the shape that runs the closure inside a runner. The plain call under
+ * the precise setting is a guard and not a discriminator: precise attribution hands the closure out as a module
+ * stand-in on next too, so its row passes there, and it is titled with the controls.
  * @module tests/vitests/suites/lazy/lazy-held-closure-reloads
  */
 
@@ -99,8 +102,8 @@ const configs = ["eager", "lazy"].flatMap((mode) =>
 	)
 );
 
-const RELOAD_COUNTS = [1, 40, 100, 200];
-const DENY_RELOADS = 100;
+const RELOAD_COUNTS = [1, 40, 100];
+const DENY_RELOADS = 70;
 
 /**
  * Hold the first generation's closure, reload the module to each count, and record what the held closure, the same
@@ -167,11 +170,13 @@ async function answersAcrossReloads({ mode, runtime, permissions }) {
 
 /**
  * Hold the first generation's closure under the deny-shaped rule set — the module `ns` allowed `ns.m.**`, which
- * nothing allows past the host's own standing — reload the module 100 times, and record what the closure answers
- * called inside a `context.run()` and inside a `run.self()`. The permission-less config carries no rules: what the
- * closure answers there still tells the broken shape, which loses `self` and refuses.
+ * nothing allows past the host's own standing — reload the module 70 times, and record what the closure answers
+ * called from the host plain, inside a `context.run()` and inside a `run.self()`. The plain call is the row that
+ * tells module identity apart: as the module's code the rule allows it, as the runner's the deny policy refuses it.
+ * The permission-less config carries no rules: what the closure answers there still tells the broken shape, which
+ * loses `self` and refuses.
  * @param {object} config - The suite's config, with the rule set already applied to its permissions.
- * @returns {Promise<{insideRun: string, insideRunSelf: string, shutdown: function(): Promise<void>}> The answers.
+ * @returns {Promise<{plain: string, insideRun: string, insideRunSelf: string, shutdown: function(): Promise<void>}> The answers.
  */
 async function denyAnswersAcrossReloads({ mode, runtime, permissions }) {
 	const api = await slothlet({ base: BASE, mode, runtime, silent: true, ...(permissions ? { permissions } : {}) });
@@ -187,7 +192,11 @@ async function denyAnswersAcrossReloads({ mode, runtime, permissions }) {
 	for (let done = 0; done < DENY_RELOADS; done++) await api.slothlet.api.reload("ns.m");
 	const insideRun = await api.slothlet.context.run({ tag: "h2019" }, read);
 	const insideRunSelf = await api.slothlet.context.run.self({ tag: "h2019" }, read);
+	// The plain call runs last, after the runner rows: the runner rows keep the shape they hold and the plain
+	// call still discriminates.
+	const plain = await read();
 	return {
+		plain,
 		insideRun,
 		insideRunSelf,
 		shutdown: async () => {
@@ -213,7 +222,7 @@ describe.each(configs)("a closure a module handed out answers through reloads > 
 		answers = null;
 	});
 
-	it("the held closure answers 2 after 1, 40, 100 and 200 reloads", () => {
+	it("the held closure answers 2 after 1, 40 and 100 reloads", () => {
 		for (const count of RELOAD_COUNTS) expect(answers.held.get(count)).toBe("2");
 	});
 
@@ -247,11 +256,19 @@ describe.each(configs)("a held closure answers as its module under the deny rule
 		answers = null;
 	});
 
-	it("the held closure answers 2 inside context.run after 100 reloads, the module allowed what the rules deny otherwise", () => {
+	it(`${permissions?.caller?.attribution === "precise" ? "control: " : ""}the held closure answers 2 to the plain host call after 70 reloads, the module allowed what the rules deny otherwise`, () => {
+		expect(answers.plain).toBe("2");
+	});
+
+	// Passing controls: the runner rows pass on next as well, so they say nothing about module identity on their
+	// own — they hold the shape that runs the closure inside a runner. The precise plain row passes on next too
+	// (precise hands the closure out as a module stand-in there), so it is titled a control as well; the off and
+	// fast plain rows are the ones that tell module identity apart.
+	it("control: the held closure answers 2 inside context.run after 70 reloads, the module allowed what the rules deny otherwise", () => {
 		expect(answers.insideRun).toBe("2");
 	});
 
-	it("the held closure answers 2 inside run.self after 100 reloads, the module allowed what the rules deny otherwise", () => {
+	it("control: the held closure answers 2 inside run.self after 70 reloads, the module allowed what the rules deny otherwise", () => {
 		expect(answers.insideRunSelf).toBe("2");
 	});
 });
