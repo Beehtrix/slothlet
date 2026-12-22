@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T02:07:29-08:00 (1797847649)
+ *	@Last modified time: 2026-12-22T14:19:55-08:00 (1797977995)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3218,6 +3218,21 @@ class Slothlet {
 			if (this.#buildNext(mark) !== null) return undefined;
 		}
 		return this.#runRecord();
+	}
+
+	/**
+	 * Whether the api tree the calling code reads is a run's own: the code runs in a `run()` / `scope()` that holds a tree
+	 * of its own (a copy made for its changes, or one a run it opened in shares), not the instance's.
+	 * @returns {boolean} True for code reading a run's tree.
+	 * @internal
+	 *
+	 * @example
+	 * if (slothlet._readsRunTree()) return true; // the api this instance holds is a run's
+	 */
+	_readsRunTree() {
+		if (this.#fields === null || this.#heldCopies === 0) return false;
+		const writer = this.#treeWriter();
+		return writer !== null && writer !== undefined && this.api !== this.#fields.api;
 	}
 
 	/**
