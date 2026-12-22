@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T14:58:33-08:00 (1797807513)
+ *	@Last modified time: 2026-12-22T08:42:39-08:00 (1797957759)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5398,6 +5398,44 @@ function loadOnStack(loads) {
 }
 
 /**
+ * The load pin (#2043): the pending load whose evaluation is making something now, for the async runtime's job
+ * hook: the innermost frame at a pending load's own file, walking out past slothlet's, Node's and any other file's
+ * frames (code the file's top level called), and stopping at a call slothlet entered (that call's own work) or at an
+ * awaiting frame. Unlike {@link loadOnStack}, a frame inside a function counts: an async function
+ * the file's top level started is still the file's evaluation until its first `await`. Only the file's own frames name
+ * a load; a helper's code alone names none. Null when no pending load's file is on the stack.
+ * @param {Iterable<{slothlet: object, filePath: string, moduleID: string|null, reload: string|null}>} loads - The loads pending.
+ * @returns {object|null} The load, or null.
+ * @internal
+ */
+function pendingLoadAtStack(loads) {
+	for (const frame of framesOf(runtime_captureFrames(32))) {
+		if (isFrameworkPath(frame.path)) {
+			if (frame.enter) return null;
+			continue;
+		}
+		// Node's own frames (the timer or promise being made, the job runner below a job) act for the code around them.
+		if (StringMethods.startsWith(frame.path, "node:") || frame.evaluated) continue;
+		if (frame.async) return null;
+		const tag = runtime_frameInstanceTag(frame.line);
+		const mount = runtime_frameModuleTag(frame.line);
+		const atPath = [];
+		for (const loading of setValues(loads)) {
+			if (tag && loading.slothlet?.instanceID !== tag) continue;
+			if (!runtime_loadIsAtPath(loading, frame.path)) continue;
+			if (!mount || !loading.moduleID || loading.moduleID === mount) listPush(atPath, loading);
+		}
+		if (atPath.length === 1) return atPath[0];
+		if (atPath.length > 1) {
+			const stamp = runtime_frameReloadStamp(frame.line);
+			const own = filterList(atPath, (loading) => (stamp === null ? loading.reload == null : loading.reload === stamp));
+			return own.length ? own[0] : atPath[0];
+		}
+	}
+	return null;
+}
+
+/**
  * Whether a node is gone from its tree: removed, or invalidated by a removal or a reload (#625).
  * @param {object} wrapper - The node's wrapper.
  * @returns {boolean} True when it is.
@@ -8357,6 +8395,7 @@ export function internals(consumer) {
 		isLeafFileFunction,
 		leafOfCopy,
 		loadOnStack,
+		pendingLoadAtStack,
 		hostCodeRunning,
 		hostCodeStart,
 		hostStartedByNames,
