@@ -16,7 +16,7 @@
 /**
  * @fileoverview The module the rules deny: a callable leaf and a folder.
  */
-globalThis.__t1705 ??= { getter: 0, loads: 0 };
+globalThis.__t1705 ??= { getter: 0, loads: 0, ran: 0 };
 globalThis.__t1705.loads++;
 export default {
 	/**
@@ -33,9 +33,10 @@ export default {
 	Thing: class Thing {},
 	/**
 	 * A callable leaf the other modules and the host call.
-	 * @returns {string} A fixed answer.
+	 * @returns {string} A fixed answer; each run is counted.
 	 */
 	peek() {
+		globalThis.__t1705.ran++;
 		return "peek";
 	},
 	/**

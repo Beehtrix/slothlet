@@ -50,7 +50,7 @@ for (const mode of ["eager", "lazy"])
 
 let api = null;
 beforeEach(() => {
-	globalThis.__t1705 = { getter: 0, loads: 0, deepLoads: 0 };
+	globalThis.__t1705 = { getter: 0, loads: 0, deepLoads: 0, ran: 0 };
 });
 afterEach(async () => {
 	await api?.shutdown();
@@ -137,26 +137,21 @@ describe.each(CONFIGS)("a denied call throws at the call: $name", (config) => {
 			});
 		}
 
-		it(`a denied call starts no load of its own, ${when}`, async () => {
+		it(`a denied call is never run, queued behind the load or not, ${when}`, async () => {
 			await open(config);
 			if (loaded) await api.secret;
-			// Reading the member starts the loads a read starts; the call adds none.
-			expect(await api.caller.readOnly()).toBe(true);
-			await new Promise((resolve) => setImmediate(resolve));
-			const afterRead = { ...globalThis.__t1705 };
-			expect(await api.caller.inside("nested")).toBe(DENIED);
-			await new Promise((resolve) => setImmediate(resolve));
-			expect(globalThis.__t1705.deepLoads).toBe(afterRead.deepLoads);
+			expect(await api.caller.inside("dotted")).toBe(DENIED);
+			// The load the call's own read started, awaited: a call queued behind it would have run by now.
+			await api.secret;
+			expect(globalThis.__t1705.ran).toBe(0);
 		});
 
 		it(`a denied call runs no getter, ${when}`, async () => {
 			await open(config);
 			if (loaded) await api.secret;
-			await new Promise((resolve) => setImmediate(resolve));
-			const before = globalThis.__t1705.getter;
 			expect(await api.caller.inside("getterMember")).toBe(DENIED);
-			await new Promise((resolve) => setImmediate(resolve));
-			expect(globalThis.__t1705.getter).toBe(before);
+			await api.secret;
+			expect(globalThis.__t1705.getter).toBe(0);
 		});
 
 		it(`an add whose module evaluation makes a denied call is refused and nothing is placed, ${when}`, async () => {

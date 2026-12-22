@@ -128,14 +128,6 @@ const sites = {
 	 */
 	constructed() {
 		return new self.secret.Thing();
-	},
-	/**
-	 * Reads the nested leaf the `nested` call site names, without calling it.
-	 * @returns {boolean} True once read.
-	 */
-	readOnly() {
-		void self.secret.sub.deep.peek;
-		return true;
 	}
 };
 
