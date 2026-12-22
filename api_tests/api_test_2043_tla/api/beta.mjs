@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:20:51-08:00 (1797956451)
+ *	@Last modified time: 2026-12-22T11:46:15-08:00 (1797968775)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -80,6 +80,12 @@ const fileTimer = setInterval(async () => {
 }, 1);
 fileTimer.unref?.();
 
+// A timer made by direct eval at the file's top level, while the file's own load is still pending: the eval'd code is
+// the file's own, and its job is the file's own with it.
+const evalJobs = [];
+const evalTimer = eval("setInterval(() => evalJobs.shift()?.(), 1)");
+evalTimer.unref?.();
+
 // A promise the file makes at its top level, resolved after the load by `releaseLater`: what the vault read its
 // continuation ran gave.
 let release;
@@ -126,6 +132,22 @@ export const viaTimerWho = () => new Promise((resolve) => jobs.push(() => resolv
  * await viaTimerFile(); // "SECRET"
  */
 export const viaTimerFile = () => new Promise((resolve) => fileJobs.push({ resolve }));
+
+/**
+ * Read the vault from the job the timer the file's top level made by direct eval runs.
+ * @returns {Promise<string>} What the vault holds, or the code of the error the read threw.
+ * @example
+ * await viaEvalTimer(); // "SECRET"
+ */
+export const viaEvalTimer = () => new Promise((resolve) => evalJobs.push(() => resolve(tryRead(() => self.vault.get()))));
+
+/**
+ * Read the vault's caller record from the job the timer the file's top level made by direct eval runs.
+ * @returns {Promise<string>} The caller's path, or the code of the error the read threw.
+ * @example
+ * await viaEvalTimerWho(); // "beta"
+ */
+export const viaEvalTimerWho = () => new Promise((resolve) => evalJobs.push(() => resolve(tryRead(() => self.vault.who()))));
 
 /**
  * Resolve the promise the file's top level left, and read what its continuation and the async function's continuation

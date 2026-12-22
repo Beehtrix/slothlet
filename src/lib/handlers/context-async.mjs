@@ -3710,10 +3710,34 @@ export class AsyncContextManager {
 	/**
 	 * The load pin (#2043): how many jobs were made in a load other than the flow they were made in. While none
 	 * were, nothing reads for them.
+	 *
+	 * It is not reset when `#loads` empties: a job the pin made keeps running after its load has settled — a timer a
+	 * file started while it waited, say — and its callback is told the load's store through the made-in record every
+	 * time it is entered (`activeStore`, #pinnedOf). Resetting the count would stop that lookup for every job of the
+	 * pin still pending. No new pin can happen once no load is pending (`loadPin` answers undefined then), so the
+	 * count stays where the pins that were made left it, and only the jobs of those pins pay the lookup.
 	 * @type {number}
 	 * @private
 	 */
 	#pinnedJobs = 0;
+
+	/**
+	 * The load pin (#2043): how many times {@link AsyncContextManager#loadPin} read the stack. The read happens only
+	 * once the other-load gate has passed — while a load of the instance other than the asking flow's own is pending,
+	 * with permissions on and `caller.provenance` off — so the count is what the gate saves when only the flow's own
+	 * load is pending.
+	 * @type {number}
+	 * @private
+	 */
+	#stackReads = 0;
+
+	/**
+	 * How many times {@link AsyncContextManager#loadPin} read the stack (see #stackReads).
+	 * @returns {number} The count.
+	 */
+	get stackReads() {
+		return this.#stackReads;
+	}
 
 	/**
 	 * The load pin (#2043): the load a resource was made in (see {@link AsyncContextManager#loadPin}), when the
@@ -3754,7 +3778,9 @@ export class AsyncContextManager {
 		if (!other) return undefined;
 		if (slothlet?.handlers?.permissionManager?.isEnabled?.() !== true || slothlet.config?.permissions?.caller?.provenance !== false)
 			return undefined;
-		const loading = this.#telling ? null : pendingLoadAtStack(this.#loads);
+		if (this.#telling) return undefined;
+		this.#stackReads++;
+		const loading = pendingLoadAtStack(this.#loads);
 		const pinned = loading?.[LOAD_STORE];
 		return pinned !== undefined && pinned[GENERATION_RECORD] !== generation ? pinned : undefined;
 	}

@@ -5429,7 +5429,13 @@ function pendingLoadAtStack(loads) {
 		if (atPath.length > 1) {
 			const stamp = runtime_frameReloadStamp(frame.line);
 			const own = filterList(atPath, (loading) => (stamp === null ? loading.reload == null : loading.reload === stamp));
-			return own.length ? own[0] : atPath[0];
+			if (own.length) return own[0];
+			// A frame with no module tag can still name several pending loads: the file at the root and as a mounted
+			// copy (a tagged frame never reaches here — the filter above keeps only the tag's own load). The frame is
+			// then code the innermost of those evaluations runs: the load nested inside the other's flow, which is the
+			// one that entered the set most recently — the set holds the loads in start order — so take that, not the
+			// first entry, which would answer by whichever load happened to start first.
+			return atPath[atPath.length - 1];
 		}
 	}
 	return null;

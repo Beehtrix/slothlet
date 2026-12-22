@@ -26,8 +26,8 @@
  * lib/util.mjs      a plain helper hub imports before plugin
  * api/alpha.mjs     starts loading shared.mjs with an import() it does not wait for; registers a bus listener
  * api/beta.mjs      imports shared.mjs and waits, starts loading shared2.mjs, reads the vault at its top level and
- *                   starts the timer, the async timer, the promise and the async function there, each of which reads
- *                   the vault once
+ *                   starts the timer, the async timer, the timer made by direct eval, the promise and the async
+ *                   function there, each of which reads the vault once
  * api/gamma.mjs     imports shared2.mjs and waits (a load nested in beta's) and starts a timer there
  * api/hub.mjs       imports util.mjs first, and queues what plugin hands it as jobs of its own
  * api/plugin.mjs    hands its own top-level function to sup's and hub's timers through globals
@@ -46,11 +46,12 @@
  * The read at the file's own top level is refused in every config alike: the file is still loading while its top level
  * runs, and code of a file still loading has no `self` (docs/PERMISSIONS.md, "Code that enters another flow by
  * itself"). The timer's queued job, the async timer's own read past its first `await` (the read is the continuation's
- * own, not a function the continuation calls), the continuation of the promise the file resolves after the load, the
- * continuation of the async function it starts there, the listener each of the two files registered on the bus fired
- * from one of sup's jobs, and a timer of the load nested in this one (gamma) are each read under seven rule sets: one
- * of the files denied the vault, and no rule at all. sup's and hub's routes are the handed-over code: what runs as the
- * runner with provenance off runs as its definer with it on.
+ * own, not a function the continuation calls), the job of the timer the file's top level made by direct eval, the
+ * continuation of the promise the file resolves after the load, the continuation of the async function it starts
+ * there, the listener each of the two files registered on the bus fired from one of sup's jobs, and a timer of the
+ * load nested in this one (gamma) are each read under seven rule sets: one of the files denied the vault, and no rule
+ * at all. sup's and hub's routes are the handed-over code: what runs as the runner with provenance off runs as its
+ * definer with it on.
  *
  * Each config and rule set runs in a Node process of its own, one instance alone in it: the handed-over code reaches
  * the other file's timer through `globalThis`, which instances in one process would share (see permissions-load-flow).
@@ -97,6 +98,7 @@ const ROUTES = [
 	"viaTimer",
 	"viaTimerWho",
 	"viaTimerFile",
+	"viaEvalTimer",
 	"nested",
 	"postLoadThen",
 	"postLoadAsyncFn",
@@ -132,6 +134,7 @@ const PROVENANCE_OFF = {
 	viaTimer: deniedBy("beta"),
 	viaTimerWho: deniedBy("beta", ["beta"]),
 	viaTimerFile: deniedBy("beta"),
+	viaEvalTimer: deniedBy("beta"),
 	nested: deniedBy("gamma"),
 	postLoadThen: deniedBy("beta"),
 	postLoadAsyncFn: deniedBy("beta"),
@@ -157,6 +160,11 @@ const PROVENANCE_ON = (runtime) => ({
 	viaTimer: deniedBy("beta"),
 	viaTimerWho: deniedBy("beta", ["beta", "viaTimerWho"]),
 	viaTimerFile: { ...deniedBy("beta"), alpha_denied: runtime === "async" ? DENIED : SECRET },
+	// The eval'd timer's read is held to both of its standpoints on the async runtime: the code is the file's own (its
+	// frames are eval'd ones the caller walk passes over), and the job runs in the load that started the module the
+	// file waited on, so the definer and the runner each have to allow the read. On the live runtime it is held beside
+	// the definer alone, as the handed-over code is.
+	viaEvalTimer: runtime === "async" ? { ...deniedBy("beta"), alpha_denied: DENIED } : deniedBy("beta"),
 	nested: deniedBy("gamma"),
 	postLoadThen: deniedBy("beta"),
 	postLoadAsyncFn: deniedBy("beta"),
@@ -224,6 +232,7 @@ function runConfig({ attribution, provenance, mode, runtime, caller }) {
 		row.viaTimer = await api.beta.viaTimer();
 		row.viaTimerWho = await api.beta.viaTimerWho();
 		row.viaTimerFile = await api.beta.viaTimerFile();
+		row.viaEvalTimer = await api.beta.viaEvalTimer();
 		row.nested = await api.gamma.viaTimer();
 		const seen = await api.beta.releaseLater();
 		row.postLoadThen = seen.then;
@@ -259,11 +268,57 @@ describe.each(MATRIX)("$name", (config) => {
 	});
 });
 
+describe("Permissions > the load pin and a file pending at the root and as a mounted copy", () => {
+	it("holds the root file's own jobs to the root file, not to the mounted copy pending beside it", async () => {
+		const { slothlet } = await import("@cldmv/slothlet");
+		const api = await slothlet({
+			base: DIR,
+			mode: "lazy",
+			runtime: "async",
+			silent: true,
+			permissions: {
+				policy: "allow",
+				rules: [
+					{ caller: "mirror", target: "vault.**", effect: "deny" },
+					{ caller: "mirror.**", target: "vault.**", effect: "deny" }
+				],
+				caller: { provenance: false, attribution: "precise" }
+			}
+		});
+		// The copy mounts first, so both files are touched in one pass and their loads are pending together while the
+		// root file's top level makes its jobs: an untagged frame of the root file matches both loads then.
+		await api.slothlet.api.add("mirror", DIR);
+		const rootJob = api.beta.viaTimer();
+		const copyJob = api.mirror.beta.viaTimer();
+		expect(await rootJob).toBe(SECRET);
+		expect(await copyJob).toBe(DENIED);
+	});
+});
+
 describe("Permissions > the load pin reads only while another load is pending", () => {
-	it("loadPin answers undefined while only the flow's own load is pending", () => {
+	it("reads the stack for no job made while only the flow's own load is pending", () => {
+		// The manager an instance runs, with the permission system on and `caller.provenance` off, and a load of its
+		// own: a job made in the load's own flow (the load is the only one pending) reads the stack for nothing. A
+		// file's own load cannot carry this row on a real instance: nothing made during a file's own evaluation asks
+		// the pin where it was made (traced), so the gate could not be caught either way.
 		const manager = new AsyncContextManager();
-		manager.initialize("unit-2043-pin");
-		const loading = { [GENERATION_RECORD]: {}, instanceID: () => "unit-2043-pin", wrapper: () => null, record: () => null };
+		manager.initialize("unit-2074-pin");
+		const slothlet = {
+			handlers: { permissionManager: { isEnabled: () => true } },
+			config: { permissions: { caller: { provenance: false, attribution: "precise" } } },
+			instanceID: () => "unit-2074-pin"
+		};
+		const loading = {
+			[GENERATION_RECORD]: {},
+			slothlet,
+			instanceID: () => "unit-2074-pin",
+			wrapper: () => null,
+			record: () => null,
+			filePath: "unit-2074.mjs",
+			moduleID: null,
+			reload: null
+		};
+		const readsBefore = manager.stackReads;
 		let answer = "not run";
 		manager.runModuleLoad(loading, () => {
 			manager.runModuleLoad(loading, () => {
@@ -271,5 +326,6 @@ describe("Permissions > the load pin reads only while another load is pending", 
 			});
 		});
 		expect(answer).toBeUndefined();
+		expect(manager.stackReads - readsBefore).toBe(0);
 	});
 });
