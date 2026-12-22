@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T02:59:50-08:00 (1797850790)
+ *	@Last modified time: 2026-12-22T08:20:18-08:00 (1797956418)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2396,6 +2396,15 @@ export function TrapsLayer(Base) {
 							};
 						}
 					}
+					// Whether the node's value holds or inherits a symbol member — its own key, one a prototype set on it
+					// supplies (a class instance's getter on its class's prototype among them, #1377), or one its
+					// prototype chain holds — decided from descriptors, so nothing of the value runs: a plain read runs
+					// no `has` trap (#1377 review). A module's own Proxy is not asked here at all — the read below takes
+					// the member path, which runs its `get` trap for the symbol and the asks beside it that any member
+					// read of the path makes, the host's read one descriptor ask among them and a module's read the
+					// member path's usual sequence. The tag branch and the generic symbol check below share the one
+					// decision (#2059): running it twice asked the descriptor twice for the same symbol.
+					let holdsSymbolMember;
 					if (prop === Symbol.toStringTag) {
 						// Return "Object" for object exports, "Function" for function exports
 						const impl = wrapperInternal.impl;
@@ -2408,10 +2417,19 @@ export function TrapsLayer(Base) {
 						if (typeof impl === "function") {
 							return "Function";
 						}
-						if (impl && typeof impl === "object" && typeof impl.default === "function") {
-							return "Function";
+						// A tag the value holds itself — its own, or one its prototype chain supplies, a class instance's
+						// getter on its class's prototype among them — is the value's own (#2059): the read goes on to the
+						// member path below, gated and wrapped as any member read is, and answers what plain JS answers,
+						// the getter run as the read runs it. Where the value holds none, the node answers the kind's
+						// label: "Function" for a namespace whose default export is a function, "Object" for any other.
+						holdsSymbolMember =
+							isModuleProxy(impl) || wrapper.___hasOwnSymbolMember(prop) || inheritsSymbol(wrapper, prop) || wrapper.___symbolOnImpl(prop);
+						if (!holdsSymbolMember) {
+							if (impl && typeof impl === "object" && typeof impl.default === "function") {
+								return "Function";
+							}
+							return "Object";
 						}
-						return "Object";
 					}
 					// A lazy node not loaded yet has made no instances, so `instanceof` against it answers false. It
 					// is answered here rather than through `prototype`, which stays unset until the node loads, so a
@@ -2436,20 +2454,17 @@ export function TrapsLayer(Base) {
 						}
 					}
 					// A symbol the module's value holds as its own key is a member, as in plain JS (`obj[sym]`); any other
-					// symbol is not one, and the wrapper has no answer of its own for it.
-					// One the node inherits from a prototype set on it, or one the value holds or inherits — a class
-					// instance's getter on its class's prototype, whose node does not own its prototype (#1377) — is read
-					// below, as a member by any other key is. The check decides from descriptors, so nothing of the value
-					// runs: a plain read runs no `has` trap (#1377 review). A module's own Proxy is not asked here at all —
-					// a plain read of it runs only its get trap, and the read below takes that path.
-					if (
-						typeof prop === "symbol" &&
-						!isModuleProxy(wrapperInternal.impl) &&
-						!wrapper.___hasOwnSymbolMember(prop) &&
-						!inheritsSymbol(wrapper, prop) &&
-						!wrapper.___symbolOnImpl(prop)
-					)
-						return undefined;
+					// symbol is not one, and the wrapper has no answer of its own for it. One the node inherits from a
+					// prototype set on it, or one the value holds or inherits, is read below, as a member by any other key
+					// is — the decision is the one the tag branch above took (`holdsSymbolMember`), run once (#2059).
+					if (typeof prop === "symbol") {
+						holdsSymbolMember ??=
+							isModuleProxy(wrapperInternal.impl) ||
+							wrapper.___hasOwnSymbolMember(prop) ||
+							inheritsSymbol(wrapper, prop) ||
+							wrapper.___symbolOnImpl(prop);
+						if (!holdsSymbolMember) return undefined;
+					}
 					// A closed function node's own `length` and `name` are read from the shell that holds them, as a sealed or frozen
 					// one already is: a definition of either lands there and reads back (#1634).
 					if (
