@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T12:18:00-08:00 (1797970680)
+ *	@Last modified time: 2026-12-22T13:36:47-08:00 (1797975407)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -18,14 +18,16 @@
  * `run()` / `scope()` are refused with `RUN_LIFECYCLE_REFUSED`: a run is a snapshot of the instance as of its start,
  * and none of them may rebuild, start over or tear down a copy of it. The refusal covers the run's callback, its
  * `run.self` view, a full scope, a nested run, and work the run left behind that still carries its context (a timer
- * the run set, answered after the callback settled). The same calls from the host outside any run still work, and a
- * refused call leaves the instance as it is.
+ * the run set, a listener still on its emitter, a promise chain the host holds, each answered after the callback
+ * settled). The same calls from the host outside any run still work. A refused call leaves the instance as it is: its
+ * ID is unchanged, it announces no lifecycle event, and the run's own tree keeps what it added.
  *
  * Fixture (written at run time): `math/math.mjs`, whose `add()` answers a sum, so every refused call can be followed
- * by the instance still answering.
+ * by the instance still answering; `extra/extra.mjs`, which a run adds to its own tree.
  */
 import path from "node:path";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import slothlet from "@cldmv/slothlet";
 
@@ -36,6 +38,8 @@ beforeAll(() => {
 	rmSync(ROOT, { recursive: true, force: true });
 	mkdirSync(path.join(BASE, "math"), { recursive: true });
 	writeFileSync(path.join(BASE, "math", "math.mjs"), "export function add(a, b) {\n\treturn a + b;\n}\n");
+	mkdirSync(path.join(BASE, "extra"), { recursive: true });
+	writeFileSync(path.join(BASE, "extra", "extra.mjs"), 'export function mark() {\n\treturn "kept";\n}\n');
 });
 
 afterAll(() => {
@@ -123,11 +127,36 @@ describe.each([["async"], ["live"]])("lifecycle calls inside a run are refused â
 					code: "RUN_LIFECYCLE_REFUSED"
 				});
 
+			/**
+			 * What the instance is before a refused call: its ID, and the lifecycle events it announces (a rebuild or a
+			 * teardown announces some).
+			 * @param {object} api - The api.
+			 * @returns {{id: string, events: string[]}} The ID and the events listener.
+			 */
+			const watched = (api) => {
+				const events = [];
+				for (const event of ["init", "restarted", "restart", "shutdown"]) api.slothlet.lifecycle.on(event, () => events.push(event));
+				return { id: api.slothlet.instance.id, events };
+			};
+
+			/**
+			 * A refused call left the instance as it was: its ID unchanged, no lifecycle event announced, and it still answers.
+			 * @param {object} api - The api.
+			 * @param {{id: string, events: string[]}} before - What the instance was before the call.
+			 * @returns {Promise<void>} Settles once the checks ran.
+			 */
+			const unchanged = async (api, before) => {
+				expect(api.slothlet.instance.id).toBe(before.id);
+				expect(before.events).toEqual([]);
+				expect(await api.math.add(1, 2)).toBe(3);
+			};
+
 			it.each(Object.keys(SURFACES))("%s in the run's callback is refused and leaves the instance as it is", async (surface) => {
 				const api = await make();
 				try {
+					const before = watched(api);
 					await refused(api, "run", surface);
-					expect(await api.math.add(1, 2)).toBe(3);
+					await unchanged(api, before);
 				} finally {
 					await api.slothlet.shutdown();
 				}
@@ -136,8 +165,9 @@ describe.each([["async"], ["live"]])("lifecycle calls inside a run are refused â
 			it.each(Object.keys(SURFACES))("%s through the run's own self is refused and leaves the instance as it is", async (surface) => {
 				const api = await make();
 				try {
+					const before = watched(api);
 					await refused(api, "run.self", surface);
-					expect(await api.math.add(1, 2)).toBe(3);
+					await unchanged(api, before);
 				} finally {
 					await api.slothlet.shutdown();
 				}
@@ -146,8 +176,9 @@ describe.each([["async"], ["live"]])("lifecycle calls inside a run are refused â
 			it.each(Object.keys(SURFACES))("%s in a full scope is refused and leaves the instance as it is", async (surface) => {
 				const api = await make();
 				try {
+					const before = watched(api);
 					await refused(api, "scope", surface);
-					expect(await api.math.add(1, 2)).toBe(3);
+					await unchanged(api, before);
 				} finally {
 					await api.slothlet.shutdown();
 				}
@@ -156,8 +187,9 @@ describe.each([["async"], ["live"]])("lifecycle calls inside a run are refused â
 			it.each(Object.keys(SURFACES))("%s in a nested run is refused and leaves the instance as it is", async (surface) => {
 				const api = await make();
 				try {
+					const before = watched(api);
 					await refused(api, "nested", surface);
-					expect(await api.math.add(1, 2)).toBe(3);
+					await unchanged(api, before);
 				} finally {
 					await api.slothlet.shutdown();
 				}
@@ -166,8 +198,67 @@ describe.each([["async"], ["live"]])("lifecycle calls inside a run are refused â
 			it.each(Object.keys(SURFACES))("%s from work the run left behind is refused and leaves the instance as it is", async (surface) => {
 				const api = await make();
 				try {
+					const before = watched(api);
 					await refused(api, "late", surface);
-					expect(await api.math.add(1, 2)).toBe(3);
+					await unchanged(api, before);
+				} finally {
+					await api.slothlet.shutdown();
+				}
+			});
+
+			it.each(Object.keys(SURFACES))("a refused %s leaves the run's own tree with its add", async (surface) => {
+				const api = await make();
+				try {
+					/** @type {string|null} */
+					let kept = null;
+					await api.slothlet.context.run({}, async () => {
+						await api.slothlet.api.add("extra", path.join(BASE, "extra"));
+						await expect(SURFACES[surface](api)).rejects.toMatchObject({ code: "RUN_LIFECYCLE_REFUSED" });
+						kept = await api.extra.mark();
+					});
+					expect(kept).toBe("kept");
+				} finally {
+					await api.slothlet.shutdown();
+				}
+			});
+
+			it("reload() from a listener the run left behind is refused after the run's callback settled", async () => {
+				const api = await make();
+				try {
+					const before = watched(api);
+					const done = gate();
+					const emitter = new EventEmitter();
+					/** @type {Promise<*>} */
+					let answer;
+					await api.slothlet.context.run({}, () => {
+						// The listener stays on the emitter once the run's callback has settled, and the run's work counts
+						// until it fires: it still carries the run's context, so the call is still refused.
+						emitter.once("tick", () => {
+							answer = SURFACES.reload(api).catch((error) => error.code);
+							done.release();
+						});
+					});
+					emitter.emit("tick");
+					expect(await done.promise.then(() => answer)).toBe("RUN_LIFECYCLE_REFUSED");
+					await unchanged(api, before);
+				} finally {
+					await api.slothlet.shutdown();
+				}
+			});
+
+			it("reload() from a promise chain the host releases after the run ended is refused", async () => {
+				const api = await make();
+				try {
+					const before = watched(api);
+					/** @type {Promise<*>} */
+					let chain;
+					await api.slothlet.context.run({}, () => {
+						// The run's callback settles at once and the chain it left is the host's to release; it still carries
+						// the run's context, so the call is still refused.
+						chain = Promise.resolve().then(() => SURFACES.reload(api));
+					});
+					await expect(chain).rejects.toMatchObject({ code: "RUN_LIFECYCLE_REFUSED" });
+					await unchanged(api, before);
 				} finally {
 					await api.slothlet.shutdown();
 				}
