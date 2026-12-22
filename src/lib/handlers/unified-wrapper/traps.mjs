@@ -3023,15 +3023,18 @@ export function TrapsLayer(Base) {
 						if (held !== undefined) return held;
 					}
 
-					// What the module's own getter answered is the node standing for it at the getter's path (#1469): the same
-					// answer read again is the same node, as the same object stored as data is, and a new answer is a new node.
-					if (
+					// Whether the member is an accessor of the impl's own, told from its description. A module's own Proxy (one over an
+					// array reaches here for an element) answers a member through its get trap, which has run: it holds no getter of
+					// its own here, and asking it for the member's description would run one more of its traps than plain JS does.
+					const ownGetter =
 						!isInherited &&
-						typeof prop === "string" &&
 						currentImpl !== null &&
 						(typeof currentImpl === "object" || typeof currentImpl === "function") &&
-						typeof Objects.getOwnPropertyDescriptor(currentImpl, prop)?.get === "function"
-					) {
+						!util.types.isProxy(currentImpl) &&
+						typeof Objects.getOwnPropertyDescriptor(currentImpl, prop)?.get === "function";
+					// What the module's own getter answered is the node standing for it at the getter's path (#1469): the same
+					// answer read again is the same node, as the same object stored as data is, and a new answer is a new node.
+					if (ownGetter && typeof prop === "string") {
 						const answered = answerNode(wrapper, prop, value);
 						if (answered !== null) return answered;
 					}
@@ -3057,7 +3060,7 @@ export function TrapsLayer(Base) {
 						noteAnswerNode(wrapper, prop, wrapped);
 						return keepInheritedMemberNode(wrapper, prop, value, wrapped);
 					}
-					if (wrapped && typeof Objects.getOwnPropertyDescriptor(currentImpl, prop)?.get === "function") {
+					if (wrapped && ownGetter) {
 						// The node stands at the getter's path for what it answered: a rule naming the path covers what it holds, as
 						// one naming a data member's node does (#1469).
 						noteAnswerNode(wrapper, prop, wrapped);
