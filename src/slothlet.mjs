@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T12:52:36-08:00 (1797713556)
+ *	@Last modified time: 2026-12-21T02:07:29-08:00 (1797847649)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -112,6 +112,7 @@ import {
 	GENERATION_REPLACED,
 	RUN_DONE,
 	RUN_OPENED,
+	RUN_SELF,
 	COPY_SOURCE_URL,
 	RUN_BUILD_SEAL,
 	RECORD_OPERATION,
@@ -1462,7 +1463,8 @@ class Slothlet {
 				// code, the root module's for the host's. Skipping it keeps the root member's own impl:changed from
 				// reaching the registry with moduleID null, which OwnershipManager#register refuses with
 				// OWNERSHIP_MODULE_ID_INVALID and the emit reports as a WARNING_LIFECYCLE_HANDLER_ERROR (#1632). A
-				// contribution with no module neither registers nor fires the public event.
+				// contribution with no module neither registers nor fires the public event. The same holds for a full-isolation
+				// run's tree write, whose copied nodes carry no module metadata, so a run leaves no warning behind.
 				if (!data.moduleID) return;
 				// Get collision mode from config or use default
 				// config.api.collision.mode.api is always set after normalization; "merge" fallback never reached.
@@ -2960,6 +2962,15 @@ class Slothlet {
 			this.#releaseCopy(token);
 			token.values = null;
 		}
+		// The run's views outlive the record: a view the run handed out answers the run's changes and reads as the run
+		// read the instance after this, and keeps handing out the same views it did in the run. The views chain back to
+		// the run through the per-path view caches it holds, and the caches hold every view, so the run is what holds
+		// them: the caches are reachable from the run alone, and a node or a reader that outlives the run keys a cache
+		// entry without keeping the cache itself. The run is held by this record's own reference, and by a nested run
+		// that outlives it through `run.parent`, on purpose: that link is how the nested run keeps the parent's writes
+		// (`holderOf` and `adopted` walk it). Nulling this reference lets the run, the caches and every view go
+		// together once no such nested run is left (#1775).
+		record[RUN_SELF] = null;
 	}
 
 	/**
