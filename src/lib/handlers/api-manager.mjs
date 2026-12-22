@@ -298,7 +298,7 @@ function heldMember(wrapper, key) {
 }
 
 /**
- * Give a node the member another node holds: the accessor itself when it holds one, as a data member otherwise.
+ * Give a node the member another node holds: an adopted accessor is re-adopted onto the target, any other accessor is copied as it is, and a data member is carried as data.
  * @param {object} target - The node to give it to.
  * @param {object} source - The node that holds it.
  * @param {string} key - The member's name.
@@ -311,7 +311,7 @@ function carryMember(target, source, key) {
 	const descriptor = Objects.getOwnPropertyDescriptor(source, key);
 	if (descriptor !== undefined && !("value" in descriptor)) {
 		// An accessor a module's own getter was adopted as runs on the node that now holds it, so what it reads is read
-		// under that node's rules; any other accessor is copied as it is. Neither runs the getter here (#1469).
+		// under that node's rules; any other accessor is copied as it is. Neither runs the getter here (#2131, #1469).
 		unifiedWrapperOwn.UnifiedWrapper._copyMember(source, target, key);
 		return;
 	}

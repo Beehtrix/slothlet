@@ -41,12 +41,12 @@ for (const { config, name } of getMatrixConfigs()) {
 			api = null;
 		});
 
-		const load = async (mode) => {
+		const load = async (mode, permissions = PERMISSIONS) => {
 			api = await slothlet({
 				...config,
 				base: path.join(ROOT, "base"),
 				silent: true,
-				permissions: PERMISSIONS,
+				permissions,
 				api: { ...config.api, collision: { mode: { initial: "merge", api: mode } }, mutations: { add: true, remove: true } }
 			});
 			await api.slothlet.api.add("h", path.join(ROOT, "add", "h"), { id: "x" });
@@ -54,12 +54,32 @@ for (const { config, name } of getMatrixConfigs()) {
 
 		it.each(["merge", "merge-replace"])("%s: a read by the host is refused", async (mode) => {
 			await load(mode);
-			expect(() => api.h.box.me).toThrow(expect.objectContaining({ code: "PERMISSION_DENIED" }));
+			expect(() => api.h.box.me).toThrow(
+				expect.objectContaining({ code: "PERMISSION_DENIED", message: expect.stringContaining("h.box.plain") })
+			);
 		});
 
 		it.each(["merge", "merge-replace"])("%s: a read by a module is refused", async (mode) => {
 			await load(mode);
-			await expect((async () => api.r.read.me())()).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+			await expect((async () => api.r.read.me())()).rejects.toMatchObject({
+				code: "PERMISSION_DENIED",
+				message: expect.stringContaining("h.box.plain")
+			});
+		});
+
+		it.each([
+			["merge", 1],
+			["merge-replace", 2]
+		])("%s: with no rule the host and a module read %i", async (mode, expected) => {
+			await load(mode, { mode: "on", policy: "allow", rules: [] });
+			expect(api.h.box.me).toBe(expected);
+			expect(await api.r.read.me()).toBe(expected);
+		});
+
+		it("replace: with the rule the host and a module read 2", async () => {
+			await load("replace");
+			expect(api.h.box.me).toBe(2);
+			expect(await api.r.read.me()).toBe(2);
 		});
 	});
 }
