@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T00:04:37-08:00 (1797926677)
+ *	@Last modified time: 2026-12-22T03:15:52-08:00 (1797938152)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -17,7 +17,7 @@
  * @fileoverview A module that calls the denied module at each read site a call is written at.
  */
 import { self } from "@cldmv/slothlet/runtime";
-export default {
+const sites = {
 	/**
 	 * Calls through a member read.
 	 * @returns {*} The call's answer.
@@ -102,10 +102,63 @@ export default {
 		return Promise.any([self.secret.peek()]);
 	},
 	/**
+	 * Calls through `Reflect.apply`.
+	 * @returns {*} The call's answer.
+	 */
+	reflectApply() {
+		return Reflect.apply(self.secret.peek, self.secret, []);
+	},
+	/**
+	 * Calls a leaf of a folder nested under the denied module.
+	 * @returns {*} The call's answer.
+	 */
+	nested() {
+		return self.secret.sub.deep.peek();
+	},
+	/**
+	 * Calls a function a getter member hands out.
+	 * @returns {*} The call's answer.
+	 */
+	getterMember() {
+		return self.secret.lazyFn();
+	},
+	/**
+	 * Constructs a class member of the denied module.
+	 * @returns {*} The instance.
+	 */
+	constructed() {
+		return new self.secret.Thing();
+	},
+	/**
+	 * Reads the nested leaf the `nested` call site names, without calling it.
+	 * @returns {boolean} True once read.
+	 */
+	readOnly() {
+		void self.secret.sub.deep.peek;
+		return true;
+	}
+};
+
+export default {
+	...sites,
+	/**
 	 * Calls an allowed module.
 	 * @returns {*} The call's answer.
 	 */
 	allowed() {
 		return self.open.ok();
+	},
+	/**
+	 * Makes the named site's call inside a `try` and reports where it ended.
+	 * @param {string} site - The site's name.
+	 * @returns {string} The refusal's code when the call threw at the call, `returned` when it came back.
+	 */
+	inside(site) {
+		try {
+			void sites[site]();
+			return "returned";
+		} catch (error) {
+			return error?.code ?? String(error);
+		}
 	}
 };

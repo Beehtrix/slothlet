@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T00:14:07-08:00 (1797927247)
+ *	@Last modified time: 2026-12-22T03:25:56-08:00 (1797938756)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -29,7 +29,7 @@
  *
  * @module tests/vitests/suites/permissions/lazy-deny-at-call
  */
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, beforeEach } from "vitest";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import slothlet from "@cldmv/slothlet";
@@ -38,6 +38,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.resolve(HERE, "../../../../api_tests/api_test_1705_deny_at_call");
 const API = path.join(FIXTURE, "api");
 const MODS = path.join(FIXTURE, "mods");
+const MODS_BUILD = path.join(FIXTURE, "mods-build");
 const DENIED = "PERMISSION_DENIED";
 
 const RULES = { policy: "allow", rules: [{ caller: "**", target: "secret.**", effect: "deny" }] };
@@ -48,6 +49,9 @@ for (const mode of ["eager", "lazy"])
 		for (const attribution of ["precise", "fast"]) CONFIGS.push({ name: `${mode}/${runtime}/${attribution}`, mode, runtime, attribution });
 
 let api = null;
+beforeEach(() => {
+	globalThis.__t1705 = { getter: 0, loads: 0, deepLoads: 0 };
+});
 afterEach(async () => {
 	await api?.shutdown();
 	api = null;
@@ -105,21 +109,64 @@ describe.each(CONFIGS)("a denied call throws at the call: $name", (config) => {
 			it(`a module's Promise.${combinator}([call()]) throws while the array is built, ${when}`, async () => {
 				await open(config);
 				if (loaded) await api.secret;
+				expect(await api.caller.inside(combinator)).toBe(DENIED);
 				const { ended, reports } = await withReports(() => api.caller[combinator]());
 				expect(ended).toBe(DENIED);
 				expect(reports).toEqual([]);
 			});
 		}
 
-		for (const site of ["dotted", "bracket", "destructured", "applied", "called"]) {
-			it(`a module's ${site} call is refused, ${when}`, async () => {
+		for (const site of [
+			"dotted",
+			"bracket",
+			"destructured",
+			"applied",
+			"called",
+			"reflectApply",
+			"nested",
+			"getterMember",
+			"constructed"
+		]) {
+			it(`a module's ${site} call throws at the call, ${when}`, async () => {
 				await open(config);
 				if (loaded) await api.secret;
+				expect(await api.caller.inside(site)).toBe(DENIED);
 				const { ended, reports } = await withReports(() => api.caller[site]());
 				expect(ended).toBe(DENIED);
 				expect(reports).toEqual([]);
 			});
 		}
+
+		it(`a denied call starts no load of its own, ${when}`, async () => {
+			await open(config);
+			if (loaded) await api.secret;
+			// Reading the member starts the loads a read starts; the call adds none.
+			expect(await api.caller.readOnly()).toBe(true);
+			await new Promise((resolve) => setImmediate(resolve));
+			const afterRead = { ...globalThis.__t1705 };
+			expect(await api.caller.inside("nested")).toBe(DENIED);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(globalThis.__t1705.deepLoads).toBe(afterRead.deepLoads);
+		});
+
+		it(`a denied call runs no getter, ${when}`, async () => {
+			await open(config);
+			if (loaded) await api.secret;
+			await new Promise((resolve) => setImmediate(resolve));
+			const before = globalThis.__t1705.getter;
+			expect(await api.caller.inside("getterMember")).toBe(DENIED);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(globalThis.__t1705.getter).toBe(before);
+		});
+
+		it(`an add whose module evaluation makes a denied call is refused and nothing is placed, ${when}`, async () => {
+			await open(config);
+			if (loaded) await api.secret;
+			const { ended, reports } = await withReports(() => api.slothlet.api.add("built", MODS_BUILD));
+			expect(ended).not.toBe("ok");
+			expect(reports).toEqual([]);
+			expect(api.built).toBeUndefined();
+		});
 
 		it(`the issue's shape, an add whose walk reaches a Proxy that calls the denied module, is refused, ${when}`, async () => {
 			await open(config);
@@ -127,6 +174,7 @@ describe.each(CONFIGS)("a denied call throws at the call: $name", (config) => {
 			const { ended, reports } = await withReports(() => api.slothlet.api.add("data2.deep.l4.mod", MODS));
 			expect(ended).toBe(DENIED);
 			expect(reports).toEqual([]);
+			expect(Object.keys(api.data2.deep.l4)).not.toContain("mod");
 		});
 
 		it(`a root add whose content member is a Proxy that calls the denied module places nothing, ${when}`, async () => {

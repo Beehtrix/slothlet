@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T00:04:37-08:00 (1797926677)
+ *	@Last modified time: 2026-12-22T03:15:52-08:00 (1797938152)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -16,7 +16,21 @@
 /**
  * @fileoverview The module the rules deny: a callable leaf and a folder.
  */
+globalThis.__t1705 ??= { getter: 0, loads: 0 };
+globalThis.__t1705.loads++;
 export default {
+	/**
+	 * A getter whose body counts its runs and hands out a function.
+	 * @returns {Function} A function answering a fixed value.
+	 */
+	get lazyFn() {
+		globalThis.__t1705.getter++;
+		return () => "lazyFn";
+	},
+	/**
+	 * A class the host and modules construct.
+	 */
+	Thing: class Thing {},
 	/**
 	 * A callable leaf the other modules and the host call.
 	 * @returns {string} A fixed answer.
