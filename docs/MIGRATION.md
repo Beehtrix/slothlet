@@ -338,7 +338,7 @@ await api.plugins.http.setup({ register: (fn) => server.addHook("onRequest", pin
 ### Code from before `restart()` is refused after it, with permissions on
 
 - v3: a function, bound function, closure or method a module returned before `restart()` kept working afterwards with the rebuilt instance's rights.
-- v4: while the permission system is on, everything such code does through `self` after the restart is refused with `PERMISSION_DENIED`, and so is a snapshot its call took, whether the host runs it outside any call or inside a `run()` / `scope()`. `reload()`, `restart()` and `shutdown()` inside a `run()` / `scope()` are refused with `RUN_LIFECYCLE_REFUSED`. Read the member from `api` again (a held reference is re-pointed) to reach the new instance's code. `reload()` is not a restart: code from before a reload keeps working. With the permission system off, such code keeps working after a restart too.
+- v4: while the permission system is on, everything such code does through `self` after the restart is refused with `PERMISSION_DENIED`, and so is a snapshot its call took, whether the host runs it outside any call or inside a `run()` / `scope()`. `reload()`, `restart()` and `shutdown()` (and the root `shutdown()` / `destroy()`) inside a `run()` / `scope()` are refused with `RUN_LIFECYCLE_REFUSED`. Read the member from `api` again (a held reference is re-pointed) to reach the new instance's code. `reload()` is not a restart: code from before a reload keeps working. With the permission system off, such code keeps working after a restart too.
 
 A `run()` / `scope()` open across a `restart()` that fails is refused as after `shutdown()`: its modules' calls through `self` throw `CONTEXT_NOT_ACTIVE_SELF`. See [RELOAD.md](./RELOAD.md).
 

@@ -690,7 +690,7 @@ class Slothlet {
 	/**
 	 * The set each tree built for a copy belongs to, by the tree's epoch (see {@link Slothlet#buildCopy}): a lazy node of
 	 * that tree loads into it, whichever code asked for the load.
-	 * @type {Map<number, {values: object, bust: number|null}>}
+	 * @type {Map<number, {values: object}>}
 	 * @private
 	 */
 	#treeSets = new Map();
@@ -2361,7 +2361,7 @@ class Slothlet {
 				? MapMethods.get(this.#treeSets, wrapper.____slothletInternal?.epoch)
 				: undefined;
 		if (entry !== undefined) {
-			const mark = { copyOf: this, next: entry.values, kind: "materialize", bust: entry.bust, silent: this[SILENT_BUILD]() };
+			const mark = { copyOf: this, next: entry.values, kind: "materialize", silent: this[SILENT_BUILD]() };
 			const owner = WeakMapMethods.get(this.#treeOwners, entry.values.api);
 			const id = this.#loadIDOf(owner);
 			const inSet = () => runInClosingBuild(this, mark, load);
@@ -2378,8 +2378,7 @@ class Slothlet {
 		const inSet =
 			values === null
 				? load
-				: () =>
-						runInClosingBuild(this, { copyOf: this, next: values, kind: "materialize", bust: null, silent: this[SILENT_BUILD]() }, load);
+				: () => runInClosingBuild(this, { copyOf: this, next: values, kind: "materialize", silent: this[SILENT_BUILD]() }, load);
 		if (id === this.instanceID) return inSet();
 		return runLoadAs(this, id, inSet);
 	}
@@ -3651,7 +3650,6 @@ class Slothlet {
 			view,
 			kind: "copy",
 			silent: true,
-			bust: null,
 			asOf,
 			builtinsOf,
 			outer
@@ -3661,7 +3659,7 @@ class Slothlet {
 		// (#876) — instead of the unbusted URL its own build would import, which Node's module cache still answers with
 		// the record a reload replaced (#1302).
 		next._copySourceLoader = view.processors?.loader ?? null;
-		MapMethods.set(this.#treeSets, epoch, { values: next, bust: mark.bust });
+		MapMethods.set(this.#treeSets, epoch, { values: next });
 		const build = () => this._runAsHost(() => this.#buildCopyOnto(mark, history));
 		// The tree being built is one apart from the instance's from its first node on.
 		this._treeCopies++;
@@ -3772,8 +3770,7 @@ class Slothlet {
 			noBase: this.config.base === null,
 			mode: this.config.mode,
 			moduleID: baseModuleId,
-			hidden: this.config.hidden ?? null,
-			cacheBust: mark.bust
+			hidden: this.config.hidden ?? null
 		});
 		this.api = baseApi;
 		const apiWithBuiltins = await this.buildFinalAPI(this.api);
@@ -3947,7 +3944,7 @@ class Slothlet {
 	 * answers with the loader it remembered from its build, so its lazy nodes load the copied tree's modules once they
 	 * materialize (see #1302).
 	 * @param {number|null} [ownBust=null] - The stamp the load itself carries, when it has one.
-	 * @returns {object|number|null} The loader, or null.
+	 * @returns {object|null} The loader, or null.
 	 * @internal
 	 */
 	[COPY_SOURCE_URL](ownBust = null) {

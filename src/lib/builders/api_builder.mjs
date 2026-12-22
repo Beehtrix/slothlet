@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T12:15:11-08:00 (1797970511)
+ *	@Last modified time: 2026-12-22T14:41:15-08:00 (1797979275)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3524,6 +3524,8 @@ export class ApiBuilder extends ComponentBase {
 			 * code runs. `api.shutdown()` is the entry point that also calls the root `shutdown` hook.
 			 */
 			shutdown: async () => {
+				// A run's call is refused before any routine runs: the refusal leaves the modules untouched.
+				slothlet._refuseRunLifecycle?.(["slothlet", "shutdown"]);
 				// Stackable lifecycle routines (#341): this is the OTHER of the two shutdown entry
 				// points (the root `api.shutdown()` built by `createShutdownFunction()` is the other) —
 				// it skips user hooks / collectLifecycleHooks by design, but must still run every

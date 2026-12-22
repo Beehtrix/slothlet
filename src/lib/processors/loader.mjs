@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T13:36:47-08:00 (1797975407)
+ *	@Last modified time: 2026-12-22T14:41:35-08:00 (1797979295)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -692,8 +692,7 @@ export class Loader extends ComponentBase {
 		if (typeof copySource === "function") {
 			// A load that carries a stamp of its own (a reload of the copy's module) reads the file under it, whatever the copied tree imported.
 			const source = Reflect.apply(copySource, this.slothlet, [cacheBust]);
-			if (typeof source === "number") cacheBust ??= source;
-			else if (source !== null && source !== this) copyFrom = source;
+			if (source !== null && source !== this) copyFrom = source;
 		}
 		// Slothlet's runtime is loaded before any api file is, from outside every file's load (see ensureRuntimeLoaded).
 		if (!runtimeLoaded) {

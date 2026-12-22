@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T13:36:47-08:00 (1797975407)
+ *	@Last modified time: 2026-12-22T14:43:26-08:00 (1797979406)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -33,6 +33,8 @@ import slothlet from "@cldmv/slothlet";
 
 const ROOT = path.join(process.cwd(), "tmp", "run-lifecycle-refused");
 const BASE = path.join(ROOT, "api");
+const ROUTINE_BASE = path.join(ROOT, "routine-api");
+const CALLS = "__runLifecycleRefusedCalls";
 
 beforeAll(() => {
 	rmSync(ROOT, { recursive: true, force: true });
@@ -40,9 +42,17 @@ beforeAll(() => {
 	writeFileSync(path.join(BASE, "math", "math.mjs"), "export function add(a, b) {\n\treturn a + b;\n}\n");
 	mkdirSync(path.join(BASE, "extra"), { recursive: true });
 	writeFileSync(path.join(BASE, "extra", "extra.mjs"), 'export function mark() {\n\treturn "kept";\n}\n');
+	mkdirSync(path.join(ROUTINE_BASE, "math"), { recursive: true });
+	writeFileSync(path.join(ROUTINE_BASE, "math", "math.mjs"), "export function add(a, b) {\n\treturn a + b;\n}\n");
+	// A root shutdown export is a contribution to the shutdown routine; it records every call it gets.
+	writeFileSync(
+		path.join(ROUTINE_BASE, "shutdown.mjs"),
+		`export function shutdown() {\n\t(globalThis.${CALLS} ??= []).push("root.shutdown");\n}\n`
+	);
 });
 
 afterAll(() => {
+	delete globalThis[CALLS];
 	rmSync(ROOT, { recursive: true, force: true });
 });
 
@@ -100,7 +110,7 @@ const PLACES = {
 };
 
 describe.each([["async"], ["live"]])("lifecycle calls inside a run are refused â€” %s runtime", (runtime) => {
-	describe.each([["off"], ["on"]])("permissions %s", (permissionMode) => {
+	describe.each([["none"], ["off"], ["disabled"], ["on"]])("permissions %s", (permissionMode) => {
 		describe.each([["eager"], ["lazy"]])("%s mode", (loadMode) => {
 			/**
 			 * Make an instance the rows read `math.add()` from.
@@ -112,7 +122,7 @@ describe.each([["async"], ["live"]])("lifecycle calls inside a run are refused â
 					runtime,
 					mode: loadMode,
 					silent: true,
-					...(permissionMode === "off" ? {} : { permissions: permissionMode })
+					...(permissionMode === "none" ? {} : { permissions: permissionMode })
 				});
 
 			/**
@@ -219,6 +229,28 @@ describe.each([["async"], ["live"]])("lifecycle calls inside a run are refused â
 					expect(kept).toBe("kept");
 				} finally {
 					await api.slothlet.shutdown();
+				}
+			});
+
+			it("shutdown() in a run is refused before any shutdown routine runs", async () => {
+				delete globalThis[CALLS];
+				const api = await slothlet({
+					base: ROUTINE_BASE,
+					runtime,
+					mode: loadMode,
+					silent: true,
+					routines: { auto: true },
+					...(permissionMode === "none" ? {} : { permissions: permissionMode })
+				});
+				try {
+					await expect(api.slothlet.context.run({}, () => api.slothlet.shutdown())).rejects.toMatchObject({
+						code: "RUN_LIFECYCLE_REFUSED"
+					});
+					expect(globalThis[CALLS] ?? []).toEqual([]);
+					expect(await api.math.add(1, 2)).toBe(3);
+				} finally {
+					await api.slothlet.shutdown();
+					delete globalThis[CALLS];
 				}
 			});
 
