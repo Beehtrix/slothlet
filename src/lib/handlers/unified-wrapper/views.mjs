@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T19:18:08-08:00 (1797736688)
+ *	@Last modified time: 2026-12-22T12:56:56-08:00 (1797973016)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4080,7 +4080,14 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 				const handed = takeAccess(view);
 				const access = handed ?? beginAccess();
 				try {
-					return describeMember(prop, access);
+					const descriptor = describeMember(prop, access);
+					// The description hands out what a read of the member hands the same reader: the get trap's own hand-out
+					// (a node as its view, over the wrapper as a captured view of it), so both paths hand the same object
+					// and a reader comparing one against the other — Node's own deep equality walks descriptors — sees one
+					// view. A description that answers no value (an accessor) is handed out as it is, as the node view
+					// reports its accessor functions.
+					if (!descriptor || !("value" in descriptor)) return descriptor;
+					return { __proto__: null, ...descriptor, value: handOut(prop, descriptor.value) };
 				} finally {
 					if (handed === null) endAccess(access);
 				}
