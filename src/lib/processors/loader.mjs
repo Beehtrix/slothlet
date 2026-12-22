@@ -1839,7 +1839,10 @@ export class Loader extends ComponentBase {
 	 * reloads, and not a URL some module wrote out for it. The newest {@link Loader.IMPORTED_URLS_PER_FILE} URLs are
 	 * kept, so a query is matched on what the loader's own queries of the file share less the `_reload` bust each
 	 * reload carries (#2019): a frame of a copy an older reload imported places once the newest list no longer holds
-	 * its URL. A query with a parameter of its own still fails, as does one whose tags no import carried.
+	 * its URL. A query with a parameter of its own still fails, as does one whose tags no import carried. The
+	 * `_reload` value itself is not checked — a query carrying one no reload produced matches all the same — and the
+	 * leaf-import refusal (a leaf file imported under any crafted query is refused) and the source-hash placement
+	 * (code compiled under such a name places on nothing) cover what a crafted value could otherwise reach.
 	 * @param {string} filePath - The path the file was loaded as.
 	 * @param {string} query - A query, without its `?`.
 	 * @returns {boolean} True when one of its imports carried that query, less the reload bust.

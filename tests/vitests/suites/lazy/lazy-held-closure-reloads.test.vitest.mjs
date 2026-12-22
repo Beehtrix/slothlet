@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T21:53:02-08:00 (1797918782)
+ *	@Last modified time: 2026-12-21T23:07:00-08:00 (1797923220)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -18,12 +18,20 @@
  *
  * @description
  * Fixture (written at run time): `ns/m.mjs` exporting `hand()` — a function returning a closure that calls
- * `self.ns.m.value()` — and `value()`, and, on its first load only, a timer whose callback reads the same member.
- * The closure the first generation's `hand()` handed out is held by the host, then the module is reloaded many
+ * `self.ns.m.value()` — and `value()`, and, on each config's first load only, a timer whose callback reads the same
+ * member. The closure the first generation's `hand()` handed out is held by the host, then the module is reloaded many
  * times. The held closure answers 2 after 1, 40, 100 and 200 reloads, in eager mode as in lazy mode, on both
  * runtimes, with the permission system off and on (`"precise"` and `"fast"` attribution), and called inside a
- * `context.run()` as well as from the host plain. The first generation's timer closure keeps answering 2 the same
- * way.
+ * `context.run()` as well as from the host plain. Each config's load registers its own timer — the test re-arms the
+ * fixture's one-timer guard before the instance is built — and its callback reports every answer by resolving the
+ * wait parked on the load's slot, so the row waits on that event rather than polling. The first generation's timer
+ * closure keeps answering 2 the same way.
+ *
+ * A second pass holds the closure under a deny-shaped rule set — the module `ns` is allowed `ns.m.**`, which nothing
+ * allows the host's callers to reach past the host's own standing — and, after 100 reloads, calls it inside a
+ * `context.run()` and inside a `run.self()`. What the closure answers there is decided by whose code it is: as the
+ * module's, the rule allows it; as the runner's, the deny policy refuses it. This is what tells module identity apart,
+ * which a rule set that denies nothing cannot.
  * @module tests/vitests/suites/lazy/lazy-held-closure-reloads
  */
 
@@ -42,16 +50,23 @@ beforeAll(() => {
 		path.join(BASE, "ns", "m.mjs"),
 		[
 			'import { self } from "@cldmv/slothlet/runtime";',
-			"// The timer the first generation registers once: its callback is code of that generation,",
-			"// kept across the reloads the way the held closure is.",
-			"if (!globalThis.__h2019timerHandle) {",
-			"\tglobalThis.__h2019timerAnswer = undefined;",
-			"\tglobalThis.__h2019timerHandle = setInterval(() => {",
+			"// The timer each config's first load registers: its callback is code of that generation,",
+			"// kept across the reloads the way the held closure is. It reports every answer on the slot",
+			"// the load added to the shared registry, resolving the wait the reader parked there.",
+			"if (!globalThis.__h2019timerArmed) {",
+			"\tglobalThis.__h2019timerArmed = true;",
+			"\tconst slots = (globalThis.__h2019timerSlots ??= []);",
+			"\tconst slot = { answer: undefined, wait: null, timer: null };",
+			"\tslots.push(slot);",
+			"\tslot.timer = setInterval(() => {",
 			"\t\ttry {",
-			"\t\t\tglobalThis.__h2019timerAnswer = self.ns.m.value();",
+			"\t\t\tslot.answer = self.ns.m.value();",
 			"\t\t} catch (error) {",
-			"\t\t\tglobalThis.__h2019timerAnswer = `threw ${error?.code ?? error?.message}`;",
+			"\t\t\tslot.answer = `threw ${error?.code ?? error?.message}`;",
 			"\t\t}",
+			"\t\tconst wait = slot.wait;",
+			"\t\tslot.wait = null;",
+			"\t\twait?.(slot.answer);",
 			"\t}, 5);",
 			"}",
 			"export function hand() {",
@@ -65,11 +80,9 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-	if (globalThis.__h2019timerHandle) {
-		clearInterval(globalThis.__h2019timerHandle);
-		delete globalThis.__h2019timerHandle;
-	}
-	delete globalThis.__h2019timerAnswer;
+	for (const slot of globalThis.__h2019timerSlots ?? []) clearInterval(slot.timer);
+	delete globalThis.__h2019timerArmed;
+	delete globalThis.__h2019timerSlots;
 	rmSync(ROOT, { recursive: true, force: true });
 });
 
@@ -87,6 +100,7 @@ const configs = ["eager", "lazy"].flatMap((mode) =>
 );
 
 const RELOAD_COUNTS = [1, 40, 100, 200];
+const DENY_RELOADS = 100;
 
 /**
  * Hold the first generation's closure, reload the module to each count, and record what the held closure, the same
@@ -95,8 +109,15 @@ const RELOAD_COUNTS = [1, 40, 100, 200];
  * @returns {Promise<{held: Map<number, string>, insideRun: Map<number, string>, timer: Map<number, string>, shutdown: function(): Promise<void>>}> The answers by reload count.
  */
 async function answersAcrossReloads({ mode, runtime, permissions }) {
+	// The fixture registers its timer on the first load while the guard is clear, so the slot this config's load adds
+	// is the one the registry holds at this length. Captured before the instance is built: in eager mode the load
+	// runs while it is created.
+	const timerSlots = (globalThis.__h2019timerSlots ??= []);
+	const slotIndex = timerSlots.length;
+	globalThis.__h2019timerArmed = false;
 	const api = await slothlet({ base: BASE, mode, runtime, silent: true, ...(permissions ? { permissions } : {}) });
 	await api.ns.m;
+	const slot = timerSlots[slotIndex];
 	const held = await api.ns.m.hand();
 	const heldAnswers = new Map();
 	const insideRunAnswers = new Map();
@@ -118,31 +139,62 @@ async function answersAcrossReloads({ mode, runtime, permissions }) {
 		}
 		heldAnswers.set(count, await read());
 		insideRunAnswers.set(count, await api.slothlet.context.run({ tag: "h2019" }, read));
-		// The timer fires every few milliseconds; wait for its next answer rather than a fixed gap, so the row
-		// depends on the timer having answered, never on how long that took. The bound only stops a broken
-		// callback from hanging the run: what it recorded then is what the row asserts and fails on.
-		for (let waited = 0; waited < 400 && globalThis.__h2019timerAnswer !== "2"; waited += 5) {
-			await new Promise((resolve) => setTimeout(resolve, 5));
-		}
-		timerAnswers.set(count, String(globalThis.__h2019timerAnswer));
+		// The timer fires every few milliseconds: clear what it last reported, park a wait on its slot, and wait on
+		// the event its callback reports — it resolves the wait with the answer it recorded. The bound only stops a
+		// broken callback from hanging the run: what the slot then holds is what the row asserts and fails on.
+		slot.answer = undefined;
+		await Promise.race([
+			new Promise((resolve) => {
+				slot.wait = resolve;
+			}),
+			new Promise((resolve) => {
+				const bound = setTimeout(resolve, 400);
+				bound.unref?.();
+			})
+		]);
+		timerAnswers.set(count, String(slot.answer));
 	}
 	return {
 		held: heldAnswers,
 		insideRun: insideRunAnswers,
 		timer: timerAnswers,
+		slot,
 		shutdown: async () => {
 			await api.slothlet.shutdown().catch(() => {});
 		}
 	};
 }
 
-// The apis are shut down once, after the whole file: the timer the first config's module registered reads through
-// that config's runtime for as long as the file runs, so an api closed early would turn the timer's answers into
-// the refusal a dead runtime gives and fail every later config's timer row.
-const shutdowns = [];
-afterAll(async () => {
-	for (const shutdown of shutdowns) await shutdown();
-});
+/**
+ * Hold the first generation's closure under the deny-shaped rule set — the module `ns` allowed `ns.m.**`, which
+ * nothing allows past the host's own standing — reload the module 100 times, and record what the closure answers
+ * called inside a `context.run()` and inside a `run.self()`. The permission-less config carries no rules: what the
+ * closure answers there still tells the broken shape, which loses `self` and refuses.
+ * @param {object} config - The suite's config, with the rule set already applied to its permissions.
+ * @returns {Promise<{insideRun: string, insideRunSelf: string, shutdown: function(): Promise<void>}> The answers.
+ */
+async function denyAnswersAcrossReloads({ mode, runtime, permissions }) {
+	const api = await slothlet({ base: BASE, mode, runtime, silent: true, ...(permissions ? { permissions } : {}) });
+	await api.ns.m;
+	const held = await api.ns.m.hand();
+	const read = async () => {
+		try {
+			return String(await held());
+		} catch (error) {
+			return `threw ${error?.code ?? error?.message}`;
+		}
+	};
+	for (let done = 0; done < DENY_RELOADS; done++) await api.slothlet.api.reload("ns.m");
+	const insideRun = await api.slothlet.context.run({ tag: "h2019" }, read);
+	const insideRunSelf = await api.slothlet.context.run.self({ tag: "h2019" }, read);
+	return {
+		insideRun,
+		insideRunSelf,
+		shutdown: async () => {
+			await api.slothlet.shutdown().catch(() => {});
+		}
+	};
+}
 
 describe.each(configs)("a closure a module handed out answers through reloads > $name", ({ mode, runtime, permissions }) => {
 	let answers = null;
@@ -151,8 +203,13 @@ describe.each(configs)("a closure a module handed out answers through reloads > 
 		answers = await answersAcrossReloads({ mode, runtime, permissions });
 	});
 
-	afterAll(() => {
-		if (answers) shutdowns.push(answers.shutdown);
+	afterAll(async () => {
+		// The config's timer is cleared first: what it would read next is read by no row, and the configs after
+		// this one walk their reloads with one timer reading through one runtime, not a dozen.
+		if (answers) {
+			if (answers.slot) clearInterval(answers.slot.timer);
+			await answers.shutdown();
+		}
 		answers = null;
 	});
 
@@ -166,5 +223,35 @@ describe.each(configs)("a closure a module handed out answers through reloads > 
 
 	it("the first generation's timer closure keeps answering 2", () => {
 		for (const count of RELOAD_COUNTS) expect(answers.timer.get(count)).toBe("2");
+	});
+});
+
+describe.each(configs)("a held closure answers as its module under the deny rules > $name", ({ mode, runtime, permissions }) => {
+	let answers = null;
+
+	beforeAll(async () => {
+		answers = await denyAnswersAcrossReloads({
+			mode,
+			runtime,
+			// The deny shape: the module `ns` is allowed `ns.m.**`, and nothing allows a caller past the host's own
+			// standing to reach it. The permission-less config carries no rules, so what the closure answers there
+			// still tells the broken shape, which loses `self` and refuses.
+			permissions: permissions
+				? { ...permissions, policy: "deny", rules: [{ caller: "ns.**", target: "ns.m.**", effect: "allow" }] }
+				: undefined
+		});
+	});
+
+	afterAll(async () => {
+		if (answers) await answers.shutdown();
+		answers = null;
+	});
+
+	it("the held closure answers 2 inside context.run after 100 reloads, the module allowed what the rules deny otherwise", () => {
+		expect(answers.insideRun).toBe("2");
+	});
+
+	it("the held closure answers 2 inside run.self after 100 reloads, the module allowed what the rules deny otherwise", () => {
+		expect(answers.insideRunSelf).toBe("2");
 	});
 });
