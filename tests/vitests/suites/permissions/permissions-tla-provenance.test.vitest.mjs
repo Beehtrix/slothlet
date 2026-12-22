@@ -274,7 +274,8 @@ describe.each(MATRIX)("$name", (config) => {
  * Run the root file and its mounted copy, pending together, in a Node process of its own, and read what each one's
  * timer job reads.
  * @param {"root"|"copy"} first - Which of the two is touched first.
- * @returns {{root: string, copy: string}} What each job's read gave.
+ * @returns {{root: string, copy: string, pinned: number}} What each job's read gave, and how many jobs the load pin
+ * made in another load's flow.
  */
 function runPair(first) {
 	const script = `
@@ -307,6 +308,7 @@ function runPair(first) {
 		globalThis.__pairRelease();
 		const keep = setInterval(() => {}, 1000);
 		const row = { root: await rootJob, copy: await copyJob };
+		row.pinned = asyncContextManager.pinnedJobs;
 		process.stdout.write("RESULT " + JSON.stringify(row) + "\\n");
 		clearInterval(keep);
 	`;
@@ -326,8 +328,10 @@ describe("Permissions > the load pin and a file pending at the root and as a mou
 	it.each(["root", "copy"])("holds each file's own job to its own file whichever is touched first: %s first", (first) => {
 		// Both loads wait on a module with a top-level `await` only the host releases, so one's top level runs in the
 		// other's flow: the root file's job reads the vault, the copy (denied the vault) does not.
-		const row = runPair(first);
+		const { pinned, ...row } = runPair(first);
 		expect(row).toEqual({ root: SECRET, copy: DENIED });
+		// The pin must have run: the answers alone also come out right when the second import attaches too late to nest.
+		expect(pinned).toBeGreaterThan(0);
 	});
 });
 
@@ -354,6 +358,7 @@ describe("Permissions > the load pin reads only while another load is pending", 
 			moduleID: null,
 			reload: null
 		};
+		// The same load object twice: production makes a fresh object per load, so a real count there reads 1 per load.
 		const readsBefore = manager.stackReads;
 		let answer = "not run";
 		manager.runModuleLoad(loading, () => {

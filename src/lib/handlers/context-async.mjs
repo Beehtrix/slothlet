@@ -3735,6 +3735,8 @@ export class AsyncContextManager {
 	/**
 	 * How many module-file loads are pending now. It exists so the suite can wait until several loads are pending
 	 * together without polling; nothing else reads it.
+	 * It is on an internal handler that no package export reaches, and leaf code is refused when it calls into it, which
+	 * is what keeps it private.
 	 * @returns {number} The count.
 	 * @internal
 	 */
@@ -3745,6 +3747,10 @@ export class AsyncContextManager {
 	/**
 	 * A promise that settles once at least `count` module-file loads are pending together (at once when they already
 	 * are). It exists so the suite can wait on the load machinery itself instead of a timer; nothing else uses it.
+	 *
+	 * It is on an internal handler that no package export reaches, and leaf code is refused when it calls into it, which
+	 * is what keeps it private. A waiter whose count is never reached stays queued for the life of the process (only the
+	 * suite calls this).
 	 * @param {number} count - The number of pending loads to wait for.
 	 * @returns {Promise<number>} The pending count when it was reached.
 	 * @internal
@@ -3784,11 +3790,25 @@ export class AsyncContextManager {
 	/**
 	 * How many times {@link AsyncContextManager#loadPin} read the stack (see #stackReads). It exists so the suite can
 	 * check that the other-load gate holds; nothing else reads it.
+	 * It is on an internal handler that no package export reaches, and leaf code is refused when it calls into it, which
+	 * is what keeps it private.
 	 * @returns {number} The count.
 	 * @internal
 	 */
 	get stackReads() {
 		return this.#stackReads;
+	}
+
+	/**
+	 * How many jobs the load pin has made in a load other than the flow they were made in (see #pinnedJobs). It
+	 * exists so the suite can check the pin ran; nothing else reads it.
+	 * It is on an internal handler that no package export reaches, and leaf code is refused when it calls into it, which
+	 * is what keeps it private.
+	 * @returns {number} The count.
+	 * @internal
+	 */
+	get pinnedJobs() {
+		return this.#pinnedJobs;
 	}
 
 	/**
