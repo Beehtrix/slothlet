@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T00:09:21-08:00 (1797840561)
+ *	@Last modified time: 2026-12-22T08:17:44-08:00 (1797956264)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -310,13 +310,9 @@ function heldMember(wrapper, key) {
 function carryMember(target, source, key) {
 	const descriptor = Objects.getOwnPropertyDescriptor(source, key);
 	if (descriptor !== undefined && !("value" in descriptor)) {
-		Objects.defineProperty(target, key, {
-			__proto__: null,
-			get: descriptor.get,
-			set: descriptor.set,
-			enumerable: true,
-			configurable: true
-		});
+		// An accessor a module's own getter was adopted as runs on the node that now holds it, so what it reads is read
+		// under that node's rules; any other accessor is copied as it is. Neither runs the getter here (#1469).
+		unifiedWrapperOwn.UnifiedWrapper._copyMember(source, target, key);
 		return;
 	}
 	Objects.defineProperty(target, key, {
@@ -2620,6 +2616,7 @@ export class ApiManager extends ComponentBase {
 				// _recordReplaceShadows kept for a later restore stays as it is, records included.
 				const displacedDescriptor = Objects.getOwnPropertyDescriptor(existingWrapper, key);
 				const displaced = displacedDescriptor !== undefined && "value" in displacedDescriptor ? displacedDescriptor.value : undefined;
+				// Undefined for an accessor member, so the release step below runs on purpose for it.
 				const childValue = heldMember(nextWrapper, key);
 				carryMember(existingWrapper, nextWrapper, key);
 				const displacedWrapper = displaced === undefined ? null : resolveWrapper(displaced);
