@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T01:59:33-08:00 (1797847173)
+ *	@Last modified time: 2026-12-21T11:24:09-08:00 (1797881049)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3494,11 +3494,10 @@ function shownMembersUnchanged(cached, members) {
  * What an inspection's members hold for a member whose value is the node's own value or an ancestor node's own value
  * (#1420): that node itself, so the render walking the node meets an object it has shown already and its own cycle
  * detection marks the repeat, the way `stableShown` hands a node asked for twice the very object it is walking
- * (#1275). The read hands such a member a fresh node below the node read (a plain object's member read stays a view
- * at the path read, #1375), so a self-referring object assigned at the api root re-entered the hook at every step —
- * the node's own cycle printing itself a second time — and a deep render never finished, where plain JS prints the
- * cycle and an exported one already prints it — an eager adoption holds a cycle member unwrapped. Only a member
- * handed as a plain (non-instance, non-proxy) node collapses; everything else is shown as the read hands it, and
+ * (#1275). A member handed as a node collapses when the node's own value, or an ancestor node's, is what it holds; a
+ * plain (non-instance, non-proxy) value handed unwrapped collapses the same way when it is that same object. A
+ * self-referring object assigned at the api root therefore prints its cycle once, and a deep render finishes, where
+ * plain JS prints the cycle and an exported one already prints it. Everything else is shown as the read hands it, and
  * nothing but what the inspection shows changes.
  * @param {object} wrapper - The node being inspected.
  * @param {*} value - What the member read handed.
@@ -3513,9 +3512,16 @@ function shownMembersUnchanged(cached, members) {
  */
 function inspectMemberShown(wrapper, value) {
 	const childWrapper = resolveWrapper(value);
-	if (!childWrapper) return value;
-	const internal = childWrapper.____slothletInternal;
-	const source = internal.sourceValue ?? internal.impl;
+	let source;
+	if (childWrapper) {
+		const internal = childWrapper.____slothletInternal;
+		source = internal.sourceValue ?? internal.impl;
+	} else {
+		// The read handed the member's value itself — the original object, where the node holds a copy of it
+		// (#1891). The identity the collapse matches by is the value as it was handed, compared by value identity
+		// against the node's own value and an ancestor node's below, never by key or path names.
+		source = value;
+	}
 	// A plain data value only: a class instance's member read is the node it reads as already (#1375), and a Proxy's
 	// display is its own (#1285).
 	if (source === null || typeof source !== "object" || util.types.isProxy(source)) return value;
