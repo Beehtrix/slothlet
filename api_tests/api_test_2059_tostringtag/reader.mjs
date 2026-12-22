@@ -38,3 +38,19 @@ export function readProxyTag() {
 	const tag = self.px[Symbol.toStringTag];
 	return { tag, traps: log.slice(start) };
 }
+
+// The tag read and a member read of the same node, each answered as its refusal answers, for the deny rows.
+export function readDeniedPair(name = "box") {
+	const outcome = (read) => {
+		try {
+			return read();
+		} catch (error) {
+			return `refused:${error?.code ?? ""}`;
+		}
+	};
+	const node = name === "thing" ? self.thing.thing : self[name];
+	return {
+		tag: outcome(() => node[Symbol.toStringTag]),
+		member: outcome(() => (name === "inst" ? node.c : node.a))
+	};
+}

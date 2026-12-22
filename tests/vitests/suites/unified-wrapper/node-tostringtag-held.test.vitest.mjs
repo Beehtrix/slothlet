@@ -37,6 +37,9 @@ const CONFIGS = ["eager", "lazy"].flatMap((mode) =>
 	["async", "live"].flatMap((runtime) => ["precise", "fast"].map((attribution) => ({ mode, runtime, attribution })))
 );
 const OFF_CONFIGS = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime, attribution: "off" })));
+const DISABLED_CONFIGS = ["eager", "lazy"].flatMap((mode) =>
+	["async", "live"].map((runtime) => ({ mode, runtime, attribution: "disabled" }))
+);
 
 class Tagged {
 	constructor() {
@@ -89,11 +92,12 @@ const tagOf = (value) => value[Symbol.toStringTag];
 const labelOf = (value) => Object.prototype.toString.call(value);
 const stringOf = (value) => String(value);
 
-describe.each(CONFIGS.concat(OFF_CONFIGS))(
+describe.each(CONFIGS.concat(OFF_CONFIGS, DISABLED_CONFIGS))(
 	"a node's Symbol.toStringTag read answers the tag its value holds (#2059) — $mode/$runtime/$attribution",
 	({ mode, runtime, attribution }) => {
 		const options = { base: FIXTURE, mode, runtime, silent: true };
-		if (attribution !== "off") options.permissions = { policy: "allow", caller: { attribution }, rules: [] };
+		if (attribution === "disabled") options.permissions = { mode: "disabled" };
+		else if (attribution !== "off") options.permissions = { policy: "allow", caller: { attribution }, rules: [] };
 		const label = attribution;
 		let api;
 
@@ -157,9 +161,67 @@ describe.each(CONFIGS.concat(OFF_CONFIGS))(
 
 		it("the host's print shows the tag the value holds, as the plain twin's print does", async () => {
 			api = await slothlet(options);
-			for (const name of ["box", "named", "inst"]) {
-				expect(util.inspect(api[name]), `${name} print (${label})`).toBe(util.inspect(twins[name]));
+			for (const name of ["box", "named", "inst", "thing"]) {
+				const node = name === "thing" ? api.thing.thing : api[name];
+				expect(util.inspect(node), `${name} print (${label})`).toBe(util.inspect(twins[name]));
 			}
+		});
+
+		it("a null-prototype object's own tag answers as the plain value's does (#1911)", async () => {
+			api = await slothlet(options);
+			const twin = { __proto__: null, [Symbol.toStringTag]: "Tagged", a: 1 };
+			expect(tagOf(api.nulled), `nulled tag (${label})`).toBe(tagOf(twin));
+			expect(labelOf(api.nulled), `nulled label (${label})`).toBe(labelOf(twin));
+			// A null-prototype value carries no valueOf or toString of its own, so String() refuses it as plain JS
+			// refuses the twin.
+			const stringOutcome = (value) => {
+				try {
+					return String(value);
+				} catch (error) {
+					return `refused:${error?.name ?? ""}`;
+				}
+			};
+			expect(stringOutcome(api.nulled), `nulled String (${label})`).toBe(stringOutcome(twin));
+		});
+
+		it("a deny refuses the tag read as a member read refuses its members", async () => {
+			api = await slothlet({
+				base: FIXTURE,
+				mode,
+				runtime,
+				silent: true,
+				permissions: {
+					mode: "on",
+					policy: "allow",
+					caller: { attribution: "precise" },
+					rules: [{ caller: "reader.**", target: "**", effect: "deny" }]
+				}
+			});
+			const pair = await api.reader.readDeniedPair("box");
+			expect(pair.tag, `tag refused (${label})`).toBe(pair.member);
+			expect(pair.tag, `tag withheld (${label})`).not.toBe(tagOf(twins.box));
+		});
+
+		it("an exact deny refuses a getter's tag and leaves a data tag readable, as the member rule reads", async () => {
+			api = await slothlet({
+				base: FIXTURE,
+				mode,
+				runtime,
+				silent: true,
+				permissions: {
+					mode: "on",
+					policy: "allow",
+					caller: { attribution: "precise" },
+					rules: [{ caller: "reader.**", target: "inst", effect: "deny" }]
+				}
+			});
+			const inst = await api.reader.readDeniedPair("inst");
+			// The exact deny on the node refuses the tag read; a member read beneath it answers as its own
+			// member rule reads, so the pair is not equal here.
+			expect(inst.tag, `getter tag refused (${label})`).toBe("refused:PERMISSION_DENIED");
+			const box = await api.reader.readDeniedPair("box");
+			expect(box.tag, `data tag readable (${label})`).toBe(tagOf(twins.box));
+			expect(box.member, `data member readable (${label})`).toBe(twins.box.a);
 		});
 	}
 );
