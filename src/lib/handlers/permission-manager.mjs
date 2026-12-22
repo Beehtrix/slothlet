@@ -143,6 +143,9 @@ const CAPABILITY_PREFIX = "capability:";
  *   `contextify` binding);
  * - `imports`: importing a `data:` or `blob:` URL;
  * - `loader`: registering module hooks (`module.registerHooks()`, `module.register()`).
+ *   Also Node's inspector (`inspector.Session` `connect`/`connectToMainThread`/`post`, `inspector.open`/`url`,
+ *   `process.binding("inspector")`, `process._debugProcess`, and `SIGUSR1` sent to this process with `process.kill`
+ *   or `process._kill`).
  * @type {ReadonlyArray<string>}
  */
 const CAPABILITIES = Objects.freeze(["code", "imports", "loader"]);
