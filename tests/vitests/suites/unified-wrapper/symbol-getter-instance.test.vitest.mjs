@@ -285,9 +285,7 @@ describe.each(getMatrixConfigs({}))("a symbol getter of a class instance answers
 	});
 
 	describe("the well-known tags and built-in instances", () => {
-		// #1429 is the tag getters' own bug: the tag and search nodes' well-known tags diverge from the plain
-		// value's in every config, so their rows are known failures; the map and typed nodes answer as the plain
-		// value does and stay ordinary rows.
+		// Every node here answers its well-known tags as the plain value does.
 		const checkNodeTags = async (name) => {
 			await load();
 			const twin = twins.get(name);
@@ -306,8 +304,7 @@ describe.each(getMatrixConfigs({}))("a symbol getter of a class instance answers
 			}
 			checkTags(tagStepsOn(twin.plain));
 		};
-		it.fails.each(["tag", "search"])("the %s node answers its tags as the plain value does (#1429)", checkNodeTags);
-		it.each(["map", "typed"])("the %s node answers its tags as the plain value does", checkNodeTags);
+		it.each(["tag", "search", "map", "typed"])("the %s node answers its tags as the plain value does", checkNodeTags);
 	});
 });
 
