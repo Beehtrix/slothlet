@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:42:39-08:00 (1797957759)
+ *	@Last modified time: 2026-12-22T12:26:24-08:00 (1797971184)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5430,11 +5430,10 @@ function pendingLoadAtStack(loads) {
 			const stamp = runtime_frameReloadStamp(frame.line);
 			const own = filterList(atPath, (loading) => (stamp === null ? loading.reload == null : loading.reload === stamp));
 			if (own.length) return own[0];
-			// A frame with no module tag can still name several pending loads: the file at the root and as a mounted
-			// copy (a tagged frame never reaches here — the filter above keeps only the tag's own load). The frame is
-			// then code the innermost of those evaluations runs: the load nested inside the other's flow, which is the
-			// one that entered the set most recently — the set holds the loads in start order — so take that, not the
-			// first entry, which would answer by whichever load happened to start first.
+			// The fallback for a frame whose several matching loads none carries the frame's reload stamp. The file at the
+			// root and as a mounted copy never reach it in Node: the frame's module tag, the root's own included, leaves
+			// one of them above. The set holds the loads in start order, so take the one that started most recently, the
+			// load nested inside the others' evaluations, rather than the first entry.
 			return atPath[atPath.length - 1];
 		}
 	}

@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:17:18-08:00 (1797956238)
+ *	@Last modified time: 2026-12-22T12:54:47-08:00 (1797972887)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -61,12 +61,14 @@
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { AsyncContextManager } from "#handlers/context-async";
 import { GENERATION_RECORD } from "#helpers/flow-stores";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const DIR = path.resolve(ROOT, "api_tests/api_test_2043_tla/api");
+const CONTEXT_ASYNC_URL = pathToFileURL(path.resolve(ROOT, "src/lib/handlers/context-async.mjs")).href;
+const PAIR_DIR = path.resolve(ROOT, "api_tests/api_test_2043_pair/api");
 const DENIED = "PERMISSION_DENIED";
 const SECRET = "SECRET";
 const REFUSED = "CONTEXT_NOT_ACTIVE_SELF";
@@ -268,11 +270,18 @@ describe.each(MATRIX)("$name", (config) => {
 	});
 });
 
-describe("Permissions > the load pin and a file pending at the root and as a mounted copy", () => {
-	it("holds the root file's own jobs to the root file, not to the mounted copy pending beside it", async () => {
-		const { slothlet } = await import("@cldmv/slothlet");
+/**
+ * Run the root file and its mounted copy, pending together, in a Node process of its own, and read what each one's
+ * timer job reads.
+ * @param {"root"|"copy"} first - Which of the two is touched first.
+ * @returns {{root: string, copy: string}} What each job's read gave.
+ */
+function runPair(first) {
+	const script = `
+		import { slothlet } from "@cldmv/slothlet";
+		import { asyncContextManager } from ${JSON.stringify(CONTEXT_ASYNC_URL)};
 		const api = await slothlet({
-			base: DIR,
+			base: ${JSON.stringify(PAIR_DIR)},
 			mode: "lazy",
 			runtime: "async",
 			silent: true,
@@ -285,13 +294,40 @@ describe("Permissions > the load pin and a file pending at the root and as a mou
 				caller: { provenance: false, attribution: "precise" }
 			}
 		});
-		// The copy mounts first, so both files are touched in one pass and their loads are pending together while the
-		// root file's top level makes its jobs: an untagged frame of the root file matches both loads then.
-		await api.slothlet.api.add("mirror", DIR);
-		const rootJob = api.beta.viaTimer();
-		const copyJob = api.mirror.beta.viaTimer();
-		expect(await rootJob).toBe(SECRET);
-		expect(await copyJob).toBe(DENIED);
+		const first = ${JSON.stringify(first)};
+		let rootJob;
+		let copyJob;
+		if (first === "root") rootJob = api.grp.beta.viaTimer();
+		await api.slothlet.api.add("mirror", ${JSON.stringify(PAIR_DIR)});
+		if (first === "copy") copyJob = api.mirror.grp.beta.viaTimer();
+		if (first === "copy") rootJob = api.grp.beta.viaTimer();
+		else copyJob = api.mirror.grp.beta.viaTimer();
+		// Both loads wait on the one module only this process releases; release it once both loads are pending.
+		await asyncContextManager.whenPendingLoads(2);
+		globalThis.__pairRelease();
+		const keep = setInterval(() => {}, 1000);
+		const row = { root: await rootJob, copy: await copyJob };
+		process.stdout.write("RESULT " + JSON.stringify(row) + "\\n");
+		clearInterval(keep);
+	`;
+	const child = spawnSync(process.execPath, ["--conditions=slothlet-dev", "--input-type=module", "-e", script], {
+		cwd: ROOT,
+		encoding: "utf8",
+		timeout: 120000
+	});
+	const line = String(child.stdout)
+		.split("\n")
+		.find((text) => text.startsWith("RESULT "));
+	if (!line) throw new Error(`no result: ${child.stderr}`);
+	return JSON.parse(line.slice("RESULT ".length));
+}
+
+describe("Permissions > the load pin and a file pending at the root and as a mounted copy", () => {
+	it.each(["root", "copy"])("holds each file's own job to its own file whichever is touched first: %s first", (first) => {
+		// Both loads wait on a module with a top-level `await` only the host releases, so one's top level runs in the
+		// other's flow: the root file's job reads the vault, the copy (denied the vault) does not.
+		const row = runPair(first);
+		expect(row).toEqual({ root: SECRET, copy: DENIED });
 	});
 });
 

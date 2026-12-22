@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:32:42-08:00 (1797957162)
+ *	@Last modified time: 2026-12-22T12:26:23-08:00 (1797971183)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3682,6 +3682,7 @@ export class AsyncContextManager {
 		// The load pin (#2043): pending until the load settles, with its store.
 		Objects.defineProperty(loading, LOAD_STORE, { __proto__: null, value: store, configurable: true });
 		SetMethods.add(this.#loads, loading);
+		this.#loadsChanged();
 		const done = () => SetMethods.delete(this.#loads, loading);
 		const outside = this.als.getStore();
 		let result;
@@ -3708,6 +3709,54 @@ export class AsyncContextManager {
 	#loads = new Set();
 
 	/**
+	 * Callers of {@link AsyncContextManager#whenPendingLoads} still waiting, each with the count it waits for.
+	 * @type {Array<{count: number, resolve: Function}>}
+	 * @private
+	 */
+	#loadWaiters = [];
+
+	/**
+	 * Settle the waiters whose count the pending loads have reached.
+	 * @returns {void}
+	 * @private
+	 */
+	#loadsChanged() {
+		if (this.#loadWaiters.length === 0) return;
+		const size = SetMethods.size(this.#loads);
+		const waiting = [];
+		for (let at = 0; at < this.#loadWaiters.length; at++) {
+			const waiter = this.#loadWaiters[at];
+			if (size >= waiter.count) waiter.resolve(size);
+			else waiting[waiting.length] = waiter;
+		}
+		this.#loadWaiters = waiting;
+	}
+
+	/**
+	 * How many module-file loads are pending now. It exists so the suite can wait until several loads are pending
+	 * together without polling; nothing else reads it.
+	 * @returns {number} The count.
+	 * @internal
+	 */
+	get pendingLoads() {
+		return SetMethods.size(this.#loads);
+	}
+
+	/**
+	 * A promise that settles once at least `count` module-file loads are pending together (at once when they already
+	 * are). It exists so the suite can wait on the load machinery itself instead of a timer; nothing else uses it.
+	 * @param {number} count - The number of pending loads to wait for.
+	 * @returns {Promise<number>} The pending count when it was reached.
+	 * @internal
+	 */
+	whenPendingLoads(count) {
+		if (SetMethods.size(this.#loads) >= count) return Promises.resolve(SetMethods.size(this.#loads));
+		return new Promise((resolve) => {
+			this.#loadWaiters[this.#loadWaiters.length] = { count, resolve };
+		});
+	}
+
+	/**
 	 * The load pin (#2043): how many jobs were made in a load other than the flow they were made in. While none
 	 * were, nothing reads for them.
 	 *
@@ -3715,7 +3764,8 @@ export class AsyncContextManager {
 	 * file started while it waited, say — and its callback is told the load's store through the made-in record every
 	 * time it is entered (`activeStore`, #pinnedOf). Resetting the count would stop that lookup for every job of the
 	 * pin still pending. No new pin can happen once no load is pending (`loadPin` answers undefined then), so the
-	 * count stays where the pins that were made left it, and only the jobs of those pins pay the lookup.
+	 * count stays where the pins that were made left it. Once it is above zero every job hook and every `activeStore` entry
+	 * pays the `#pinnedOf` lookup (about 0.05 µs).
 	 * @type {number}
 	 * @private
 	 */
@@ -3732,8 +3782,10 @@ export class AsyncContextManager {
 	#stackReads = 0;
 
 	/**
-	 * How many times {@link AsyncContextManager#loadPin} read the stack (see #stackReads).
+	 * How many times {@link AsyncContextManager#loadPin} read the stack (see #stackReads). It exists so the suite can
+	 * check that the other-load gate holds; nothing else reads it.
 	 * @returns {number} The count.
+	 * @internal
 	 */
 	get stackReads() {
 		return this.#stackReads;
