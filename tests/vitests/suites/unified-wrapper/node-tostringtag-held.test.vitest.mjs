@@ -183,8 +183,24 @@ describe.each(CONFIGS.concat(OFF_CONFIGS, DISABLED_CONFIGS))(
 			};
 			expect(stringOutcome(api.nulled), `nulled String (${label})`).toBe(stringOutcome(twin));
 		});
+	}
+);
 
-		it("a deny refuses the tag read as a member read refuses its members", async () => {
+// The deny rows build their own permissions config, so they need each mode/runtime once, not once per
+// attribution on top of it.
+describe.each(["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime }))))(
+	"the deny rules read the tag read as they read the node's members (#2059) — $mode/$runtime",
+	({ mode, runtime }) => {
+		let api;
+
+		afterEach(async () => {
+			if (api) {
+				await api.shutdown();
+				api = null;
+			}
+		});
+
+		it("a whole-tree deny refuses the tag read as a member read refuses its members", async () => {
 			api = await slothlet({
 				base: FIXTURE,
 				mode,
@@ -197,9 +213,11 @@ describe.each(CONFIGS.concat(OFF_CONFIGS, DISABLED_CONFIGS))(
 					rules: [{ caller: "reader.**", target: "**", effect: "deny" }]
 				}
 			});
+			// A whole-tree deny refuses the ungated tag read on next too, so this row guards that read's
+			// permission check, not the fix itself.
 			const pair = await api.reader.readDeniedPair("box");
-			expect(pair.tag, `tag refused (${label})`).toBe(pair.member);
-			expect(pair.tag, `tag withheld (${label})`).not.toBe(tagOf(twins.box));
+			expect(pair.tag, "tag refused").toBe(pair.member);
+			expect(pair.tag, "tag withheld").not.toBe(tagOf(twins.box));
 		});
 
 		it("an exact deny refuses a getter's tag and leaves a data tag readable, as the member rule reads", async () => {
@@ -218,10 +236,10 @@ describe.each(CONFIGS.concat(OFF_CONFIGS, DISABLED_CONFIGS))(
 			const inst = await api.reader.readDeniedPair("inst");
 			// The exact deny on the node refuses the tag read; a member read beneath it answers as its own
 			// member rule reads, so the pair is not equal here.
-			expect(inst.tag, `getter tag refused (${label})`).toBe("refused:PERMISSION_DENIED");
+			expect(inst.tag, "getter tag refused").toBe("refused:PERMISSION_DENIED");
 			const box = await api.reader.readDeniedPair("box");
-			expect(box.tag, `data tag readable (${label})`).toBe(tagOf(twins.box));
-			expect(box.member, `data member readable (${label})`).toBe(twins.box.a);
+			expect(box.tag, "data tag readable").toBe(tagOf(twins.box));
+			expect(box.member, "data member readable").toBe(twins.box.a);
 		});
 	}
 );
