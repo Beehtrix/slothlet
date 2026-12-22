@@ -2594,7 +2594,13 @@ export class ApiManager extends ComponentBase {
 				const child = descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
 				delete existingWrapper[key];
 				const childWrapper = child === undefined ? null : resolveWrapper(child);
-				if (childWrapper !== null && !SetMethods.has(keptShadows, childWrapper)) releaseReplacedSubtree(child, keptShadows);
+				// A child the incoming module holds at the same key as the same node is re-installed by the copy below,
+				// never displaced: the replace can run twice over one mount (the add, then the replay of its own queue),
+				// and the second pass would otherwise release the records of the live nodes it re-installs (#1469).
+				const nextDescriptor = childWrapper === null ? undefined : Objects.getOwnPropertyDescriptor(nextWrapper, key);
+				const nextChild = nextDescriptor !== undefined && "value" in nextDescriptor ? nextDescriptor.value : undefined;
+				if (childWrapper !== null && childWrapper !== resolveWrapper(nextChild) && !SetMethods.has(keptShadows, childWrapper))
+					releaseReplacedSubtree(child, keptShadows);
 			}
 			// The file index's dead references go with them (#1041): a module reload that never swept them grew the
 			// index by the nodes it replaced, the way a full reload would have before its own sweep.
@@ -2614,9 +2620,14 @@ export class ApiManager extends ComponentBase {
 				// _recordReplaceShadows kept for a later restore stays as it is, records included.
 				const displacedDescriptor = Objects.getOwnPropertyDescriptor(existingWrapper, key);
 				const displaced = displacedDescriptor !== undefined && "value" in displacedDescriptor ? displacedDescriptor.value : undefined;
+				const childValue = heldMember(nextWrapper, key);
 				carryMember(existingWrapper, nextWrapper, key);
 				const displacedWrapper = displaced === undefined ? null : resolveWrapper(displaced);
-				if (displacedWrapper !== null && !SetMethods.has(keptShadows, displacedWrapper)) releaseReplacedSubtree(displaced, keptShadows);
+				// The copy that re-installs the node it found at the key displaces nothing: the replace can run twice over
+				// one mount (the add, then the replay of its own queue), and the second pass would otherwise release the
+				// records of the live nodes it re-installs (#1469).
+				if (displacedWrapper !== null && displacedWrapper !== resolveWrapper(childValue) && !SetMethods.has(keptShadows, displacedWrapper))
+					releaseReplacedSubtree(displaced, keptShadows);
 			}
 		} else if (collisionMode === "merge") {
 			// A plain namespace takes the function the incoming module supplies (#533); one that already
