@@ -6742,6 +6742,9 @@ export class ApiManager extends ComponentBase {
 		// The reload starts a new generation for this module's loads: they are told apart from the loads this build
 		// makes, by the count this bump starts (#1041).
 		this.slothlet[GENERATION_EPOCH] = (this.slothlet[GENERATION_EPOCH] ?? 0) + 1;
+		// The reload replaces the module's own registrations: what its getters ran, or what a caller was told about
+		// its unread getters, holds no more (#1606).
+		this.slothlet.handlers.ownership?.noteModuleLoad?.(moduleID);
 		const cacheManager = this.slothlet.handlers.apiCacheManager;
 		if (!cacheManager) {
 			throw new this.SlothletError("CACHE_MANAGER_NOT_AVAILABLE", {
