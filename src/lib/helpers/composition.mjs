@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-14T10:01:57-08:00 (1797271317)
+ *	@Last modified time: 2026-12-22T00:53:07-08:00 (1797929587)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -46,6 +46,7 @@
  */
 import { util } from "#helpers/platform";
 import { internals as brandRecordInternals } from "#handlers/unified-wrapper/brand-record";
+import { isRawRunView, rawBehind } from "#helpers/run-snapshot";
 import {
 	ArrayMethods,
 	Arrays,
@@ -63,6 +64,7 @@ import {
 	Reflect,
 	RegExpMethods,
 	Set,
+	Symbol,
 	setFrom,
 	SetMethods,
 	setToArray,
@@ -229,6 +231,50 @@ export function layerForwards(layer, key) {
 export function layerUnderlying(layer) {
 	return WeakMapMethods.get(LAYERS, layer)?.underlying ?? layer;
 }
+
+/**
+ * Whether a value is, or fronts through the build's own layers, a Proxy that was revoked after it was held,
+ * decided in a way a live Proxy's own traps can neither answer nor refuse (#2001): `Array.isArray` runs no
+ * trap of a live Proxy — it reads the target through, as the language's own `IsArray` does — so a trap's own
+ * throw can never stand in for a refusal, and a Proxy revoked after it was held refuses it as it refuses
+ * every ask. It is the one ask of a Proxy that only a revoked one refuses, so a throw here is revocation,
+ * and no throw is not. The layers the build put over the value come off first: their targets are the
+ * framework's own shells, which answer, so the ask is of the value itself as far as it is reachable.
+ * @param {*} value - The value asked.
+ * @returns {boolean} True when the value is a Proxy revoked after it was held.
+ * @package
+ *
+ * @example
+ * const { proxy, revoke } = Proxy.revocable({}, {}); revoke();
+ * isRevokedProxy(proxy); // true
+ * isRevokedProxy(layerOver(proxy)); // true
+ */
+export function isRevokedProxy(value) {
+	let raw = value;
+	// The layers the build put over the value come off first: a composition layer's target is the framework's
+	// own shell, and a run's view fronts the value for the run reading it — both answer, so the ask is of the
+	// value itself as far as it is reachable (#2001).
+	for (let depth = 0; depth < 8; depth++) {
+		if (isCompositionLayer(raw)) raw = layerUnderlying(raw);
+		else if (isRawRunView(raw)) raw = rawBehind(raw);
+		else break;
+	}
+	try {
+		Arrays.isArray(raw);
+	} catch {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * What {@link module:@cldmv/slothlet/helpers/composition} answers when a node's hook ask proved its value a
+ * Proxy revoked after it was held (#2001): the node holds no hook, and its print is the text plain JavaScript
+ * shows for the value a plain object holds.
+ * @type {symbol}
+ * @package
+ */
+export const VALUE_REVOKED = Symbol("slothlet.value.revoked");
 
 /** Whether {@link setApiNodeCheck} has run. @type {boolean} */
 let apiNodeCheckSet = false;
@@ -567,7 +613,14 @@ export function copyForComposition(value, { addsMembers = false } = {}) {
 			}),
 			layered.removed
 		);
-	if (util.types.isProxy(value)) return layerOver(value);
+	if (util.types.isProxy(value)) {
+		// A proxy revoked after it was held answers nothing (#2001): no layer is laid over it, and it is kept
+		// as itself — every ask of it throws, as plain JavaScript's does, and the print decides revocation by
+		// the one ask of it a live Proxy's traps can neither answer nor refuse. `layerOver` would ask it
+		// `Array.isArray` to build, and the layer it built would hold nothing worth a layer.
+		if (isRevokedProxy(value)) return value;
+		return layerOver(value);
+	}
 	// A function default with named exports is the node itself (`api.x()` calls it, `api.x.extra` is the
 	// named export): the exports go on a callable layer, so the module's own function is never written to.
 	if (typeof value === "function") return addsMembers ? layerOver(value) : value;

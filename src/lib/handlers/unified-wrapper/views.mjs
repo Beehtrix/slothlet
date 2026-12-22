@@ -28,7 +28,7 @@ import { segmentsOf } from "#helpers/segments";
 import { internals as builtinsJoinInternals } from "#helpers/builtins-join";
 import { internals as brandRecordInternals } from "#handlers/unified-wrapper/brand-record";
 import { util, EventEmitter } from "#helpers/platform";
-import { isCompositionLayer, layerUnderlying } from "#helpers/composition";
+import { isCompositionLayer, isRevokedProxy, layerUnderlying, VALUE_REVOKED } from "#helpers/composition";
 import { SlothletError } from "#errors";
 import { runtime_isWrappedClassInstance } from "#helpers/class-instance-wrapper";
 import { combineCeilings, identityCeilings } from "#handlers/trusted-root";
@@ -203,6 +203,7 @@ let runtime_unwrapClassInstance,
 	madeOriginal,
 	inspectHookReceiver,
 	inspectOwnHook,
+	inspectLabel,
 	FRAMEWORK_VIEW_TARGETS,
 	COMMON_READERS,
 	TYPED_ARRAY_READERS,
@@ -735,6 +736,10 @@ function selfLap(record, value) {
  */
 function selfMemberOf(value, reader, slothlet, parts, prop, through) {
 	if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+	// A value revoked after it was held (#2001) is handed on as itself: every ask of it throws, as plain
+	// JavaScript's does, and its print is the text plain JavaScript shows. A view built for it would ask
+	// the revoked Proxy anything but throw, and show the view, not the value.
+	if (util.types.isProxy(value) && isRevokedProxy(value)) return value;
 	// A reader's view of a prototype a node was given, and a stand-in a closed node holds for its code, are handed on
 	// as they are: each checks every read and change itself.
 	if (WeakMapMethods.has(GIVEN_VIEWS, value) || WeakMapMethods.has(PINNED_CODE_MEMBERS, value)) return value;
@@ -3567,7 +3572,20 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 		// A function is shown by the name the module gave it, not the name of the api path it sits at.
 		const impl = shownInner.____slothletInternal.impl;
 		// An instance of a class keeps its class's prototype, so it shows as one; any other object shows as plain.
-		const proto = impl !== null && typeof impl === "object" ? Reflect.getPrototypeOf(impl) : null;
+		// A proxy revoked after it was held answers nothing: the one ask of it a live proxy's traps cannot
+		// answer or refuse proves it revoked — the views the build put over it come off first, so the ask is of
+		// the value itself as far as it is reachable — and the node shows the text plain JavaScript shows
+		// (#2001). A live proxy whose own trap threw is rethrown, as the ask was before.
+		let proto = null;
+		if (impl !== null && typeof impl === "object") {
+			if (util.types.isProxy(impl) && isRevokedProxy(impl)) return inspectLabel("<Revoked Proxy>");
+			try {
+				proto = Reflect.getPrototypeOf(impl);
+			} catch (error) {
+				if (isRevokedProxy(impl)) return inspectLabel("<Revoked Proxy>");
+				throw error;
+			}
+		}
 		const out = Arrays.isArray(shownChild)
 			? []
 			: typeof shownChild === "function"
@@ -3736,7 +3754,7 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 				try {
 					return asKept(() => {
 						const hook = shownInner.___valueInspectHook();
-						if (hook !== null) {
+						if (hook !== null && hook !== VALUE_REVOKED) {
 							// The value's own hook runs once, with the receiver the reader's hold of the value answers
 							// it with (#1400 #1401): the node for the file's whole value and for a plain object's
 							// members, whose members the node holds; the value itself for a class instance's own
@@ -4522,6 +4540,7 @@ export function ViewsLayer(Base) {
 					accessorGetterOf = methods.values.accessorGetterOf;
 					inspectHookReceiver = methods.inspect.hookReceiver;
 					inspectOwnHook = methods.inspect.ownHook;
+					inspectLabel = methods.inspect.label;
 					frameworkViewOf = methods.framework.viewOf;
 					readOnBehalf = methods.read.onBehalf;
 					readWithAccess = methods.read.withAccess;
@@ -4690,13 +4709,16 @@ export function ViewsLayer(Base) {
 			/**
 			 * The inspect hook the node's value holds itself, under `util.inspect.custom`: its own member, or one a
 			 * prototype set on it supplies — the function plain JavaScript answers `value[sym]` with, or null when the
-			 * value holds none (#1285).
+			 * value holds none (#1285). A Proxy revoked after it was held answers `VALUE_REVOKED`: the ask of the
+			 * value threw, and the one ask of it a live Proxy's traps cannot answer or refuse proved it revoked
+			 * (#2001), so the print decides revocation then and there, with no record kept beside the node's state.
 			 * @param {object} wrapper - The node's wrapper.
-			 * @returns {Function|null} The value's own hook, or null.
+			 * @returns {Function|symbol|null} The value's own hook, `VALUE_REVOKED`, or null.
 			 * @private
 			 *
 			 * @example
 			 * const hook = wrapper.___valueInspectHook();
+			 * if (hook === VALUE_REVOKED) return inspectLabel("<Revoked Proxy>");
 			 * if (hook !== null) return Reflect.apply(hook, wrapper.____slothletInternal.proxy, args);
 			 */
 			___valueInspectHook() {
@@ -4714,9 +4736,30 @@ export function ViewsLayer(Base) {
 				// Outside a run's copy the delete removes the hook from the value, so a value read here holds the hook
 				// last written or defined, and none after a delete. A run's copy only hides it, and still prints a hook
 				// the run deleted (#1376).
+				// A proxy revoked after it was held answers nothing: every ask of it throws, as plain JavaScript's does
+				// (#2001). The ask runs once, as before; only when it throws is a second, unrelated ask of the value
+				// made — a proxy that refuses that too is revoked, so the ask answers `VALUE_REVOKED` for the display,
+				// while a live proxy whose own trap threw is rethrown as before.
+				// The layers the build put over the value come off first: the ask and the second ask are of the value
+				// itself, not of a layer's shell.
 				if (impl !== null && (typeof impl === "object" || typeof impl === "function")) {
-					const own = impl[util.inspect.custom];
-					if (typeof own === "function") return own;
+					if (util.types.isProxy(impl)) {
+						let own;
+						try {
+							own = impl[util.inspect.custom];
+						} catch (error) {
+							// The ask of the value threw. The second ask is of the value itself as far as it is reachable:
+							// one a live Proxy's traps can neither answer nor refuse, so a proxy that refuses it too is
+							// revoked — it refuses every ask — and the ask answers `VALUE_REVOKED` for the display. A live
+							// proxy whose own trap threw is rethrown, as the ask was before.
+							if (isRevokedProxy(impl)) return VALUE_REVOKED;
+							throw error;
+						}
+						if (typeof own === "function") return own;
+					} else {
+						const own = impl[util.inspect.custom];
+						if (typeof own === "function") return own;
+					}
 				}
 				// A prototype set on the node supplies it too, as the member read answers it.
 				const from = wrapper.___nodeInherits(util.inspect.custom);
