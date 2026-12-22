@@ -603,6 +603,8 @@ A function exported at the api root as `shutdown` or `destroy` is also the root 
 
 `api.slothlet.shutdown()` is the framework's own teardown. It runs the `shutdown`-mode routines (so with `routines.auto: true` a root `shutdown` export runs as a contribution), but it never calls the root hooks itself. With `routines.auto: false` it releases the instance without running any module code; use `api.shutdown()` when the root `shutdown` export must run.
 
+A teardown asked for inside a `run()` / `scope()` — `api.shutdown()`, `api.destroy()`, `api.slothlet.shutdown()` or `api.slothlet.restart()` — is refused with `RUN_LIFECYCLE_REFUSED`: a run is a snapshot of the instance as of its start, and it does not tear a copy of it down (see [RELOAD.md](RELOAD.md#calls-during-a-full-reload-and-after-one-fails)). The host asks for the teardown outside the run.
+
 ### `routines.stack`
 
 **Type**: `boolean` · **Default**: `true`
