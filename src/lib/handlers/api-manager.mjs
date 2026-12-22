@@ -4831,11 +4831,27 @@ export class ApiManager extends ComponentBase {
 								const k = ofList[ofIndex];
 								if (k !== lastPart) hoisted[k] = apiToMerge[k];
 							}
-							// Spread the duplicate namespace's own keys (the wrapper's child cache or plain keys)
+							// Spread the duplicate namespace's own keys (the wrapper's child cache or plain keys). A module's accessor is
+							// carried as the accessor it is, never run and kept as what it answered, as a fresh import runs no getter
+							// (#1469).
 							for (let ofIndex = 0, ofList = dupChildKeys; ofIndex < ofList.length; ofIndex++) {
 								const k = ofList[ofIndex];
 								// isDirectChild is true only when dupWrapper exists (its apiPath matched), so the dupValue[k] arm is unreachable.
-								hoisted[k] = dupWrapper ? dupWrapper[k] : /* v8 ignore next */ dupValue[k];
+								/* v8 ignore next */
+								if (!dupWrapper) {
+									hoisted[k] = dupValue[k];
+									continue;
+								}
+								const held = Reflect.getOwnPropertyDescriptor(dupWrapper, k);
+								if (held !== undefined && !("value" in held)) {
+									const own =
+										dupImpl !== null && (typeof dupImpl === "object" || typeof dupImpl === "function")
+											? Reflect.getOwnPropertyDescriptor(dupImpl, k)
+											: undefined;
+									if (own !== undefined && !("value" in own)) Reflect.defineProperty(hoisted, k, own);
+									continue;
+								}
+								hoisted[k] = dupWrapper[k];
 							}
 							apiToMerge = hoisted;
 						}
