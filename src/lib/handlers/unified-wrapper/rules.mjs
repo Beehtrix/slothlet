@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T14:58:34-08:00 (1797807514)
+ *	@Last modified time: 2026-12-22T03:51:39-08:00 (1797940299)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -804,6 +804,8 @@ function enforceCallAtPath(wrapper, targetPath, args) {
  * load. Nothing is decided here, and the call is left to the decision it gets after the load, when the permission system is off,
  * when the target is a private name (module privacy needs the node's own file), when changes queued through stand-ins may move
  * the node, and when a principal a rule requires is stale (the call is then promoted, as a loaded node's is).
+ * The check of a leaf's own function handed over as a value, the refusal of a removed caller, and the crossing of the arguments before
+ * conditions see them are decided once the node has loaded.
  *
  * @param {object} wrapper - The wrapper the stand-in waits for.
  * @param {string} targetPath - The api path of the node the stand-in stands for.

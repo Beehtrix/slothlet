@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T02:26:05-08:00 (1797589565)
+ *	@Last modified time: 2026-12-22T03:51:39-08:00 (1797940299)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1914,6 +1914,7 @@ export function WaitingLayer(Base) {
 					// engine runs to adopt it would read as the caller handling it (#745). The body's promise joins the call's class.
 					apply(___target, ___thisArg, args, invoke) {
 						// A call the rules refuse by the path it names throws here, whether or not the node has loaded.
+						// The checks that need the loaded node (private names, handed leaf functions, removed callers, crossed arguments) follow the load.
 						if (propChain.length !== 0 && wrapper.____slothletInternal.mode === "lazy" && !wrapper.____slothletInternal.state.materialized)
 							enforceUnloadedCall(wrapper, standInPath(wrapper, propChain), args);
 						const ___cell = { outer: undefined };
