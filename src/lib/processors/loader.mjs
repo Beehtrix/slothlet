@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T01:41:15-08:00 (1797673275)
+ *	@Last modified time: 2026-12-21T20:50:01-08:00 (1797915001)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -460,13 +460,19 @@ export function withInstanceQuery(specifier, instanceID, moduleID, cacheBust) {
 }
 
 /**
- * A URL query in one spelling whatever order its parameters were written in, for comparing two queries.
+ * A URL query in one spelling whatever order its parameters were written in, with the reload bust left out, for
+ * comparing two queries of one file (#2019): the `_reload` parameter a reload adds to bust the module cache is the
+ * one thing two of the loader's own queries of the same file under the same instance and mount differ in, so the
+ * copies they loaded are told apart by the tags, not by the bust.
  * @param {string} query - A query, without its `?`.
- * @returns {string} Its parameters, sorted.
+ * @returns {string} Its parameters, less any `_reload`, sorted.
  * @private
  */
-function runtime_sortedQuery(query) {
-	return ArrayMethods.join(ArrayMethods.sort(filterList(splitText(query, "&"), (part) => part !== "")), "&");
+function runtime_queryWithoutReloadBust(query) {
+	return ArrayMethods.join(
+		ArrayMethods.sort(filterList(splitText(query, "&"), (part) => part !== "" && !StringMethods.startsWith(part, "_reload="))),
+		"&"
+	);
 }
 
 /**
@@ -1830,10 +1836,16 @@ export class Loader extends ComponentBase {
 
 	/**
 	 * Whether this loader imported a file under a query (#691): the file's own loads, under any mount and across its
-	 * reloads (the newest {@link Loader.IMPORTED_URLS_PER_FILE}), and not a URL some module wrote out for it.
+	 * reloads, and not a URL some module wrote out for it. The newest {@link Loader.IMPORTED_URLS_PER_FILE} URLs are
+	 * kept, so a query is matched on what the loader's own queries of the file share less the `_reload` bust each
+	 * reload carries (#2019): a frame of a copy an older reload imported places once the newest list no longer holds
+	 * its URL. A query with a parameter of its own still fails, as does one whose tags no import carried. The
+	 * `_reload` value itself is not checked — a query carrying one no reload produced matches all the same — and the
+	 * leaf-import refusal (a leaf file imported under any crafted query is refused) and the source-hash placement
+	 * (code compiled under such a name places on nothing) cover what a crafted value could otherwise reach.
 	 * @param {string} filePath - The path the file was loaded as.
 	 * @param {string} query - A query, without its `?`.
-	 * @returns {boolean} True when one of its imports carried exactly that query.
+	 * @returns {boolean} True when one of its imports carried that query, less the reload bust.
 	 * @public
 	 *
 	 * @example
@@ -1842,11 +1854,11 @@ export class Loader extends ComponentBase {
 	importedUnderQuery(filePath, query) {
 		const urls = MapMethods.get(this.#importedURLs, filePath);
 		if (!urls) return false;
-		const wanted = runtime_sortedQuery(query);
+		const wanted = runtime_queryWithoutReloadBust(query);
 		for (let ofIndex = 0, ofList = urls; ofIndex < ofList.length; ofIndex++) {
 			const url = ofList[ofIndex];
 			const at = StringMethods.indexOf(url, "?");
-			if (at !== -1 && runtime_sortedQuery(regExpReplace(/#.*$/, StringMethods.slice(url, at + 1), "")) === wanted) return true;
+			if (at !== -1 && runtime_queryWithoutReloadBust(regExpReplace(/#.*$/, StringMethods.slice(url, at + 1), "")) === wanted) return true;
 		}
 		return false;
 	}
