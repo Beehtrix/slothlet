@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:17:44-08:00 (1797956264)
+ *	@Last modified time: 2026-12-22T13:36:47-08:00 (1797975407)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2218,8 +2218,8 @@ export class ApiManager extends ComponentBase {
 	}
 
 	/**
-	 * Whether code of a module that is gone may be running: a module has been removed, the instance has been reloaded or
-	 * restarted, or a run has restarted its own copy. Until then no caller is refused for being gone, so a call that no rule
+	 * Whether code of a module that is gone may be running: a module has been removed, or the instance has been reloaded
+	 * or restarted. Until then no caller is refused for being gone, so a call that no rule
 	 * can refuse needs no caller to be told. Only ever turns true.
 	 * @returns {boolean} True once a caller can be gone.
 	 * @public
@@ -2229,12 +2229,7 @@ export class ApiManager extends ComponentBase {
 	 */
 	get anyCallerGone() {
 		const slothlet = this.slothlet;
-		return (
-			slothlet._callerGone === true ||
-			(slothlet._liveEpoch ?? 0) > 0 ||
-			(slothlet._runRestarts ?? 0) > 0 ||
-			(slothlet[GENERATION_EPOCH] ?? 0) > 0
-		);
+		return slothlet._callerGone === true || (slothlet._liveEpoch ?? 0) > 0 || (slothlet[GENERATION_EPOCH] ?? 0) > 0;
 	}
 
 	/**
@@ -2266,10 +2261,6 @@ export class ApiManager extends ComponentBase {
 	 * checked, and such code acts on the rebuilt instance. A reload keeps the tree's epoch, and the trees runs keep of
 	 * their own carry epochs of their own (below zero), so neither is affected by the instance's restart.
 	 *
-	 * A `restart()` in a `run()` / `scope()` starts the run's copy over the same way, for the run alone: in that run (and
-	 * the runs opened in it afterwards), a node of a tree the run read before it is replaced too. Copies take ever lower
-	 * epochs, so those are the nodes whose epoch is above the restarted tree's. Outside the run nothing changes.
-	 *
 	 * @param {object|null} wrapper - A node's wrapper.
 	 * @returns {boolean} True for a node a restart replaced, with the permission system on.
 	 * @public
@@ -2279,11 +2270,7 @@ export class ApiManager extends ComponentBase {
 	 */
 	isRestartReplaced(wrapper) {
 		const epoch = wrapper?.____slothletInternal?.epoch;
-		if (typeof epoch !== "number") return false;
-		if (epoch < 0 || epoch >= (this.slothlet._liveEpoch ?? 0)) {
-			const restart = this.slothlet._runRestart?.() ?? null;
-			if (restart === null || epoch <= restart.epoch) return false;
-		}
+		if (typeof epoch !== "number" || epoch < 0 || epoch >= (this.slothlet._liveEpoch ?? 0)) return false;
 		return this.slothlet.handlers?.permissionManager?.isEnabled?.() === true;
 	}
 

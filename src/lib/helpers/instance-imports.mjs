@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T23:41:10-08:00 (1797666070)
+ *	@Last modified time: 2026-12-22T13:36:47-08:00 (1797975407)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -76,8 +76,6 @@ import {
 	decodeURIComponent,
 	Error,
 	filterList,
-	FinalizationRegistry,
-	FinalizationRegistryMethods,
 	FunctionMethods,
 	JSON,
 	listPush,
@@ -119,8 +117,6 @@ import {
 	URLSearchParamsMethods,
 	WeakMap,
 	WeakMapMethods,
-	WeakRef,
-	WeakRefMethods,
 	WeakSet,
 	WeakSetMethods
 } from "#helpers/intrinsics";
@@ -346,9 +342,7 @@ const SCOPE_KEYS = new Map();
 /**
  * The scope a synchronous {@link scopeRequire} is running in (`anchor` is the file it required; `importer` the api
  * file whose own copies are served, under `helpers: "module"`; `fresh` when the anchor is loaded as a leaf), else null.
- * The `seal` is the run build seal a run's own restart, or a reload in the run after it, loads the leaf under, when it
- * is (see {@link SEALED_BUILDS}).
- * @type {{ instanceID: string, anchor: string, importer?: string|null, mount?: string|null, fresh?: boolean, seal?: {stamp: string}|null }|null}
+ * @type {{ instanceID: string, anchor: string, importer?: string|null, mount?: string|null, fresh?: boolean }|null}
  * @private
  */
 let ACTIVE = null;
@@ -442,65 +436,6 @@ const HELPER_SCRIPTS = new Map();
  * @private
  */
 const HELPER_SEALS = new Map();
-
-/**
- * The CommonJS leaf sources a run's own `restart()`, and the reloads in the run after it, load (see
- * {@link sealLoadedSource}), by script key and then by hash: the text, the stamp of the restart, and the run's build seal
- * the source was sealed for, held weakly. A CommonJS file runs under its plain path, which carries no stamp as an ES
- * module's URL does, so the script is what tells the code of a run's rebuilt copy apart from the code of the copies the
- * run read before its restart. Every build of the run since that restart seals a file with one value, so each such
- * restart adds one script per file. The run's record holds the seals of all its restarts, so the record goes when the
- * run's record does, and with the instance's other records when it shuts down. No fixed number is kept: a script
- * still in use is never forgotten for newer ones.
- * @type {Map<string, Map<string, {stamp: string, text: string, seal: WeakRef<object>}>>}
- * @private
- */
-const SEALED_BUILDS = new Map();
-
-/**
- * The random value each run build seal (see {@link SEALED_BUILDS}) seals a script key's source with, by seal and then
- * script key: drawn the first time a build under the seal loads the file, and gone with the seal.
- * @type {WeakMap<object, Map<string, string>>}
- * @private
- */
-const BUILD_SEALS = new WeakMap();
-
-/**
- * Drops a script of {@link SEALED_BUILDS} once its seal is collected. Null where the platform has no
- * `FinalizationRegistry` or `WeakRef`; a run's builds are then sealed as the instance's own loads are.
- * @type {FinalizationRegistry<{key: string, hash: string}>|null}
- * @private
- */
-const COLLECTED_BUILDS =
-	typeof FinalizationRegistry === "function" && typeof WeakRef === "function" ? new FinalizationRegistry(forgetSealedBuild) : null;
-
-/**
- * Forget a script of {@link SEALED_BUILDS} whose seal is gone.
- * @param {{key: string, hash: string}} held - The script.
- * @returns {void}
- * @private
- */
-function forgetSealedBuild({ key, hash }) {
-	const builds = MapMethods.get(SEALED_BUILDS, key);
-	const entry = builds === undefined ? undefined : MapMethods.get(builds, hash);
-	if (entry === undefined || WeakRefMethods.deref(entry.seal) !== undefined) return;
-	MapMethods.delete(builds, hash);
-	if (MapMethods.size(builds) === 0) MapMethods.delete(SEALED_BUILDS, key);
-}
-
-/**
- * A script of {@link SEALED_BUILDS} whose seal is still held.
- * @param {string} key - The script key.
- * @param {string|undefined|null} hash - The script's hash.
- * @returns {{stamp: string, text: string}|null} The script, or null.
- * @private
- */
-function liveSealedBuild(key, hash) {
-	if (hash === undefined || hash === null) return null;
-	const builds = MapMethods.get(SEALED_BUILDS, key);
-	const entry = builds === undefined ? undefined : MapMethods.get(builds, hash);
-	return entry !== undefined && WeakRefMethods.deref(entry.seal) !== undefined ? entry : null;
-}
 
 /**
  * Who loaded each file no instance tags, as this copy's resolve hook saw it resolved (#597): by the file's path (forward
@@ -741,24 +676,14 @@ const SCRIPTS_READER = Objects.freeze({
 		const hashes = MapMethods.get(LOADED_SCRIPTS, key);
 		const helpers = MapMethods.get(HELPER_SCRIPTS, key);
 		const helper = hash !== undefined && Boolean(helpers == null ? undefined : ArrayMethods.includes(helpers, hash));
-		const build = liveSealedBuild(key, hash);
 		return {
-			// A run build's script whose seal is gone is still a script of the key's: a frame running it is told apart.
-			known: Boolean(hashes?.length || helpers?.length) || MapMethods.has(SEALED_BUILDS, key),
-			has: helper || build !== null || (hash !== undefined && Boolean(hashes == null ? undefined : ArrayMethods.includes(hashes, hash))),
-			helper,
-			stamp: build === null ? null : build.stamp
+			known: Boolean(hashes?.length || helpers?.length),
+			has: helper || (hash !== undefined && Boolean(hashes == null ? undefined : ArrayMethods.includes(hashes, hash))),
+			helper
 		};
 	},
-	hashes: (key) => {
-		const hashes = concatLists(MapMethods.get(LOADED_SCRIPTS, key) ?? [], MapMethods.get(HELPER_SCRIPTS, key) ?? []);
-		const builds = MapMethods.get(SEALED_BUILDS, key);
-		if (builds !== undefined) for (const hash of mapKeys(builds)) if (liveSealedBuild(key, hash) !== null) listPush(hashes, hash);
-		return hashes;
-	},
+	hashes: (key) => concatLists(MapMethods.get(LOADED_SCRIPTS, key) ?? [], MapMethods.get(HELPER_SCRIPTS, key) ?? []),
 	text: (key, hash) => {
-		const build = liveSealedBuild(key, hash);
-		if (build !== null) return build.text;
 		const texts = MapMethods.get(LOADED_TEXTS, key);
 		if (!texts) return undefined;
 		if (hash !== undefined && hash !== null) return MapMethods.get(texts, hash);
@@ -768,10 +693,7 @@ const SCRIPTS_READER = Objects.freeze({
 			(MapMethods.get(HELPER_SCRIPTS, key) == null ? undefined : ArrayMethods.at(MapMethods.get(HELPER_SCRIPTS, key), -1));
 		return newest === undefined ? undefined : MapMethods.get(texts, newest);
 	},
-	count: () =>
-		SetMethods.size(
-			setFrom(concatLists(concatLists(mapKeysToArray(LOADED_SCRIPTS), mapKeysToArray(HELPER_SCRIPTS)), mapKeysToArray(SEALED_BUILDS)))
-		),
+	count: () => SetMethods.size(setFrom(concatLists(mapKeysToArray(LOADED_SCRIPTS), mapKeysToArray(HELPER_SCRIPTS)))),
 	packageImporters: (path) => setToArray(MapMethods.get(PACKAGE_IMPORTERS, packageKey(path)))
 });
 
@@ -3860,12 +3782,10 @@ function splitQuery(ref) {
  *   helper files once per importing api file (`helpers: "module"`): a private cache per api file instead of one per
  *   instance.
  * @param {string|null} [options.mount=null] - That api file's mount, carried onto the ES modules it requires.
- * @param {{stamp: string}|null} [options.seal=null] - With `fresh`, the run build seal of a run's own restart, or of a
- *   reload in the run after it, loading the leaf: its source is sealed for it (see {@link SEALED_BUILDS}).
  * @returns {*} The file's `module.exports`.
  * @private
  */
-function scopeRequire(filePath, instanceID, { fresh = false, importer = null, mount = null, seal = null } = {}) {
+function scopeRequire(filePath, instanceID, { fresh = false, importer = null, mount = null } = {}) {
 	const requireFn = NODE.module.createRequire(filePath);
 	const resolved = requireFn.resolve(filePath);
 	const cache = requireFn.cache;
@@ -3924,14 +3844,7 @@ function scopeRequire(filePath, instanceID, { fresh = false, importer = null, mo
 		if (!MapMethods.has(LEAVES, instanceID)) MapMethods.set(LEAVES, instanceID, new Set());
 		SetMethods.add(MapMethods.get(LEAVES, instanceID), resolved);
 	}
-	ACTIVE = {
-		instanceID,
-		anchor: resolved,
-		importer,
-		mount,
-		fresh,
-		seal: fresh && seal !== null && typeof seal === "object" && typeof seal.stamp === "string" ? seal : null
-	};
+	ACTIVE = { instanceID, anchor: resolved, importer, mount, fresh };
 	try {
 		return requireFn(resolved);
 	} finally {
@@ -4142,15 +4055,13 @@ function releaseScope(instanceID) {
 	}
 	// The scripts this copy recorded for the instance's own copies of its files go with it (#597).
 	for (
-		let ofIndex = 0,
-			ofList = concatLists(concatLists(mapKeysToArray(LOADED_SCRIPTS), mapKeysToArray(HELPER_SCRIPTS)), mapKeysToArray(SEALED_BUILDS));
+		let ofIndex = 0, ofList = concatLists(mapKeysToArray(LOADED_SCRIPTS), mapKeysToArray(HELPER_SCRIPTS));
 		ofIndex < ofList.length;
 		ofIndex++
 	) {
 		const key = ofList[ofIndex];
 		if (scriptKeyInstance(key) !== String(instanceID)) continue;
 		MapMethods.delete(LOADED_SCRIPTS, key);
-		MapMethods.delete(SEALED_BUILDS, key);
 		MapMethods.delete(LOADED_TEXTS, key);
 		MapMethods.delete(SEALS, key);
 		MapMethods.delete(HELPER_SCRIPTS, key);
@@ -4936,27 +4847,6 @@ function recordLoadedSource(url, result, helper = false) {
 }
 
 /**
- * Record a CommonJS leaf's source a run build sealed (see {@link SEALED_BUILDS}), as {@link recordLoadedSource} records
- * another, kept for as long as the seal is held.
- * @param {string} url - The module URL.
- * @param {object} result - The sealed load result.
- * @param {{stamp: string}} seal - The run build seal.
- * @returns {void}
- * @private
- */
-function recordSealedBuild(url, result, seal) {
-	const text = compiledText(result);
-	if (text === null) return;
-	const hash = HOST.sha256(text);
-	const key = scriptKeyOf(url);
-	let builds = MapMethods.get(SEALED_BUILDS, key);
-	if (!builds) MapMethods.set(SEALED_BUILDS, key, (builds = new Map()));
-	if (liveSealedBuild(key, hash) !== null) return;
-	MapMethods.set(builds, hash, { stamp: seal.stamp, text, seal: new WeakRef(seal) });
-	FinalizationRegistryMethods.register(COLLECTED_BUILDS, seal, { key, hash });
-}
-
-/**
  * The text the engine compiles a load result's source into, as V8 hashes it: decoded (see {@link loadedText}), and for
  * TypeScript with its types stripped as Node strips them.
  * @param {{format?: string, source?: string|ArrayBufferView|ArrayBuffer}} result - The load hook's result.
@@ -5007,38 +4897,26 @@ function loadedText(result) {
  * @param {object} result - The load hook's result.
  * @param {boolean} [helper=false] - A helper load of the file (see {@link HELPER_SCRIPTS}), sealed with the key's helper
  *   value.
- * @param {{stamp: string}|null} [seal=null] - For a CommonJS leaf a run's own restart, or a reload in the run after it,
- *   loads, the run build seal: the source is sealed with the value drawn for it and recorded with it (see
- *   {@link SEALED_BUILDS}).
  * @returns {object} The result to hand on: the sealed source, or the result as it was when it carries no source text.
  * @private
  */
-function sealLoadedSource(url, result, helper = false, seal = null) {
+function sealLoadedSource(url, result, helper = false) {
 	const text = loadedText(result);
 	if (text === null) return result;
 	const key = scriptKeyOf(url);
-	const build = !helper && seal !== null && COLLECTED_BUILDS !== null;
-	let seals;
-	if (!build) seals = helper ? HELPER_SEALS : SEALS;
-	else {
-		seals = WeakMapMethods.get(BUILD_SEALS, seal);
-		if (seals === undefined) WeakMapMethods.set(BUILD_SEALS, seal, (seals = new Map()));
-	}
-	let value = MapMethods.get(seals, key);
-	if (value === undefined) MapMethods.set(seals, key, (value = HOST.randomUUID()));
+	let value = MapMethods.get(helper ? HELPER_SEALS : SEALS, key);
+	if (value === undefined) MapMethods.set(helper ? HELPER_SEALS : SEALS, key, (value = HOST.randomUUID()));
 	const sealed = { ...result, source: `${text}\n/* ${value} */\n` };
-	if (build) recordSealedBuild(url, sealed, seal);
-	else recordLoadedSource(url, sealed, helper);
+	recordLoadedSource(url, sealed, helper);
 	return sealed;
 }
 
 /**
  * Whether sources are recorded for a script key, and whether a given one is among them (see
- * {@link recordLoadedSource}), and, when it is, whether it is a helper load of the file (see {@link HELPER_SCRIPTS}) and
- * the stamp of the run's own restart that loaded it, for a CommonJS leaf a run build sealed (see {@link SEALED_BUILDS}).
+ * {@link recordLoadedSource}), and, when it is, whether it is a helper load of the file (see {@link HELPER_SCRIPTS}).
  * @param {string} key - The script key.
  * @param {string} [hash] - A script's hash.
- * @returns {{known: boolean, has: boolean, helper?: boolean, stamp?: string|null}} The answer.
+ * @returns {{known: boolean, has: boolean, helper?: boolean}} The answer.
  * @internal
  */
 function loadedScriptLookup(key, hash) {
@@ -5308,8 +5186,7 @@ const HOOKS = Objects.freeze({
 		// A CommonJS file an instance's scope loads is recorded as it loads (#597). A `require()` of the file anywhere else
 		// is another module of the file (#691). A leaf's file an api file requires itself is a helper of that file's.
 		const kind = StringMethods.startsWith(url, "file:") ? scopeLoadKind(url) : null;
-		if (kind !== null && shouldRecordCommonJS(url, result))
-			return sealLoadedSource(url, result, kind === "helper", kind === "leaf" ? (ACTIVE?.seal ?? null) : null);
+		if (kind !== null && shouldRecordCommonJS(url, result)) return sealLoadedSource(url, result, kind === "helper");
 		return result;
 	}
 });
