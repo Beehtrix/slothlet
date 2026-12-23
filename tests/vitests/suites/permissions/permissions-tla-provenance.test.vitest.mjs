@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T12:54:47-08:00 (1797972887)
+ *	@Last modified time: 2026-12-22T16:42:12-08:00 (1797986532)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -279,8 +279,31 @@ describe.each(MATRIX)("$name", (config) => {
  */
 function runPair(first) {
 	const script = `
-		import { slothlet } from "@cldmv/slothlet";
-		import { asyncContextManager } from ${JSON.stringify(CONTEXT_ASYNC_URL)};
+		import { registerHooks } from "node:module";
+		// The gate hold.mjs waits on exists before any load starts, so the release never depends on when hold.mjs runs.
+		let release;
+		globalThis.__pairGate = { promise: new Promise((resolve) => (release = resolve)), release: () => release() };
+		// Each copy of the file imports lib/mark.mjs right after hold.mjs. The resolve hook gives each copy its own instance
+		// of mark.mjs, and an instance runs once its importer is attached to hold.mjs, which is still waiting on the gate.
+		// A mark from a copy therefore means that copy is waiting on hold.mjs.
+		const marks = new Set();
+		let bothAttached;
+		const attached = new Promise((resolve) => (bothAttached = resolve));
+		globalThis.__pairMark = (url) => {
+			marks.add(url);
+			if (marks.size === 2) bothAttached();
+		};
+		registerHooks({
+			resolve(specifier, context, next) {
+				const result = next(specifier, context);
+				if (result.url.endsWith("/lib/mark.mjs")) {
+					return { ...result, url: result.url + "?from=" + encodeURIComponent(String(context.parentURL)) };
+				}
+				return result;
+			}
+		});
+		const { slothlet } = await import("@cldmv/slothlet");
+		const { asyncContextManager } = await import(${JSON.stringify(CONTEXT_ASYNC_URL)});
 		const api = await slothlet({
 			base: ${JSON.stringify(PAIR_DIR)},
 			mode: "lazy",
@@ -303,9 +326,10 @@ function runPair(first) {
 		if (first === "copy") copyJob = api.mirror.grp.beta.viaTimer();
 		if (first === "copy") rootJob = api.grp.beta.viaTimer();
 		else copyJob = api.mirror.grp.beta.viaTimer();
-		// Both loads wait on the one module only this process releases; release it once both loads are pending.
-		await asyncContextManager.whenPendingLoads(2);
-		globalThis.__pairRelease();
+		// Both loads wait on the one module only this process releases; release it once both loads are pending and
+		// both copies have marked that they are waiting on it.
+		await Promise.all([asyncContextManager.whenPendingLoads(2), attached]);
+		globalThis.__pairGate.release();
 		const keep = setInterval(() => {}, 1000);
 		const row = { root: await rootJob, copy: await copyJob };
 		row.pinned = asyncContextManager.pinnedJobs;
