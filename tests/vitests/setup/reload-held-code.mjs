@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T20:59:01-08:00 (1798001941)
+ *	@Last modified time: 2026-12-22T21:15:23-08:00 (1798002923)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -155,7 +155,7 @@ async function scenario({ runtime, mode, permissions, operation, kind, inRun, pe
  * The sections of the cases, each a `describe` block under every runtime.
  * - `outside`: code made before a reload or restart, called after it outside any run (or in one the host opens).
  * - `passed`: the same, passed into another module's call.
- * - `rule`: a run that rebuilt its copy, under a rule denying probe calls.
+ * - `rule`: a run whose reload() or restart() is refused, under a rule denying probe calls.
  * - `shutdown`: a module function called after shutdown().
  * @type {string[]}
  */
