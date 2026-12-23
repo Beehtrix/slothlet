@@ -118,6 +118,7 @@ let trustedRootOwn,
 	resolveWrapper,
 	behindGivenView,
 	registerInspectHook,
+	INSPECT_HOOKS,
 	isWrapper,
 	readGateDecision,
 	protocolSymbols;
@@ -1547,6 +1548,26 @@ function rootProxy(slothlet, records, instanceApi, closeSelf) {
 					// their own. The build's and the framework's own deletes record nothing.
 					if (typeof prop === "string" && slothlet.____buildDepth === 0 && !MapMethods.has(FRAMEWORK_WRITES, slothlet.boundApi))
 						slothlet.handlers.apiManager.forgetCreated([prop]);
+					if (prop === util.inspect.custom) {
+						// A closed target keeps the hook that decides how it prints: the answer is what deleting from the
+						// target gives, never one the target contradicts. preventExtensions leaves the hook configurable,
+						// so the delete answers true and the hook goes with it; seal and freeze pin the hook, so the
+						// delete is refused — the false a plain object's own pinned member answers, and a strict delete
+						// throws the language's own refusal (#1342).
+						if (!Reflect.isExtensible(target)) return Reflect.deleteProperty(target, prop);
+						const own = Reflect.getOwnPropertyDescriptor(target, prop);
+						// One the target holds fixed — a hook defined on it with configurable: false, the framework's own
+						// among them once the root is closed — refuses the delete, as the plain object does (#1342).
+						if (own !== undefined && !own.configurable) return Reflect.deleteProperty(target, prop);
+						// The root's display hook `util.inspect` reads stands on the target (see defineRootInspect), so the
+						// removal below would take it off with the member. A hook of the framework's own is kept: the root
+						// goes on printing through it, as it did while the member was there. A hook code defined over it —
+						// the define path plants one only the target holds on the target (see rootDefine) — is removed, and
+						// the framework's hook is planted again, so the root prints as it did before the define (#1342).
+						if (own !== undefined && !WeakSetMethods.has(INSPECT_HOOKS, own.value)) Reflect.deleteProperty(target, prop);
+						if (own === undefined || !WeakSetMethods.has(INSPECT_HOOKS, own.value)) defineRootInspect(slothlet, target);
+						return true;
+					}
 					if (!held && Reflect.isExtensible(target)) return true;
 					return Reflect.deleteProperty(target, prop);
 				},
@@ -1718,6 +1739,7 @@ export function RootLayer(Base) {
 					trustedRootOwn = methods.uw.trustedRootOwn;
 					behindGivenView = methods.membrane.behindGivenView;
 					registerInspectHook = methods.values.registerInspectHook;
+					INSPECT_HOOKS = methods.values.INSPECT_HOOKS;
 					isWrapper = methods.brand.isWrapper;
 				});
 			}

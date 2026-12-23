@@ -3950,6 +3950,20 @@ export function TrapsLayer(Base) {
 						return held !== undefined && !held.configurable;
 					}
 
+					// After the symbol's member was deleted through the node, the framework's own hook stands only for
+					// `util.inspect`, not as a member: the plain object whose hook was deleted answers `in` with false
+					// (#1342). A hook the target holds non-configurably (a sealed node's fixed shell hook) is still
+					// reported, which the invariants require.
+					if (
+						prop === util.inspect.custom &&
+						wrapper.____slothletInternal.inspectHookDeleted &&
+						!hasOwn(wrapper, prop) &&
+						!inheritsSymbol(wrapper, prop)
+					) {
+						const held = Objects.getOwnPropertyDescriptor(target, prop);
+						if (held === undefined || WeakSetMethods.has(INSPECT_HOOKS, held.value)) return held !== undefined && !held.configurable;
+					}
+
 					return Objects.hasOwn(target, prop);
 				};
 
@@ -4002,9 +4016,12 @@ export function TrapsLayer(Base) {
 							!wrapper.___hasOwnSymbolMember(prop) &&
 							!inheritsSymbol(wrapper, prop)
 						) {
-							const reader = capturedReader(wrapper);
 							// A sealed node's hook is fixed on its shell, which the invariants require the node to report as is.
-							if (!reader || !hookDescriptor.configurable) return hookDescriptor;
+							if (!hookDescriptor.configurable) return hookDescriptor;
+							// After the symbol's member was deleted through the node, the framework's hook stands only for
+							// `util.inspect`, not as a member: the plain object whose hook was deleted describes none (#1342).
+							if (wrapper.____slothletInternal.inspectHookDeleted) return undefined;
+							const reader = capturedReader(wrapper);
 							const hook = hookDescriptor.value;
 							return {
 								__proto__: null,
@@ -5344,6 +5361,9 @@ export function TrapsLayer(Base) {
 						SetMethods.add((wrapper.____slothletInternal.runHiddenKeys ??= new Set()), prop);
 						if (wrapper.____slothletInternal.runHeldKeys) SetMethods.delete(wrapper.____slothletInternal.runHeldKeys, prop);
 						if (hasOwn(wrapper, prop) && Objects.getOwnPropertyDescriptor(wrapper, prop).configurable) delete wrapper[prop];
+						// The symbol's member deleted in the run is no member of the copy either: the copy's own reads
+						// answer as the plain object's do, and its print shows its members, not the hidden hook (#1342).
+						if (prop === util.inspect.custom) wrapper.____slothletInternal.inspectHookDeleted = true;
 						return true;
 					}
 					const deleteFrom = Arrays.isArray(backing) ? arrayKeyHolder(backing, prop) : backing;
@@ -5396,7 +5416,23 @@ export function TrapsLayer(Base) {
 
 					// Remove from proxy target. An array-backed wrapper's target is the array it was built over; the
 					// current array (deleted from above) is the one that counts, and a replaced one is left alone.
-					if (!Arrays.isArray(wrapper.____slothletInternal.impl)) delete target[prop];
+					if (!Arrays.isArray(wrapper.____slothletInternal.impl)) {
+						const heldHook = prop === util.inspect.custom ? Reflect.getOwnPropertyDescriptor(target, prop) : undefined;
+						// The framework's own hook `util.inspect` reads off the target went with the delete when the member
+						// deleted was the inspect symbol — Node, finding no hook there, prints the bare proxy over the empty
+						// target instead of asking the node. Planted again, so an inspect after the delete shows the node, as
+						// the plain object answers (#1342). A target that cannot take a new property (a node closed by
+						// preventExtensions or freeze) keeps printing its members without the hook — through the print that
+						// names the Proxy ([#1384]) — and defining there would throw. When the hook on the target is already
+						// the framework's own, it stays: taking it off and planting it again only churns the delete.
+						if (heldHook === undefined || !WeakSetMethods.has(INSPECT_HOOKS, heldHook.value)) {
+							delete target[prop];
+							if (prop === util.inspect.custom && Reflect.isExtensible(target)) defineProxyInspect(wrapper, target);
+						}
+					}
+					// From here the symbol is no member of the node: the framework's hook stands only for `util.inspect`,
+					// so `in` and a descriptor read answer as the plain object whose hook was deleted answers (#1342).
+					if (prop === util.inspect.custom) wrapper.____slothletInternal.inspectHookDeleted = true;
 
 					return true;
 				};
