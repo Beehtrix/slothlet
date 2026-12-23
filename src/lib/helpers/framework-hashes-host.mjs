@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T21:36:38-08:00 (1798004198)
+ *	@Last modified time: 2026-12-23T02:59:17-08:00 (1798023557)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -64,6 +64,8 @@ function takeCopies() {
 		mapGet: receiverFirst(globals.Map.prototype.get),
 		mapSet: receiverFirst(globals.Map.prototype.set),
 		arrayIncludes: receiverFirst(globals.Array.prototype.includes),
+		// A member called with a receiver of the caller's choosing: `functionCall(member, receiver, ...arguments)`.
+		functionCall: receiverFirst(call),
 		stringSplit: receiverFirst(globals.String.prototype.split),
 		textDecoderDecode: receiverFirst(globals.TextDecoder.prototype.decode),
 		// The worker object vitest's runner puts on the global before it imports the files it runs, as it was when

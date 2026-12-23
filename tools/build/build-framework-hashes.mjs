@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:06:45-08:00 (1797955605)
+ *	@Last modified time: 2026-12-23T02:59:14-08:00 (1798023554)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -89,8 +89,9 @@ ${lines.join(",\n")}
 // module replaced after slothlet loaded is not what the refusal reads (#1756).
 const loadLanguage = frameworkHashCopies();
 const loadProcesses = loadLanguage.processes;
-const loadFs = loadProcesses === null || loadProcesses === undefined ? null : loadProcesses.getBuiltinModule("node:fs");
-const loadUrl = loadProcesses === null || loadProcesses === undefined ? null : loadProcesses.getBuiltinModule("node:url");
+const loadBuiltin = loadProcesses === null || loadProcesses === undefined ? null : loadProcesses.getBuiltinModule;
+const loadFs = typeof loadBuiltin === "function" ? loadLanguage.functionCall(loadBuiltin, loadProcesses, "node:fs") : null;
+const loadUrl = typeof loadBuiltin === "function" ? loadLanguage.functionCall(loadBuiltin, loadProcesses, "node:url") : null;
 const readFileAt = loadFs === null || loadFs === undefined ? null : loadFs.readFileSync;
 const toFilePath = loadUrl === null || loadUrl === undefined ? null : loadUrl.fileURLToPath;
 
