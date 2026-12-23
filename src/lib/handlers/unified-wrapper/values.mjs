@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T11:24:09-08:00 (1797881049)
+ *	@Last modified time: 2026-12-22T00:53:03-08:00 (1797929583)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -32,7 +32,16 @@
 import { isNode, util, EventEmitter, inheritsFrom } from "#helpers/platform";
 import { treeBorrow } from "#helpers/tree-borrow";
 import { internals as builtinsJoinInternals } from "#helpers/builtins-join";
-import { isCompositionLayer, layerForwards, layerHeldKeys, layerMethodOriginal, layerUnderlying, copySourceOf } from "#helpers/composition";
+import {
+	isCompositionLayer,
+	isRevokedProxy,
+	layerForwards,
+	layerHeldKeys,
+	layerMethodOriginal,
+	layerUnderlying,
+	copySourceOf,
+	VALUE_REVOKED
+} from "#helpers/composition";
 import { SlothletError } from "#errors";
 import { isFrameworkReservedKey } from "#helpers/reserved-keys";
 import { runtime_isWrappedClassInstance } from "#helpers/class-instance-wrapper";
@@ -3037,12 +3046,34 @@ function unwrapLeafValue(value) {
 		// registry, since wrappers are handed out only as proxies; the arm is a backstop for an internal
 		// construction that has not been proxied yet.
 		/* v8 ignore next */
-		const inner = registeredWrapper(current) ?? (hasOwn(current, "____slothletInternal") ? current : null);
+		const inner = registeredWrapper(current) ?? (holdsWrapperRecord(current) ? current : null);
 		if (!inner) return current;
 		current = inner.____slothletInternal?.impl;
 	}
 	/* v8 ignore next — depth bound is a backstop; real wrapper chains never nest this deep. */
 	return current;
+}
+
+/**
+ * Whether a value holds the framework's internal record as its own, asked as `hasOwn` asks it — a Proxy's traps
+ * included, as any ask of it is — except a proxy revoked after it was held: it refuses every ask, so the ask is
+ * followed by the one ask of it a live Proxy's traps can neither answer nor refuse, and a proxy that refuses
+ * that too is revoked, which is no wrapper (#2001). A live Proxy whose own trap threw is rethrown, as the ask
+ * was before.
+ * @param {*} value - The value.
+ * @returns {boolean} Whether it holds the record.
+ * @private
+ *
+ * @example
+ * holdsWrapperRecord(layerOver(revokedProxy)); // false, where `hasOwn` threw
+ */
+function holdsWrapperRecord(value) {
+	try {
+		return Objects.hasOwn(value, "____slothletInternal");
+	} catch (error) {
+		if (isRevokedProxy(value)) return false;
+		throw error;
+	}
 }
 
 /**
@@ -3656,6 +3687,26 @@ function inspectShown(wrapper, args, forModule = wrapper.___inspectReaderIsModul
 	// module's to read (#1395).
 	{
 		const own = wrapper.___valueInspectHook();
+		// A proxy revoked after it was held answers nothing — the ask above is what proved it, and the one ask of
+		// it a live proxy's traps cannot answer or refuse decided it (#2001) — so the node shows the text plain
+		// JavaScript shows: `util.inspect` prints a revoked proxy `<Revoked Proxy>`, as it prints the value a
+		// plain object holds. Every later ask of the value — the members, the prototype — would throw, so the
+		// label is what is shown, for a module's ask as for the host's, and it runs nothing.
+		if (own === VALUE_REVOKED) return inspectLabel("<Revoked Proxy>");
+		// A value revoked after it was held (#2001) that the hook ask did not reach — one a layer of the
+		// build's now stands over, whose traps answer for it — shows the text plain JavaScript shows: the
+		// ask is the one of the value itself a live proxy's traps cannot answer or refuse, and it runs none.
+		{
+			const revokedImpl = internal.impl;
+			if (
+				revokedImpl !== null &&
+				revokedImpl !== undefined &&
+				(typeof revokedImpl === "object" || typeof revokedImpl === "function") &&
+				util.types.isProxy(revokedImpl) &&
+				isRevokedProxy(revokedImpl)
+			)
+				return inspectLabel("<Revoked Proxy>");
+		}
 		if (own !== null) {
 			if (!forModule) return ownHookShown(wrapper, own, inspectReceiver(wrapper), args);
 			try {
@@ -3991,7 +4042,7 @@ function defineProxyInspect(wrapper, target) {
 			// `inspect` is not trusted with the backing array, which a callback that returns its argument would take.
 			value: registerInspectHook(function (...args) {
 				const own = wrapper.___valueInspectHook();
-				if (own !== null) {
+				if (own !== null && own !== VALUE_REVOKED) {
 					try {
 						enforceCodeMember(wrapper, own, null);
 						// A module's ask runs the hook once, with the receiver the reader's hold of the value answers

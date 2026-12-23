@@ -25,7 +25,15 @@ import { runtime_isWrappedClassInstance } from "#helpers/class-instance-wrapper"
 import { internals as builtinsJoinInternals } from "#helpers/builtins-join";
 import { segmentsOf } from "#helpers/segments";
 import { util, EventEmitter, scheduleMacrotask } from "#helpers/platform";
-import { isCompositionLayer, layerForwards, layerHeldKeys, layerMethodOriginal, layerUnderlying, holdMember } from "#helpers/composition";
+import {
+	isCompositionLayer,
+	layerForwards,
+	layerHeldKeys,
+	layerMethodOriginal,
+	layerUnderlying,
+	holdMember,
+	VALUE_REVOKED
+} from "#helpers/composition";
 import { isFrameworkName, isFrameworkReservedKey } from "#helpers/reserved-keys";
 import { settleThenable, isHookProcessed, failureSource } from "#handlers/hook-manager";
 import {
@@ -2408,7 +2416,9 @@ export function TrapsLayer(Base) {
 							return function (...args) {
 								if (wrapper.___inspectReaderIsModule()) return inspectShown(wrapper, args);
 								const own = wrapper.___valueInspectHook();
-								if (own === null) return inspectShown(wrapper, args);
+								// A proxy revoked after it was held answers `VALUE_REVOKED` (#2001): the node shows the text
+								// plain JavaScript shows, as `inspectShown` decides from the ask.
+								if (own === null || own === VALUE_REVOKED) return inspectShown(wrapper, args);
 								const receiver = this;
 								const standsForNode =
 									receiver !== null &&
