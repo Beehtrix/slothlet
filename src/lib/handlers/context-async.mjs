@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T12:26:23-08:00 (1797971183)
+ *	@Last modified time: 2026-12-22T16:04:57-08:00 (1797984297)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3447,6 +3447,8 @@ export class AsyncContextManager {
 			// survive (#597, #625), and the async runtime hands it as it handed it before (#328). An instance the module
 			// made is its own to hand out (#328) and is wrapped below.
 			if (currentWrapper && !attribute) {
+				// No `callerIsHost` here: this is a read's handback, and a read answers its receiver — the node read on
+				// the node, the run's view read through a run's `self` — so the echo's run gate takes no answer from it.
 				const echoed = currentWrapper.___instanceEchoNode(value);
 				if (echoed !== undefined) return echoed;
 			}
