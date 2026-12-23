@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T00:53:03-08:00 (1797929583)
+ *	@Last modified time: 2026-12-22T22:34:23-08:00 (1798007663)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3806,7 +3806,7 @@ function inspectShown(wrapper, args, forModule = wrapper.___inspectReaderIsModul
 // what that object was built from — the same keys, in the same order, each holding the same value — and builds it
 // again from the members as they are now when anything differs (#1275). The hook used to hand `util.inspect` a
 // fresh object for every ask, so a node that reads as itself through a member (a folder whose only file composes as
-// the folder) was never seen twice and the render ran on until the stack ran out, where plain JS prints [Circular.
+// the folder) was never seen twice and the render ran on until the stack ran out, where plain JS prints `[Circular *N]`.
 // Within one render nothing changes, so a node asked for twice hands back the very object the render is walking,
 // which Node's own cycle detection marks, with the depth, the line breaking and the `[Circular *N]` / `<ref *N>`
 // markers plain JS gets. Across renders any change rebuilds, so a render always shows the node as it is now, and
@@ -3868,10 +3868,14 @@ function shownMembersUnchanged(cached, members) {
  * (#1275). A member handed as a node collapses when the node's own value, or an ancestor node's, is what it holds; a
  * plain (non-instance, non-proxy) value handed unwrapped collapses the same way when it is that same object. A
  * self-referring object assigned at the api root therefore prints its cycle once, and a deep render finishes, where
- * plain JS prints the cycle and an exported one already prints it. Everything else is shown as the read hands it, and
- * nothing but what the inspection shows changes.
+ * plain JS prints the cycle and an exported one already prints it. Reached through a plain value or an array, the
+ * same holds for an array's elements, which the array's own listing collapses the way a member is. A plain value
+ * a node holds, a Map, a Set or a typed array shows as the read hands it, and nothing but what the inspection shows
+ * changes.
  * @param {object} wrapper - The node being inspected.
  * @param {*} value - What the member read handed.
+ * @param {object|null} [context=null] - The ask's collapse context (see {@link memberShownContext}), when the
+ *   caller built it already for a listing that asks per member; one is built for the ask when it is not given.
  * @returns {*} The value to show.
  * @private
  *
@@ -3881,7 +3885,7 @@ function shownMembersUnchanged(cached, members) {
  * const o = { a: 1, kids: [] }; o.kids.push({ i, up: o }); api.r = o;
  * util.inspect(api.r, { depth: 10 }); // `[Circular *1]` where `up` leads back, as the plain value prints
  */
-function inspectMemberShown(wrapper, value) {
+function inspectMemberShown(wrapper, value, context = null) {
 	const childWrapper = resolveWrapper(value);
 	let source;
 	if (childWrapper) {
@@ -3902,32 +3906,111 @@ function inspectMemberShown(wrapper, value) {
 	}
 	const path = String(wrapper.____slothletInternal.apiPath ?? "");
 	if (path === "") return value;
-	const segments = splitText(path, ".");
+	if (context === null) context = memberShownContext(wrapper);
 	// The node itself: a member whose value is the node's own value (`o.self = o`) shows as the node itself, where
 	// the read's fresh view below the node prints the node a second time (#1420). When the node is the value passed
 	// to util.inspect, the proxy returned is the object the render has in its seen-set already, so Node's own cycle
 	// detection marks the repeat.
-	const wrapperInternal = wrapper.____slothletInternal;
-	const wrapperImpl = wrapperInternal.impl;
-	const wrapperOriginal = copySourceOf(wrapperImpl) ?? wrapperImpl;
-	const wrapperUnderlying = wrapperImpl === null || wrapperImpl === undefined ? null : layerUnderlying(wrapperImpl);
-	if (wrapperInternal.sourceValue === source || wrapperOriginal === source || wrapperUnderlying === source) {
-		return wrapperInternal.proxy;
+	const node = shownNodeFor(context, source);
+	if (node === null) {
+		// The member is a node handed whole, shown as itself: the render descends into it, and its own ask walks the
+		// path above it from the root — the one walk per ask (#1845).
+		return value;
 	}
-	for (let depth = segments.length - 1; depth > 0; depth--) {
-		const node = nodeAtPath(wrapper.____slothlet, ArrayMethods.join(copyList(segments, 0, depth), "."));
-		if (node === null) continue;
-		const ancestorInternal = node.____slothletInternal;
-		const impl = ancestorInternal?.impl;
-		// The original the ancestor's node was built from: a cloned node's impl is a copy, whose origin (#484) is the
-		// value the member's node was built from.
-		const original = copySourceOf(impl) ?? impl;
-		const underlying = impl === null || impl === undefined ? null : layerUnderlying(impl);
-		if (ancestorInternal?.sourceValue === source || original === source || underlying === source) {
-			return node.____slothletInternal.proxy;
+	return node;
+}
+
+/**
+ * The collapse one ask of {@link inspectMemberShown} matches by: the node's own value, as the read hands it, as the
+ * node's impl is, and as the value the impl is a copy of (#1891), each against the node's proxy; and the same three
+ * for every node above it on the api path, nearest first, each against that node's proxy. Built once per ask and
+ * carried through the collapse's recursion, so a deep display does not walk the node's path again for every member
+ * or every entry (#1845).
+ * @param {object} wrapper - The node being inspected.
+ * @returns {{wrapper: object, proxy: object, own: Array<*>, ancestors: Array<{proxy: object, own: Array<*>}>}} The context.
+ * @private
+ *
+ * @example
+ * const context = memberShownContext(wrapper); // built once, then per member: inspectMemberShown(wrapper, value, context)
+ */
+function memberShownContext(wrapper) {
+	const internal = wrapper.____slothletInternal;
+	const impl = internal.impl;
+	const original = copySourceOf(impl) ?? impl;
+	const own = [internal.sourceValue, original, impl === null || impl === undefined ? null : layerUnderlying(impl)];
+	// The path is walked once, from the root: the tree is the one record, and nothing above the node is held across
+	// asks (#1845). One pass down the segments — each node on the way is an ancestor of the node asked for.
+	const ancestors = [];
+	const segments = splitText(String(internal.apiPath ?? ""), ".");
+	if (segments.length > 1) {
+		const slothlet = wrapper.____slothlet;
+		let current = slothlet?.api;
+		let throughRoot = false;
+		// The api path of the member the pass is at, built as it goes down.
+		let prefix = "";
+		const chain = [];
+		try {
+			for (let at = 0; at < segments.length - 1; at++) {
+				prefix = at === 0 ? segments[0] : `${prefix}.${segments[at]}`;
+				const holder = resolveWrapper(current) ?? current;
+				if (holder === null || (typeof holder !== "object" && typeof holder !== "function")) break;
+				if (util.types.isProxy(holder)) {
+					if (current !== slothlet.api) break;
+					throughRoot = true;
+				}
+				const descriptor = Reflect.getOwnPropertyDescriptor(holder, segments[at]);
+				if (!descriptor || !("value" in descriptor)) break;
+				current = descriptor.value;
+				const node = resolveWrapper(current);
+				if (node === null) continue;
+				// A root read through the api's own Proxy has to land on the node whose path is the prefix asked for.
+				if (throughRoot && String(node.____slothletInternal.apiPath ?? "") !== prefix) continue;
+				listPush(chain, node);
+			}
+		} catch {
+			// A tree that refuses to be read has no ancestors to offer.
+		}
+		// Nearest first, the order the collapse matches by.
+		for (let at = chain.length - 1; at >= 0; at--) {
+			const ancestorInternal = chain[at].____slothletInternal;
+			const ancestorImpl = ancestorInternal?.impl;
+			// The original the ancestor's node was built from: a cloned node's impl is a copy, whose origin (#484) is the
+			// value the member's node was built from.
+			const ancestorOriginal = copySourceOf(ancestorImpl) ?? ancestorImpl;
+			listPush(ancestors, {
+				proxy: ancestorInternal?.proxy,
+				own: [
+					ancestorInternal?.sourceValue,
+					ancestorOriginal,
+					ancestorImpl === null || ancestorImpl === undefined ? null : layerUnderlying(ancestorImpl)
+				]
+			});
 		}
 	}
-	return value;
+	return { wrapper, proxy: internal.proxy, own, ancestors };
+}
+
+/**
+ * The node whose value `source` is: the node the ask is for when one of its three values is it, else the nearest
+ * node above it that holds it (see {@link memberShownContext}). Its proxy is what the render shows, the object it
+ * has in its seen-set already, so its own cycle detection marks the repeat (#1420 #1275).
+ * @param {{proxy: object, own: Array<*>, ancestors: Array<{proxy: object, own: Array<*>}>}} context - The ask's collapse context.
+ * @param {*} source - The value as the read handed it.
+ * @returns {object|null} The node's proxy, or null when no node holds it.
+ * @private
+ *
+ * @example
+ * shownNodeFor(context, wrapper.____slothletInternal.impl); // the node's own proxy
+ */
+function shownNodeFor(context, source) {
+	const own = context.own;
+	for (let ofIndex = 0; ofIndex < own.length; ofIndex++) if (own[ofIndex] === source) return context.proxy;
+	for (let ofIndex = 0, ofList = context.ancestors; ofIndex < ofList.length; ofIndex++) {
+		const ancestor = ofList[ofIndex];
+		const ancestorOwn = ancestor.own;
+		for (let at = 0; at < ancestorOwn.length; at++) if (ancestorOwn[at] === source) return ancestor.proxy;
+	}
+	return null;
 }
 
 /**
@@ -4063,12 +4146,21 @@ function defineProxyInspect(wrapper, target) {
 				}
 				const node = wrapper.____slothletInternal.proxy;
 				const shown = [];
+				// The ask's collapse context, built once: the elements' collapse matches by the node's own value and
+				// its ancestors, which the walk does not read again per element (#1845).
+				const context = memberShownContext(wrapper);
 				for (let ofIndex = 0, ofList = Objects.keys(node); ofIndex < ofList.length; ofIndex++) {
 					const key = ofList[ofIndex];
-					shown[key] = node[key];
+					// An element read as the caller reading it may, collapsed the way a member's display is (#1845): an
+					// element whose value is the node's own value or an ancestor node's reads as a plain copy of it, and
+					// shown as the copy it prints the node a second time where plain JS prints `[Circular *N]`.
+					shown[key] = inspectMemberShown(wrapper, node[key], context);
 				}
 				shown.length = node.length;
-				return shown;
+				// Held as the members are (#1275): an element the collapse hands back to the node itself is asked again
+				// by the render, and one ask of the node must answer with the very display the render is walking, or
+				// the element's copy is printed a second time at every level without end.
+				return stableShown(wrapper.____slothletInternal.impl ?? wrapper, shown, () => shown);
 			}),
 			writable: false,
 			enumerable: false,
@@ -4638,6 +4730,9 @@ export function ValuesLayer(Base) {
 
 				const node = wrapper.____slothletInternal.proxy;
 				const shown = {};
+				// The ask's collapse context, built once: the members' collapse matches by the node's own value and
+				// its ancestors, which the walk does not read again per member (#1845).
+				const context = memberShownContext(wrapper);
 				// Every enumerable member, a symbol-keyed one included, as `util.inspect` shows an object's own (#971).
 				for (let ofIndex = 0, ofList = Reflect.ownKeys(node); ofIndex < ofList.length; ofIndex++) {
 					const key = ofList[ofIndex];
@@ -4647,7 +4742,7 @@ export function ValuesLayer(Base) {
 						// An accessor is shown by its form, as `util.inspect` shows one, and not run: it is the module's code.
 						const descriptor = Reflect.getOwnPropertyDescriptor(node, key);
 						if (!descriptor?.enumerable) continue;
-						shown[key] = !("value" in descriptor) ? accessorLabel(descriptor) : inspectMemberShown(wrapper, node[key]);
+						shown[key] = !("value" in descriptor) ? accessorLabel(descriptor) : inspectMemberShown(wrapper, node[key], context);
 					} catch (error) {
 						if (error?.code !== "PERMISSION_DENIED") throw error;
 					}
