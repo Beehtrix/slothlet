@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T19:41:51-08:00 (1797997311)
+ *	@Last modified time: 2026-12-23T09:33:01-08:00 (1798047181)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -127,13 +127,13 @@ import { closeRunSnapshot, domainOf, runsOpen } from "#helpers/run-snapshot";
 import { treeBorrow } from "#helpers/tree-borrow";
 import { registerInstance } from "#handlers/lifecycle-token";
 import { isCallableValue, internals as unifiedWrapperInternals } from "#handlers/unified-wrapper";
-import { isFrameworkInternal, internals as frameworkInternalsInternals } from "#handlers/framework-internals";
+import { internals as frameworkInternalsInternals } from "#handlers/framework-internals";
 import { internals as trustedRootInternals } from "#handlers/trusted-root";
 import { internals as translationsInternals } from "#i18n";
 import { internals as eventemitterContextInternals } from "#helpers/eventemitter-context";
 import { internals as patchSystemInternals } from "#helpers/patch-system";
 import { DEFAULT_ROUTINES, RESERVED_EXPORTS } from "#helpers/defaults";
-import { dataMemberOf, isFrameworkReservedKey } from "#helpers/reserved-keys";
+import { isFrameworkReservedKey } from "#helpers/reserved-keys";
 import { isGuardedInternal, internals as instanceImportsInternals } from "#helpers/instance-imports";
 import { normalizePermissionsConfig, normalizeClockConfig } from "#helpers/config";
 import { assertConfigKeys, assertOptionKeys } from "#helpers/config-schema";
@@ -1027,6 +1027,8 @@ class Slothlet {
 		this._liveEpoch = 0;
 		// Whether any module has been removed from the instance (see ApiManager#anyCallerGone): raised by a removal, never lowered.
 		this._callerGone = false;
+		// The lazy loads that have started and not ended, whichever node asked for them (see Slothlet#_loadStarted).
+		this._loadsInFlight = new Set();
 		// The epoch of the tree this set answers from: the live one for the instance, a copy's own for a run's tree.
 		this._treeEpoch = 0;
 		// The version of what the trees hold at their paths, bumped by `_bumpFrontEpoch()`: the host's fronts cache what
@@ -5000,12 +5002,34 @@ class Slothlet {
 	}
 
 	/**
-	 * Drain any in-flight lazy-mode materializations before shutdown.
+	 * Note a lazy node's load as it starts, so a teardown waits for it (see {@link Slothlet#_drainInFlightLoads}). The
+	 * instance holds the load itself, not the node: a node a reload resets, replaces or removes lets go of the load it
+	 * had, and the file that load imports still runs (#2261).
+	 * @returns {function(): void} Ends the note; called once the load has ended, whether it loaded or failed.
+	 * @internal
 	 *
-	 * Walks the internal API tree and collects every `materializationPromise` that
-	 * is still pending (i.e. `state.inFlight === true`), then awaits them all via
-	 * `Promise.allSettled` so that background `import()` calls can complete before
-	 * the Vitest worker (or process) tears down the module registry.
+	 * @example
+	 * const loadEnded = slothlet._loadStarted();
+	 */
+	_loadStarted() {
+		let settle;
+		const ended = new Promise((resolve) => {
+			settle = resolve;
+		});
+		SetMethods.add(this._loadsInFlight, ended);
+		return () => {
+			SetMethods.delete(this._loadsInFlight, ended);
+			settle();
+		};
+	}
+
+	/**
+	 * Wait for every lazy load this instance started that has not ended, before a teardown.
+	 *
+	 * A file still being imported runs its top level when the import ends, so a load left out here runs a module's
+	 * code (a timer it starts, a listener it adds) on an instance that has shut down, after `shutdown()` resolved, and
+	 * leaves a background `import()` open past the teardown of a test worker or the process. The loads of nodes a
+	 * reload has since reset or replaced count as the live nodes' do (#2261), and so does a load a waited one starts.
 	 *
 	 * @returns {Promise<void>}
 	 * @private
@@ -5014,75 +5038,7 @@ class Slothlet {
 	 * await this._drainInFlightLoads();
 	 */
 	async _drainInFlightLoads() {
-		// Only caller shutdown() returns unless isLoaded; load() sets this.api (truthy) before isLoaded, so api-null-while-loaded is unreachable.
-		/* v8 ignore if */
-		if (!this.api) return;
-
-		const pending = [];
-		const seen = new Set();
-
-		/**
-		 * Recursively walk the API tree and collect in-flight materialization promises.
-		 * @param {object} obj - Node to inspect.
-		 * @param {number} depth - Current recursion depth (capped at 15 to avoid cycles).
-		 * @returns {void}
-		 */
-		const collect = (obj, depth = 0) => {
-			// Allow function-type values through: in lazy mode every UnifiedWrapper proxy has
-			// typeof === "function" (because callability is unknown until materialization), so
-			// excluding functions would silently skip ALL lazy wrappers and their pending
-			// materializationPromises, making this drain a no-op in exactly the mode it exists for.
-			const objType = typeof obj;
-			if (!obj || (objType !== "object" && objType !== "function") || depth > 15 || SetMethods.has(seen, obj)) return;
-			SetMethods.add(seen, obj);
-
-			try {
-				// Skip version dispatcher proxies — they have no materialization promises. Detect by the
-				// module-private brand, never by reading `.____isVersionDispatcher`: that `__`-private read
-				// is denied by the permission gate on any gated data node under `private.host: deny` (#287).
-				if (isFrameworkInternal(obj)) return;
-
-				// ____slothletInternal is a prototype getter, not an own property, so
-				// Object.hasOwn() always returns false for both raw wrappers and their
-				// proxies. Use resolveWrapper() instead: checks the proxy registry first,
-				// then falls back to instanceof for raw instances.
-				const wrapper = resolveWrapper(obj);
-				if (wrapper) {
-					const mat = wrapper.____slothletInternal.materializationPromise;
-					if (mat) listPush(pending, mat);
-
-					// Walk child keys on the raw wrapper (not the proxy) to avoid triggering
-					// ownKeysTrap, which calls ___materialize() on lazy+unmaterialized wrappers
-					// during shutdown. Children are stored as own enumerable properties on the
-					// raw wrapper; accessing wrapper[key] returns the child proxy, which collect
-					// then resolves via resolveWrapper() on the next recursion.
-					// A getter holds no load in flight: it is read by descriptor, so draining never runs a module's
-					// getter (#597).
-					for (let ofIndex = 0, ofList = Objects.keys(wrapper); ofIndex < ofList.length; ofIndex++) {
-						const key = ofList[ofIndex];
-						if (!isFrameworkReservedKey(key)) collect(dataMemberOf(wrapper, key), depth + 1);
-					}
-					return;
-				}
-
-				for (let ofIndex = 0, ofList = Objects.keys(obj); ofIndex < ofList.length; ofIndex++) {
-					const key = ofList[ofIndex];
-					collect(dataMemberOf(obj, key), depth + 1);
-				}
-			} catch {
-				// Drain is best-effort; ignore errors from partially-constructed or
-				// attack-state wrappers so shutdown always completes cleanly.
-			}
-		};
-
-		for (let ofIndex = 0, ofList = Objects.keys(this.api); ofIndex < ofList.length; ofIndex++) {
-			const key = ofList[ofIndex];
-			collect(dataMemberOf(this.api, key));
-		}
-
-		if (pending.length > 0) {
-			await promiseAllSettled(pending);
-		}
+		while (SetMethods.size(this._loadsInFlight) > 0) await promiseAllSettled(setToArray(this._loadsInFlight));
 	}
 
 	/**

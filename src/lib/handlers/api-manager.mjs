@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T13:36:47-08:00 (1797975407)
+ *	@Last modified time: 2026-12-23T10:03:52-08:00 (1798049032)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4148,7 +4148,6 @@ export class ApiManager extends ComponentBase {
 			// Allow function-typed values through: a lazy UnifiedWrapper proxy is `typeof === "function"`
 			// until it materializes, so excluding functions would skip every lazy wrapper and its pending
 			// materializationPromise — making this drain a no-op in exactly the mode (lazy) it exists for.
-			// Matches Slothlet._drainInFlightLoads.
 			const objType = typeof obj;
 			if (!obj || (objType !== "object" && objType !== "function") || depth > 10) return;
 			// Skip version dispatcher proxies — accessing their routing properties would
@@ -4179,8 +4178,7 @@ export class ApiManager extends ComponentBase {
 				}
 				// Walked the raw wrapper's children; do NOT also walk the proxy below — `Object.keys()` on a
 				// lazy, function-typed proxy triggers its ownKeys trap, which calls `___materialize()` and
-				// would eagerly materialize the very wrappers lazy mode defers. Matches _drainInFlightLoads,
-				// which returns after the wrapper branch for the same reason.
+				// would eagerly materialize the very wrappers lazy mode defers.
 				return;
 			}
 
