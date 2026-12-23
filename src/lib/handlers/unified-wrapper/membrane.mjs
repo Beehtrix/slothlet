@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T00:53:01-08:00 (1797929581)
+ *	@Last modified time: 2026-12-22T16:13:35-08:00 (1797984815)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1558,7 +1558,7 @@ function attributeResult(owner, value, callerIsHost = false, caller = null, rece
 	// A class instance the module's node itself fronts, handed back by its own code as its receiver (#625): the node,
 	// whose own rules decide every access through it, as the read of it answers (#1448). Decided before any stand-in
 	// is made of it, as the caller-held return above is.
-	const echoed = typeof owner?.___instanceEchoNode === "function" ? owner.___instanceEchoNode(value) : undefined;
+	const echoed = typeof owner?.___instanceEchoNode === "function" ? owner.___instanceEchoNode(value, callerIsHost) : undefined;
 	if (echoed !== undefined) return echoed;
 	const previous = handOutReceiver;
 	handOutReceiver = !callerIsHost && caller?.____slothletInternal ? receiver : null;

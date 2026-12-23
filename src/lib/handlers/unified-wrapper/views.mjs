@@ -4629,13 +4629,21 @@ export function ViewsLayer(Base) {
 			 * registered instance stands for nothing.
 			 *
 			 * @param {*} value - What the module's code returned.
+			 * @param {boolean} [callerIsHost=false] - Whether the caller is the host. The gate below holds for it only
+			 *   when the handback is one of a run's views of a node: a call through the host's plain `api` reads the node
+			 *   as it does outside a run, and a call through a run's `self` answers that view whoever the caller is.
 			 * @returns {object|undefined} The node, or undefined.
 			 * @private
 			 */
-			___instanceEchoNode(value) {
+			___instanceEchoNode(value, callerIsHost = false) {
 				if (!isWrapper(this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/views", import.meta.url);
 				if (value === null || (typeof value !== "object" && typeof value !== "function")) return undefined;
-				let at = unwrapSelfView(behindMemberView(value));
+				const behind = behindMemberView(value);
+				// A handback that is one of a run's views of a node — a call made through a run's own `self` (`run.self()`)
+				// — keeps the gate whoever the caller is: the caller stays the host on such a call, and the run's reader
+				// holds the answer as it does for a call a module made.
+				const throughRunView = WeakMapMethods.has(RUN_VIEWS, value) || WeakMapMethods.has(RUN_VIEWS, behind);
+				let at = unwrapSelfView(behind);
 				at = runtime_unwrapClassInstance(at);
 				// The value the node the call was made on itself fronts, which its own code answers as its receiver
 				// (`return this` in a getter): the node, as the read of it answers. Decided first, so an echo another
@@ -4650,8 +4658,11 @@ export function ViewsLayer(Base) {
 				// the member the call ran. Every call of every instance and run registers its own receiver for the
 				// instance, and the last registration wins, so an unscoped echo answers a node of another export, another
 				// instance or another run tree (#1448). While a run is open the call's own reader holds the answer (a run's
-				// view reads as its run does), so the registered echo is let go and the caller's own path answers.
-				if (anyRunOpen()) return undefined;
+				// view reads as its run does), so the registered echo is let go and the caller's own path answers. A call
+				// through the host's plain `api` is the one exception: the host reads the node as it does outside a run,
+				// so the echo answers it as it would with no run open — a run's window outliving its work does not take
+				// the host's answer away. A handback that is one of a run's views keeps the gate whoever the caller is.
+				if ((!callerIsHost || throughRunView) && anyRunOpen()) return undefined;
 				const echo = WeakMapMethods.get(SELF_INSTANCE_NODES, at);
 				if (echo !== undefined && this.___echoIsOwnNode(echo)) return echo;
 				// The wrapper instance an accessor run on the wrapper answers as (`this` is the wrapper, no proxy): the
