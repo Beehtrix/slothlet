@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T02:59:14-08:00 (1798023554)
+ *	@Last modified time: 2026-12-23T07:17:37-08:00 (1798039057)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -27,6 +27,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stampModuleFile } from "./prepend-license.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const dist = path.resolve(process.argv[2] ?? path.join(root, "dist"));
@@ -134,4 +135,7 @@ if (missing.length > 0) {
 	console.error(`❌ build:framework-hashes: missing from the list: ${missing.join(", ")}`);
 	process.exit(1);
 }
+// The file carries the same watermark and Apache header every other dist file carries, stamped from the license
+// step's own code (#2331): the step is the build's last, so the stamp touches this file alone.
+await stampModuleFile(target);
 console.log(`✅ build:framework-hashes: ${files.length} files`);
