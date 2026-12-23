@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T12:18:00-08:00 (1797970680)
+ *	@Last modified time: 2026-12-22T20:59:01-08:00 (1798001941)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -269,7 +269,7 @@ describe.each([["async"], ["live"]])("work a module begins at load belongs to th
 					api.slothlet.context.run({}, async () => outcome(async () => await api.slothlet.shutdown()))
 				);
 				await idle();
-				expect([down, await outcome(async () => await api.calls.ping())]).toEqual(["RUN_LIFECYCLE_REFUSED", "pong"]);
+				expect([down, await outcome(async () => await api.calls.ping())]).toEqual(["ERR:RUN_LIFECYCLE_REFUSED", "pong"]);
 				await api.slothlet.shutdown();
 			});
 

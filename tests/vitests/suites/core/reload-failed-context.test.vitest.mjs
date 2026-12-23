@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T12:17:54-08:00 (1797970674)
+ *	@Last modified time: 2026-12-22T20:59:01-08:00 (1798001941)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -19,8 +19,8 @@
  * ID's context and the one it ran in before goes. A reload that fails before the new context exists keeps the instance
  * in the old one until a reload succeeds or the instance shuts down. Either way, `run()` stores made before the failure
  * follow the instance, and after any number of failed reloads, a good reload and `shutdown()` the context managers hold
- * what they held before the instance was made. A reload asked for inside a `run()` rebuilds only the run's copy: when
- * it fails, the run keeps the copy and context it had, as the instance does, and the instance keeps its ID and context.
+ * what they held before the instance was made. The reloads are asked for from outside any `run()`, which only reads what
+ * the instance answers afterwards; a reload that fails before it switches IDs keeps the instance on its ID and context.
  *
  * Fixture (written at run time): `ok/ok.mjs` (`ok.who()` → the run's `user`) and `bad/bad.mjs`, which throws on load
  * while `globalThis[FAIL]` is set.
