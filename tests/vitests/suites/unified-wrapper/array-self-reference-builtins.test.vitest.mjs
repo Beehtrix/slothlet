@@ -7,14 +7,16 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T20:38:22-08:00 (1798000702)
+ *	@Last modified time: 2026-12-23T07:44:37-08:00 (1798040677)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
 /**
- * @fileoverview An array export that contains itself answers its element as itself, as the plain array does (#2072).
+ * @fileoverview An array export that contains itself answers its element as itself, as the plain array does (#2072),
+ * and a print of an ordinary array is rebuilt after only its `length` changes, by the host and by the module. The
+ * rows run eager/lazy × async/live (4 configurations).
  *
  * @description
  * Plain JS answers a self-referencing array's element as the array itself (`arr[2] === arr`), so a member cycling back
@@ -43,7 +45,6 @@ let api;
 afterEach(async () => {
 	if (api?.shutdown) await api.shutdown();
 	api = null;
-	await new Promise((r) => setTimeout(r, 30));
 });
 
 describe.each(matrix)("an array export that contains itself answers as the plain array does — $mode, $runtime", ({ mode, runtime }) => {
@@ -81,5 +82,112 @@ describe.each(matrix)("an array export that contains itself answers as the plain
 		const twin = [1, 2];
 		twin.push(twin);
 		expect(util.inspect(api.arr, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+	});
+
+	it("a print after the host grows the length shows the empty items, as plain JS prints", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.length;
+		const twin = [1, 2, 3];
+		expect(util.inspect(api.length.list, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+		api.length.list.length = 5;
+		twin.length = 5;
+		expect(util.inspect(api.length.list, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+	});
+
+	it("a print after the module grows the length shows the empty items, as plain JS prints", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.length;
+		const twin = [1, 2, 3];
+		api.length.setLength(5);
+		twin.length = 5;
+		expect(util.inspect(api.length.list, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+	});
+
+	it("a print after the host shrinks the length and after one set to 0 shows the shorter array", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.length;
+		const twin = [1, 2, 3];
+		api.length.list.length = 2;
+		twin.length = 2;
+		expect(util.inspect(api.length.list, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+		api.length.list.length = 0;
+		twin.length = 0;
+		expect(util.inspect(api.length.list, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+	});
+
+	it("a print after the module shrinks the length shows the shorter array", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.length;
+		const twin = [1, 2, 3];
+		api.length.setLength(2);
+		twin.length = 2;
+		expect(util.inspect(api.length.list, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+	});
+
+	it("an array with holes and extra keys prints before and after a length change as plain JS prints", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.length;
+		const holes = [1];
+		holes[3] = 1;
+		holes.extra = 5;
+		api.holes = holes;
+		const twin = [1];
+		twin[3] = 1;
+		twin.extra = 5;
+		expect(util.inspect(api.holes, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+		api.holes.length = 2;
+		twin.length = 2;
+		expect(util.inspect(api.holes, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+	});
+
+	it("the identity holds with permissions on, and the print matches the plain twin", async () => {
+		api = await slothlet({
+			base: resolve("api_tests/api_test_2072_arr"),
+			mode,
+			runtime,
+			silent: true,
+			permissions: { mode: "on", policy: "allow" }
+		});
+		await api.arr;
+		const twin = [1, 2];
+		twin.push(twin);
+		expect(api.arr[2]).toBe(api.arr);
+		expect(util.inspect(api.arr, { depth: null })).toBe(util.inspect(twin, { depth: null }));
+	});
+
+	it("the identity holds in a partial run and in one nested in it", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.arr;
+		await api.slothlet.context.run({ isolation: "partial" }, async () => {
+			expect(api.arr[2]).toBe(api.arr);
+			await api.slothlet.context.run({ isolation: "partial" }, () => {
+				expect(api.arr[2]).toBe(api.arr);
+			});
+		});
+	});
+
+	it("two paths to one array answer the same node, as plain JS answers the same array", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.arr;
+		api.alias = api.arr;
+		expect(api.alias[2]).toBe(api.arr);
+	});
+
+	it("two arrays that hold each other answer the nodes around the loop, as plain JS answers", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.mutual;
+		// One step is a member read of the array the node fronts, held at the path it was read at; around the
+		// loop the array is the node's own again, and that node answers.
+		expect(api.mutual.a[1][1]).toBe(api.mutual.a);
+		expect(api.mutual.b[1][1]).toBe(api.mutual.b);
+	});
+
+	it("an array the host writes at the api root answers its element as itself", async () => {
+		api = await slothlet({ base: resolve("api_tests/api_test_2072_arr"), mode, runtime, silent: true });
+		await api.arr;
+		const mine = [1, 2];
+		mine.push(mine);
+		api.mine = mine;
+		expect(api.mine[2]).toBe(api.mine);
 	});
 });
