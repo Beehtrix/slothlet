@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T09:33:01-08:00 (1798047181)
+ *	@Last modified time: 2026-12-23T12:51:21-08:00 (1798059081)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1218,9 +1218,14 @@ export function MaterializeLayer(Base) {
 				// Members adoption moved from the layer onto the wrapper are held on the copy again.
 				// An array with nothing beside it is returned itself, the module's own array the wrapper fronts: a
 				// reload that hands it to a reused wrapper keeps writes through a held reference reaching it (#602).
+				// An array's own element reads are cached on the wrapper at the position names (and `length`),
+				// which the copy already answers from the impl: such a key is not a member beside the array,
+				// so it does not make the wrapper "hold members" (#2072).
+				const extractFullImpl_isPlainArray = Arrays.isArray(impl) && !isCompositionLayer(impl);
 				const extractFullImpl_hasMembers = ArrayMethods.some(
 					Objects.keys(wrapper),
-					(key) => !SetMethods.has(UnifiedWrapper.INTERNAL_KEYS, key)
+					(key) =>
+						!SetMethods.has(UnifiedWrapper.INTERNAL_KEYS, key) && !(extractFullImpl_isPlainArray && (key === "length" || isPosition(key)))
 				);
 				if (Arrays.isArray(impl) && !isCompositionLayer(impl) && !extractFullImpl_hasMembers) return impl;
 				if (isCompositionLayer(impl) || Arrays.isArray(impl)) {
