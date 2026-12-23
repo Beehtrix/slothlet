@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:30:45-08:00 (1795869045)
+ *	@Last modified time: 2026-12-23T10:15:23-08:00 (1798049723)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -206,7 +206,7 @@ export function isFrameworkWriteTarget(pattern) {
 /**
  * A member's value when the member holds data, read from its descriptor; `undefined` for an accessor.
  *
- * Walks over the api tree that look for wrappers still loading (draining loads on mount and on shutdown) read
+ * Walks over the api tree that look for wrappers still loading (draining loads on mount) read
  * members this way: a getter holds no load in flight, and it is the module's own code, which runs when something
  * reads it, as that reader — never as a side effect of the framework walking the tree (#597).
  *

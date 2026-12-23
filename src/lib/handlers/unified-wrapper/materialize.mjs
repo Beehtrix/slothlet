@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T01:31:20-08:00 (1797759080)
+ *	@Last modified time: 2026-12-23T09:33:01-08:00 (1798047181)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1989,6 +1989,9 @@ export function MaterializeLayer(Base) {
 						this.____slothletInternal.state.inFlight = true;
 						// The node this load is for: a reload that replaces it while it loads moves the generation on (#653).
 						const changeGeneration = this.____slothletInternal.changeGeneration;
+						// The instance's own note of the load, which a reset of this node does not drop (#2261). Made last before the
+						// try, so nothing can throw between the note and the finally that ends it.
+						const loadEnded = this.____slothlet._loadStarted?.();
 
 						try {
 							if (this.____slothletInternal.materializeFunc) {
@@ -2078,6 +2081,7 @@ export function MaterializeLayer(Base) {
 							}
 							throw error;
 						} finally {
+							loadEnded?.();
 							// Changes queued for a node that did not load are dropped with it: what failed the load fails the awaits (#653).
 							if (!this.____slothletInternal.state.materialized) {
 								this.____slothletInternal.pendingChanges = null;
