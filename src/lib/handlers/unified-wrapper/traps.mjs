@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T13:21:07-08:00 (1797974467)
+ *	@Last modified time: 2026-12-22T14:01:31-08:00 (1797976891)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5768,12 +5768,10 @@ export function TrapsLayer(Base) {
 									: {
 											__proto__: null,
 											value: shellValue(wrapper, key),
-											// A member of a function node defined read-only stays read-only once the node is closed, as it is on a function
-											// (#1653); a function's own `prototype` is the one writable key a class node documents.
-											writable:
-												Arrays.isArray(target) || (typeof target === "function" && !(functionOwnKey && key === "prototype"))
-													? descriptor.writable !== false
-													: true,
+											// A member defined read-only stays read-only once the node is closed, as it is on a function
+											// (#1653) and as closing the plain object keeps it (#2147); a function's own `prototype` is the
+											// one writable key a class node documents.
+											writable: functionOwnKey && key === "prototype" ? true : descriptor.writable !== false,
 											enumerable: descriptor.enumerable,
 											configurable: !(functionOwnKey && key === "prototype")
 										}
@@ -6079,10 +6077,12 @@ export function TrapsLayer(Base) {
 							if (bindsTarget && !hasOwn(target, prop) && !("get" in descriptor) && !("set" in descriptor)) {
 								const member = getOwnPropertyDescriptorTrap(target, prop, false);
 								if (member && "value" in member) {
+									// The member's own writability is taken with the rest of its descriptor: a member already
+									// read-only stays so, as the same partial definition of the plain object leaves it (#2147).
 									shellDescriptor = {
 										__proto__: null,
 										value: shellValue(wrapper, prop),
-										writable: true,
+										writable: member.writable !== false,
 										enumerable: member.enumerable,
 										configurable: member.configurable,
 										...descriptor
