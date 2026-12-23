@@ -586,7 +586,9 @@
 		"INVALID_CONFIG_UNKNOWN_KEY": "Clé inconnue '{key}' dans {where}. Ce n'est pas une option de slothlet v4. [{path|list}]",
 		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Vérifiez que la clé n'a pas de faute de frappe. Le code écrit pour slothlet v3 peut passer aux noms de v4 avec npx @cldmv/slothlet-migrate.",
 		"API_DELEGATION_CYCLE_REFUSED": "Impossible de modifier '{path}' : le nœud renvoie à des nœuds qui renvoient à lui, au-delà de la profondeur qu'une chaîne de nœuds se contenant mutuellement peut résoudre. Modifiez le membre sur le nœud qui le contient.",
-		"HINT_API_DELEGATION_CYCLE_REFUSED": "Un nœud qu'un module a remis sous une autre clé renvoie au nœud d'où il vient, et chacun renvoie à sa propre valeur ; une chaîne qui revient à un nœud déjà parcouru ne peut être résolue. Modifiez le membre là où le nœud le contient."
+		"HINT_API_DELEGATION_CYCLE_REFUSED": "Un nœud qu'un module a remis sous une autre clé renvoie au nœud d'où il vient, et chacun renvoie à sa propre valeur ; une chaîne qui revient à un nœud déjà parcouru ne peut être résolue. Modifiez le membre là où le nœud le contient.",
+		"SLOTHLET_UPGRADED_ON_DISK": "slothlet a été mis à jour sur le disque depuis le démarrage de ce processus ; redémarrez le processus pour utiliser {feature}.",
+		"HINT_SLOTHLET_UPGRADED_ON_DISK": "Les fichiers de slothlet sur le disque sont plus récents que ceux que ce processus a chargés. Redémarrez le processus pour les exécuter."
 	},
 	"metadata": {
 		"code": "fr-fr",

@@ -509,6 +509,10 @@ const wrapperDebugEnabled =
  * @public
  */
 export { IMPL_METADATA_KEYS } from "#helpers/reserved-keys";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 
 /**
  * See {@link module:@cldmv/slothlet/helpers/reserved-keys.isFrameworkReservedKey}: the one check for

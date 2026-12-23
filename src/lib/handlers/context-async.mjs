@@ -95,6 +95,10 @@ import {
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
 import { closeLayer, holdsValue, markLayer, matchShape, openLayer } from "#helpers/boundary-patch-layers";
 import { internals as asyncResourceInternals, noteScopeOverrides } from "#helpers/async-resource-context";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 
 const { runtime_unwrapClassInstance, runtime_wrapClassInstance } = classInstanceWrapperInternals("lib/handlers/context-async");
 const { setApiContextChecker, setListenerFlow } = eventemitterContextInternals("lib/handlers/context-async");

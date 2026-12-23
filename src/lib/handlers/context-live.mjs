@@ -100,6 +100,10 @@ import {
 	WeakSetMethods
 } from "#helpers/intrinsics";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 const { setApiContextChecker } = eventemitterContextInternals("lib/handlers/context-live");
 const { setApiCallerPinner, recordRegisteredOwner } = callerPinningInternals("lib/handlers/context-live");
 const { reinstateSchedulerPatching } = schedulerContextInternals("lib/handlers/context-live");
@@ -2290,9 +2294,11 @@ export class LiveContextManager {
 			const loadFlow = this.#loadApartFlow(family);
 			const loadFamily = loadFlow === null ? null : (loadFlow.parentInstanceID ?? loadFlow.instanceID);
 			let loadTagged = false;
-			// Slothlet's own frames are passed over by their path alone, so they are read no further than that.
+			// Slothlet's own frames are passed over by their path and the script they run in, so they are read no
+			// further than that; code compiled under a file name of slothlet's own is read as the evaluated code it
+			// is, and places on nothing (#1756).
 			for (const frame of framesOf(frames)) {
-				if (isFrameworkPath(frame.path)) continue;
+				if (isFrameworkPath(frame.path) && !frame.evaluated) continue;
 				// Code compiled under another module's location runs in a script of its own: it places on nothing (#597).
 				if (isForeignScript(frame)) continue;
 				if (frame.async) syncEnded = true;
@@ -3917,7 +3923,9 @@ export class LiveContextManager {
 		const walk = Arrays.isArray(frames) ? listSteps(frames) : frames[Symbol.iterator]();
 		for (let step = walk.next(); !step.done; step = walk.next()) {
 			const frame = step.value;
-			if (!isFrameworkPath(frame.path)) continue;
+			// Code compiled under a file name of slothlet's own is read as the evaluated code it is, and names no run
+			// body of slothlet's (#1756).
+			if (!isFrameworkPath(frame.path) || frame.evaluated) continue;
 			if (StringMethods.includes(frame.head ?? "", "slothlet_liveRunBody")) return true;
 		}
 		return false;

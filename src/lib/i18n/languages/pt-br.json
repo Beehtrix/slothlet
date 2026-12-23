@@ -586,7 +586,9 @@
 		"INVALID_CONFIG_UNKNOWN_KEY": "Chave desconhecida '{key}' em {where}. Não é uma opção do slothlet v4. [{path|list}]",
 		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Verifique se a chave tem erro de digitação. Código escrito para o slothlet v3 pode ser levado aos nomes da v4 com npx @cldmv/slothlet-migrate.",
 		"API_DELEGATION_CYCLE_REFUSED": "Não é possível alterar '{path}': o nó encaminha a nós que encaminham de volta a ele, além da profundidade que uma cadeia de nós que se contêm pode resolver. Altere o membro no nó que o contém.",
-		"HINT_API_DELEGATION_CYCLE_REFUSED": "Um nó que um módulo entregou sob outra chave encaminha ao nó de onde veio, e cada um deles encaminha ao seu próprio valor; uma cadeia que volta a um nó já percorrido não pode ser resolvida. Altere o membro onde o nó o contém."
+		"HINT_API_DELEGATION_CYCLE_REFUSED": "Um nó que um módulo entregou sob outra chave encaminha ao nó de onde veio, e cada um deles encaminha ao seu próprio valor; uma cadeia que volta a um nó já percorrido não pode ser resolvida. Altere o membro onde o nó o contém.",
+		"SLOTHLET_UPGRADED_ON_DISK": "o slothlet foi atualizado no disco desde que este processo foi iniciado; reinicie o processo para usar {feature}.",
+		"HINT_SLOTHLET_UPGRADED_ON_DISK": "Os arquivos do slothlet no disco são mais recentes do que os que este processo carregou. Reinicie o processo para executá-los."
 	},
 	"metadata": {
 		"code": "pt-br",

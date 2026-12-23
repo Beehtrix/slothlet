@@ -100,6 +100,10 @@ import {
 	WeakSetMethods
 } from "#helpers/intrinsics";
 import { GENERATION_EPOCH, GENERATION_REPLACED } from "#helpers/flow-stores";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 const unifiedWrapperOwn = unifiedWrapperInternals("lib/handlers/api-manager");
 const {
 	resolveWrapper,

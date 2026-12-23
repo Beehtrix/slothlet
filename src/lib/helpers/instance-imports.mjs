@@ -122,6 +122,10 @@ import {
 } from "#helpers/intrinsics";
 import { readStack, stackText, unreadError } from "#helpers/stack-read";
 import { fromQueryTag, queryTag } from "#helpers/query-tag";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 
 /**
  * Query parameters copied from a leaf onto its helpers: the instance only. The leaf's `module`

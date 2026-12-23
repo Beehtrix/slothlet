@@ -48,6 +48,10 @@ import {
 	String
 } from "#helpers/intrinsics";
 import { ownThen } from "#helpers/promise-context";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 const unifiedWrapperOwn = unifiedWrapperInternals("lib/builders/api-assignment");
 const { resolveWrapper, frameworkWrite } = unifiedWrapperOwn;
 const { markFrameworkInternal } = frameworkInternalsInternals("lib/builders/api-assignment");

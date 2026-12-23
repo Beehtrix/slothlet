@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T14:19:55-08:00 (1797977995)
+ *	@Last modified time: 2026-12-22T19:41:51-08:00 (1797997311)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -173,6 +173,10 @@ import {
 	WeakMapMethods
 } from "#helpers/intrinsics";
 import { segmentsOf } from "#helpers/segments";
+import { checkFrameworkScript, sealFrameworkSource } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 const {
 	resolveWrapper,
 	releaseModuleMakers,
@@ -1968,6 +1972,12 @@ class Slothlet {
 
 		// Build raw API (with context manager and instance ID for unified wrapper)
 		// UnifiedWrapper handles context binding internally - no separate wrapper needed!
+		// The source decision the loads up to now made stands from here, before any module file is imported (see
+		// `sealFrameworkSource`): no module's code runs while it is open, so nothing a module's top level plants —
+		// a prepareStackTrace accessor, an Error Proxy, a concurrent load of a file of slothlet's own — reaches it,
+		// and a file of slothlet's own loading later answers for its own frames alone, from the hashes the build
+		// wrote (#1756).
+		sealFrameworkSource();
 		const baseApi = await this.builders.builder.buildAPI({
 			dir: this.config.base,
 			// #471: a null dir means the instance has no base directory — an empty root.

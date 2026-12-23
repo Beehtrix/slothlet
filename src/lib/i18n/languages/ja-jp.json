@@ -586,7 +586,9 @@
 		"INVALID_CONFIG_UNKNOWN_KEY": "{where} に不明なキー '{key}' があります。slothlet v4 にこのオプションはありません。 [{path|list}]",
 		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "キーの綴りを確認してください。slothlet v3 向けのコードは npx @cldmv/slothlet-migrate で v4 の名前に移行できます。",
 		"API_DELEGATION_CYCLE_REFUSED": "'{path}' は変更できません: ノードがさらにノードへ委譲し、それが再び同じノードへ戻るため、ノードが互いを保持する連鎖を解決できる深さを超えています。そのメンバーは、それを保持するノード上で変更してください。",
-		"HINT_API_DELEGATION_CYCLE_REFUSED": "モジュールが別のキーに渡したノードは、渡し元のノードを前に置き、そのそれぞれが自分の値を前に置きます。すでに通過したノードに戻る連鎖は解決できません。メンバーは、ノードがそれを保持する場所で変更してください。"
+		"HINT_API_DELEGATION_CYCLE_REFUSED": "モジュールが別のキーに渡したノードは、渡し元のノードを前に置き、そのそれぞれが自分の値を前に置きます。すでに通過したノードに戻る連鎖は解決できません。メンバーは、ノードがそれを保持する場所で変更してください。",
+		"SLOTHLET_UPGRADED_ON_DISK": "このプロセスの起動後に slothlet がディスク上で更新されました。{feature} を使用するにはプロセスを再起動してください。",
+		"HINT_SLOTHLET_UPGRADED_ON_DISK": "ディスク上の slothlet のファイルは、このプロセスが読み込んだものより新しいです。実行するにはプロセスを再起動してください。"
 	},
 	"metadata": {
 		"code": "ja-jp",

@@ -27,6 +27,10 @@
  */
 
 import { SlothletError } from "#errors";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 
 /**
  * The state: the switch and the hooks `unified-wrapper/run` installs when it loads.
