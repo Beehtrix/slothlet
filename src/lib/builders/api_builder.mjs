@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T14:10:44-08:00 (1797804644)
+ *	@Last modified time: 2026-12-22T14:41:15-08:00 (1797979275)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -3524,6 +3524,8 @@ export class ApiBuilder extends ComponentBase {
 			 * code runs. `api.shutdown()` is the entry point that also calls the root `shutdown` hook.
 			 */
 			shutdown: async () => {
+				// A run's call is refused before any routine runs: the refusal leaves the modules untouched.
+				slothlet._refuseRunLifecycle?.(["slothlet", "shutdown"]);
 				// Stackable lifecycle routines (#341): this is the OTHER of the two shutdown entry
 				// points (the root `api.shutdown()` built by `createShutdownFunction()` is the other) —
 				// it skips user hooks / collectLifecycleHooks by design, but must still run every
@@ -4956,6 +4958,9 @@ export class ApiBuilder extends ComponentBase {
 		slothlet._runShutdown = runShutdown;
 		const shutdownFunction = {
 			shutdown: async () => {
+				// A shutdown asked for inside a run() / scope() is refused at entry, before the teardown runs as the
+				// host: a run is a snapshot of the instance as of its start, and it does not tear a copy of it down.
+				slothlet._refuseRunLifecycle?.(["shutdown"]);
 				// #529: the root `shutdown` path is permission-checked at entry, like a call to any other api
 				// path — ordinary rules on `shutdown` govern it, and while the default `shutdown` routine is
 				// configured a built-in rule makes it host-only. Entry only: internal teardown is not gated.
@@ -5411,6 +5416,9 @@ export class ApiBuilder extends ComponentBase {
 			// Framework-internal teardown runs as the host (#529), so a module that may call destroy() is
 			// not refused halfway by a routine contribution's own call gate.
 			destroy: async () => {
+				// A destroy asked for inside a run() / scope() is refused at entry, before the teardown runs as the
+				// host: a run is a snapshot of the instance as of its start, and it does not tear a copy of it down.
+				slothlet._refuseRunLifecycle?.(["destroy"]);
 				// #529: the root `destroy` path is permission-checked at entry against ordinary rules on
 				// `destroy` (it is not a default routine, so no built-in rule applies). Entry only.
 				slothlet._enforceInternalPermission?.("destroy");

@@ -114,7 +114,6 @@ import {
 	RUN_OPENED,
 	RUN_SELF,
 	COPY_SOURCE_URL,
-	RUN_BUILD_SEAL,
 	RECORD_OPERATION,
 	SILENT_BUILD,
 	IN_BUILD,
@@ -158,6 +157,7 @@ import {
 	Objects,
 	Promise,
 	promiseAllSettled,
+	Promises,
 	PromiseMethods,
 	Reflect,
 	Set,
@@ -690,7 +690,7 @@ class Slothlet {
 	/**
 	 * The set each tree built for a copy belongs to, by the tree's epoch (see {@link Slothlet#buildCopy}): a lazy node of
 	 * that tree loads into it, whichever code asked for the load.
-	 * @type {Map<number, {values: object, bust: number|null}>}
+	 * @type {Map<number, {values: object}>}
 	 * @private
 	 */
 	#treeSets = new Map();
@@ -1021,9 +1021,6 @@ class Slothlet {
 		// node at the same path in the live tree (see unified-wrapper.mjs).
 		this._buildEpoch = 0;
 		this._liveEpoch = 0;
-		// How many restarts a run() / scope() has made of its own copy: while none has, no run's code is checked against
-		// one (see Slothlet#_runRestart).
-		this._runRestarts = 0;
 		// Whether any module has been removed from the instance (see ApiManager#anyCallerGone): raised by a removal, never lowered.
 		this._callerGone = false;
 		// The epoch of the tree this set answers from: the live one for the instance, a copy's own for a run's tree.
@@ -2121,6 +2118,8 @@ class Slothlet {
 	 *   `contextManager.instances.has(preservedInstanceID)` to be TRUE inside `load()`,
 	 *   triggering the cleanup-then-reinitialise branch. Useful for testing and for callers
 	 *   that need the context store reset in place rather than migrated to a new ID.
+	 * @throws {SlothletError} RUN_LIFECYCLE_REFUSED when the caller is inside a `run()` / `scope()`: a run is a
+	 *   snapshot of the instance as of its start, and it does not rebuild its copy. Ask for the reload outside the run.
 	 *
 	 * @example
 	 * // Normal hot-reload (new instanceID each time)
@@ -2143,9 +2142,9 @@ class Slothlet {
 		}
 		const keepInstanceID = instance === "keep";
 
-		// A reload asked for in a run() / scope() rebuilds the run's own tree, and leaves the instance as it is.
-		const runWriter = this.#treeWriter();
-		if (runWriter !== null && runWriter !== undefined) return this.#reloadRun(runWriter);
+		// A reload asked for in a run() / scope() is refused: a run is a snapshot of the instance as of its start, and it
+		// does not rebuild its copy. The host asks for the reload outside the run.
+		this._refuseRunLifecycle(["slothlet", "reload"]);
 
 		// One full reload at a time: a reload asked for while another builds starts once that one has finished. One asked
 		// for by the build itself (a startup routine's) could never start, so it is refused.
@@ -2362,7 +2361,7 @@ class Slothlet {
 				? MapMethods.get(this.#treeSets, wrapper.____slothletInternal?.epoch)
 				: undefined;
 		if (entry !== undefined) {
-			const mark = { copyOf: this, next: entry.values, kind: "materialize", bust: entry.bust, silent: this[SILENT_BUILD]() };
+			const mark = { copyOf: this, next: entry.values, kind: "materialize", silent: this[SILENT_BUILD]() };
 			const owner = WeakMapMethods.get(this.#treeOwners, entry.values.api);
 			const id = this.#loadIDOf(owner);
 			const inSet = () => runInClosingBuild(this, mark, load);
@@ -2379,8 +2378,7 @@ class Slothlet {
 		const inSet =
 			values === null
 				? load
-				: () =>
-						runInClosingBuild(this, { copyOf: this, next: values, kind: "materialize", bust: null, silent: this[SILENT_BUILD]() }, load);
+				: () => runInClosingBuild(this, { copyOf: this, next: values, kind: "materialize", silent: this[SILENT_BUILD]() }, load);
 		if (id === this.instanceID) return inSet();
 		return runLoadAs(this, id, inSet);
 	}
@@ -3236,6 +3234,39 @@ class Slothlet {
 	}
 
 	/**
+	 * The refusal for a `reload()`, `restart()`, `shutdown()` or `destroy()` asked for inside a `run()` / `scope()`:
+	 * a run is a snapshot of the instance as of its start, and none of them rebuilds, starts over or tears down a copy
+	 * of it — not from the run's callback, its `run.self` view, a scope, a nested run, or the work the run left behind
+	 * that still carries its context (a timer, a promise chain, a listener). The host makes these calls outside the
+	 * run. Null outside any run.
+	 * @param {string[]} operation - The method refused, as path segments.
+	 * @returns {SlothletError|null} The error to answer the call with, or null when the caller is outside any run.
+	 * @private
+	 */
+	#runLifecycleRefusal(operation) {
+		const writer = this.#treeWriter();
+		if (writer === null || writer === undefined) return null;
+		return new SlothletError("RUN_LIFECYCLE_REFUSED", { operation });
+	}
+
+	/**
+	 * Refuse a lifecycle call the running code asks for inside a `run()` / `scope()` (see
+	 * {@link Slothlet#runLifecycleRefusal}): the root `shutdown()` / `destroy()` dispose builtins check this at their
+	 * entry, before they run their teardown as the host, since a host-context switch would no longer see the run.
+	 * @param {string[]} operation - The method refused, as path segments.
+	 * @returns {void}
+	 * @throws {SlothletError} RUN_LIFECYCLE_REFUSED when the caller is inside a run.
+	 * @private
+	 *
+	 * @example
+	 * this._refuseRunLifecycle(["slothlet", "reload"]);
+	 */
+	_refuseRunLifecycle(operation) {
+		const refusal = this.#runLifecycleRefusal(operation);
+		if (refusal !== null) throw refusal;
+	}
+
+	/**
 	 * [TREE_WRITE] - Ready the api tree for a change the calling code is about to make (see `treeWrite` in
 	 * `helpers/flow-stores`).
 	 *
@@ -3265,7 +3296,7 @@ class Slothlet {
 	async #runTreeWrite(record) {
 		while (record.treeBusy) await record.treeBusy;
 		if (record.torn) return;
-		if (record.values === null || WeakMapMethods.get(this.#treeOwners, record.values.api) !== record) await this.#ownTree(record, "copy");
+		if (record.values === null || WeakMapMethods.get(this.#treeOwners, record.values.api) !== record) await this.#ownTree(record);
 		await this.#copyForSharers(record.values.api, record);
 	}
 
@@ -3320,7 +3351,7 @@ class Slothlet {
 			const values = holder.values;
 			if (values === null || values === undefined || values.api !== tree) continue;
 			if (WeakMapMethods.get(this.#treeOwners, tree) === holder) continue;
-			await this.#ownTree(holder, "copy", keepStart && holder.ns === undefined);
+			await this.#ownTree(holder, keepStart && holder.ns === undefined);
 		}
 	}
 
@@ -3355,7 +3386,6 @@ class Slothlet {
 	/**
 	 * Give a copy a tree of its own (see {@link Slothlet#buildCopy}), one build at a time per copy.
 	 * @param {object} holder - A run's record or a kept token.
-	 * @param {"copy"|"reload"|"restart"} kind - What the build is.
 	 * @param {boolean} [keepStart=false] - For a kept token's copy of a tree the instance changes in place: the nodes of
 	 *   that tree answer the token's runs as themselves while they stand, so a node a run reads as of its start (one the
 	 *   instance replaced since) is not answered by the copy's node at its path. A node the instance removed answers from
@@ -3363,7 +3393,7 @@ class Slothlet {
 	 * @returns {Promise<void>}
 	 * @private
 	 */
-	async #ownTree(holder, kind, keepStart = false) {
+	async #ownTree(holder, keepStart = false) {
 		let release;
 		holder.treeBusy = new Promise((resolve) => {
 			release = resolve;
@@ -3374,46 +3404,28 @@ class Slothlet {
 			const view = this.#viewOf(holder);
 			const history = this.#historyOf(holder, view);
 			// A copy of a tree loaded under an ID the instance has left loads under that ID too (see Slothlet#loadID).
-			const kept = kind === "copy" ? this.#keptScopeOf(holder) : null;
-			// A reload after a restart of the run seals its CommonJS leaves as that restart did (see `RUN_BUILD_SEAL`).
-			const seal = kind === "reload" ? (holder.restart?.seal ?? null) : null;
-			const asOf = this.#startOf(holder, view, kind);
+			const kept = this.#keptScopeOf(holder);
+			const asOf = this.#startOf(holder, view);
 			// A built-in the run's code was handed as itself is taken into the run's tree as it is now (#1129).
 			if (asOf !== null) takeHandedBuiltins(holder, asOf);
 			else if (holder.handedBuiltins) holder.handedBuiltins = null;
 			// A run reading a tree another run owns (the run it was opened in): the copy takes that tree as this run read
 			// it, as of its start on it (#1281).
-			const outer = asOf === null ? this.#outerStartOf(holder, view, kind) : null;
-			const next = await this.#buildCopy(
-				view,
-				history,
-				kind,
-				kept?.instanceID,
-				seal,
-				asOf,
-				this.#builtinsOf(holder, view, kind, asOf),
-				outer
-			);
+			const outer = asOf === null ? this.#outerStartOf(holder, view) : null;
+			const next = await this.#buildCopy(view, history, kept?.instanceID, asOf, this.#builtinsOf(holder, view, asOf), outer);
 			if (holder.torn === true) {
 				this.#retireTree(next);
 				return;
 			}
-			if (kind === "copy") this.#carryRootPrototype(view.api, next.api);
+			this.#carryRootPrototype(view.api, next.api);
 			if (keepStart) next._startTreeEpoch = view._treeEpoch;
 			this.#adoptTree(holder, next);
-			this.#noteRunRestart(holder, kind, next);
 			// What the run changed before it had a tree is written into the new one, as that tree's build: what a
 			// full-isolation run's `self` kept so far (it reads and writes that tree from now on, see `makeRunSelf` in
 			// handlers/unified-wrapper/run), and, for a tree copied as of the run's start, what the run's changes made on
 			// the instance since (#1129) — or on the tree another run owns, for a copy carried as of the nested run's start
 			// on it, which leaves them out as well (#1281).
-			carryRunChanges(
-				this,
-				holder,
-				kind,
-				(write) => runInReloadBuild(this, { copyOf: this, next }, write),
-				asOf !== null || outer !== null
-			);
+			carryRunChanges(this, holder, (write) => runInReloadBuild(this, { copyOf: this, next }, write), asOf !== null || outer !== null);
 			if (kept !== null && holder.replaced !== kept) {
 				if (holder.replaced) {
 					const left = holder.replaced;
@@ -3435,17 +3447,16 @@ class Slothlet {
 	/**
 	 * The snapshot a run's first copy of its tree is built as of (see {@link Slothlet#buildCopy}): a run that changes
 	 * the tree it started on (the instance's, or a copy kept for it when the instance changed that tree) gets the tree
-	 * as it read it, as of its start, not as the instance holds it now. Null for a kept token, a rebuild, a run that
-	 * owns a tree already, and a run reading another run's tree — that copy is carried as of the nested run's start on
-	 * the owner instead (see {@link Slothlet#outerStartOf}).
+	 * as it read it, as of its start, not as the instance holds it now. Null for a kept token, a run that owns a tree
+	 * already, and a run reading another run's tree — that copy is carried as of the nested run's start on the owner
+	 * instead (see {@link Slothlet#outerStartOf}).
 	 * @param {object} holder - A run's record or a kept token.
 	 * @param {object} view - The set copied (see {@link Slothlet#viewOf}).
-	 * @param {"copy"|"reload"|"restart"} kind - What the build is.
 	 * @returns {object|null} The run's snapshot.
 	 * @private
 	 */
-	#startOf(holder, view, kind) {
-		if (kind !== "copy" || holder.ns === undefined || holder.ownsTree === true) return null;
+	#startOf(holder, view) {
+		if (holder.ns === undefined || holder.ownsTree === true) return null;
 		const snap = holder.snap ?? null;
 		if (snap === null || snap.closed || snap.root === null || snap.root === undefined) return null;
 		const owner = WeakMapMethods.get(this.#treeOwners, view.api);
@@ -3456,18 +3467,17 @@ class Slothlet {
 	 * What a copy of a tree another run owns is carried as of (see {@link Slothlet#buildCopy}): the run the copy is built
 	 * for is nested in the run that owns the tree, and the copy takes that tree as the nested run read it, as of its
 	 * start on the owner's clock — the versions the owner saves for the runs it has open (see `Slothlet#_runTreeSnapshot`
-	 * and the barrier in `handlers/unified-wrapper/run`). Null for anything else: a kept token, a rebuild, a run whose
-	 * copy is carried as of its own start (see {@link Slothlet#startOf}), and a run whose chain of snapshots does not
-	 * reach the owner's.
+	 * and the barrier in `handlers/unified-wrapper/run`). Null for anything else: a kept token, a run whose copy is
+	 * carried as of its own start (see {@link Slothlet#startOf}), and a run whose chain of snapshots does not reach the
+	 * owner's.
 	 * @param {object} holder - A run's record or a kept token.
 	 * @param {object} view - The set copied (see {@link Slothlet#viewOf}).
-	 * @param {"copy"|"reload"|"restart"} kind - What the build is.
 	 * @returns {{snap: object, owner: object, start: number}|null} The nested run's snapshot, the owner's, and the
 	 *   nested run's start on the owner's clock.
 	 * @private
 	 */
-	#outerStartOf(holder, view, kind) {
-		if (kind !== "copy" || holder.ns === undefined) return null;
+	#outerStartOf(holder, view) {
+		if (holder.ns === undefined) return null;
 		const snap = holder.snap ?? null;
 		if (snap === null || snap.closed) return null;
 		const owner = WeakMapMethods.get(this.#treeOwners, view.api);
@@ -3489,44 +3499,16 @@ class Slothlet {
 	 * Null to carry what the tree holds.
 	 * @param {object} holder - A run's record or a kept token.
 	 * @param {object} view - The set copied.
-	 * @param {"copy"|"reload"|"restart"} kind - What the build is.
 	 * @param {object|null} asOf - The snapshot the copy is carried as of.
 	 * @returns {object|null} The run's snapshot, or null.
 	 * @private
 	 */
-	#builtinsOf(holder, view, kind, asOf) {
+	#builtinsOf(holder, view, asOf) {
 		if (asOf !== null) return asOf;
-		if (kind !== "copy" || holder.ns === undefined) return null;
+		if (holder.ns === undefined) return null;
 		const snap = holder.snap ?? null;
 		if (snap === null || snap.closed) return null;
 		return WeakMapMethods.get(this.#treeOwners, view.api) === holder ? null : snap;
-	}
-
-	/**
-	 * Keep what tells a run's code apart from the code of the trees it read before its last `restart()` (see
-	 * {@link Slothlet#_runRestart}): a restart starts that record over, and a reload after it adds the stamp it imported
-	 * its files under. A copy imports from the URLs of the tree it copies, so it adds none.
-	 * @param {object} holder - A run's record or a kept token.
-	 * @param {"copy"|"reload"|"restart"} kind - What the build was.
-	 * @param {object} next - The built set.
-	 * @returns {void}
-	 * @private
-	 */
-	#noteRunRestart(holder, kind, next) {
-		if (kind === "copy" || (kind === "reload" && !holder.restart)) return;
-		const bust = MapMethods.get(this.#treeSets, next._treeEpoch)?.bust ?? null;
-		if (kind === "restart") {
-			// The modules of the trees the run read until now are gone with them: their code has no standing in the run (see
-			// ApiManager#isRestartReplaced). Copies take ever lower epochs, so every node of those trees carries a higher one.
-			// The seal its CommonJS leaves were sealed for is held here, and its scripts are recognised while it is. The seals
-			// of the run's earlier restarts stay held with it, so the code of those copies is still recognised, and refused.
-			const seal = MapMethods.get(this.#treeSets, next._treeEpoch)?.seal ?? null;
-			const seals = holder.restart ? copyList(holder.restart.seals) : [];
-			if (seal !== null) listPush(seals, seal);
-			holder.restart = { epoch: next._treeEpoch, stamps: new Set(), seal, seals };
-			this._runRestarts++;
-		}
-		if (bust !== null) SetMethods.add(holder.restart.stamps, `${bust}`);
 	}
 
 	/**
@@ -3627,21 +3609,14 @@ class Slothlet {
 	/**
 	 * Build a set of the instance's fields to the side for a copy (see {@link Slothlet#ownTree}): a new api tree and
 	 * the handlers that go with it, made as load() makes the instance's, while the code that runs as the build reads and
-	 * writes only the new set (see {@link Slothlet#buildNext}).
-	 *
-	 * - `"copy"`: the tree as the copy has it, from the very modules it uses (each file from the URL the copied tree
-	 *   imported it from, so no module runs again): the base, then the `add()` / `remove()` history replayed, then what
-	 *   was written into the tree at runtime. The copy's permission rules, hooks, metadata, event and lifecycle
-	 *   subscriptions are forks of its own, and the build announces nothing to lifecycle subscribers.
-	 * - `"reload"`: as a reload rebuilds the instance, for the copy alone: every file read again from disk, the history
-	 *   replayed, and the rules, hooks, metadata and event strategy carried over; runtime writes are not.
-	 * - `"restart"`: as a restart rebuilds the instance, for the copy alone: from the original config, nothing carried.
+	 * writes only the new set (see {@link Slothlet#buildNext}). The tree as the copy has it, from the very modules it
+	 * uses (each file from the URL the copied tree imported it from, so no module runs again): the base, then the
+	 * `add()` / `remove()` history replayed, then what was written into the tree at runtime. The copy's permission
+	 * rules, hooks, metadata, event and lifecycle subscriptions are forks of its own, and the build announces nothing
+	 * to lifecycle subscribers.
 	 * @param {object} view - The set copied.
 	 * @param {Array<object>} history - Its operation history.
-	 * @param {"copy"|"reload"|"restart"} kind - What the build is.
 	 * @param {string} [loadID] - The ID the copied tree's files were loaded under, when the instance has left it.
-	 * @param {{stamp: string}|null} [seal=null] - For a reload, the seal of the run's last restart (see
-	 *   `RUN_BUILD_SEAL`); a restart draws its own.
 	 * @param {object|null} [asOf=null] - For a run's copy, the run's snapshot: what was written into the tree is carried
 	 *   as the run read it, as of its start (see {@link Slothlet#startOf}).
 	 * @param {object|null} [builtinsOf=asOf] - For a run's copy, the snapshot of the run whose own copies of built-ins the
@@ -3651,7 +3626,7 @@ class Slothlet {
 	 * @returns {Promise<object>} The new set.
 	 * @private
 	 */
-	async #buildCopy(view, history, kind, loadID, seal = null, asOf = null, builtinsOf = asOf, outer = null) {
+	async #buildCopy(view, history, loadID, asOf = null, builtinsOf = asOf, outer = null) {
 		const next = this.#copyOfFields(view);
 		const epoch = --this.#copyEpochs;
 		next._buildEpoch = epoch;
@@ -3665,29 +3640,26 @@ class Slothlet {
 		next._materializationWaiters = [];
 		// The copy is no new instance: what announces a loaded instance (`materialized:complete`, the `loader.materialize`
 		// callback) is not announced again for it.
-		next._materializationCompleteEmitted = kind === "copy";
+		next._materializationCompleteEmitted = true;
 		next._materializeCallbackCalled = true;
-		next._moduleIncarnations = kind === "restart" ? new Map() : this.#copyMap(view._moduleIncarnations);
-		next._retiredIncarnations = kind === "restart" ? new Map() : this.#copyMap(view._retiredIncarnations);
+		next._moduleIncarnations = this.#copyMap(view._moduleIncarnations);
+		next._retiredIncarnations = this.#copyMap(view._retiredIncarnations);
 		const mark = {
 			copyOf: this,
 			next,
 			view,
-			kind,
-			silent: kind === "copy",
-			bust: kind === "copy" ? null : this.#clock.now(),
+			kind: "copy",
+			silent: true,
 			asOf,
 			builtinsOf,
 			outer
 		};
-		mark.seal = kind === "restart" ? Objects.freeze({ stamp: `${mark.bust}` }) : kind === "reload" ? seal : null;
 		// A copy's lazy nodes load after its build, when the build mark is gone: the copy keeps the loader of the tree it
 		// was copied from, so every later load takes the file from the URL that tree imported it from — the very module
 		// (#876) — instead of the unbusted URL its own build would import, which Node's module cache still answers with
-		// the record a reload replaced (#1302). A run's own reload or restart of the copy rebuilds with a stamp of its
-		// own, so it clears the source and loads from its own URLs from then on.
-		next._copySourceLoader = kind === "copy" ? (view.processors?.loader ?? null) : null;
-		MapMethods.set(this.#treeSets, epoch, { values: next, bust: mark.bust, seal: mark.seal });
+		// the record a reload replaced (#1302).
+		next._copySourceLoader = view.processors?.loader ?? null;
+		MapMethods.set(this.#treeSets, epoch, { values: next });
 		const build = () => this._runAsHost(() => this.#buildCopyOnto(mark, history));
 		// The tree being built is one apart from the instance's from its first node on.
 		this._treeCopies++;
@@ -3776,52 +3748,29 @@ class Slothlet {
 	 * @private
 	 */
 	async #buildCopyOnto(mark, history) {
-		const { view, kind } = mark;
-		let restartConfig = null;
-		if (kind === "restart") {
-			const { clock: _, ...config } = copyTopLevelConfig(this._originalConfig, false);
-			if (this._originalBase !== undefined) config.base = this._originalBase;
-			restartConfig = config;
-			if (config.permissions !== undefined) {
-				try {
-					restartConfig = { ...config, permissions: normalizePermissionsConfig(config.permissions) };
-				} catch {
-					restartConfig = config;
-				}
-			}
-			this.config = restartConfig;
-		}
+		const { view } = mark;
 		await this._initializeComponents();
 		// A nested run's copy asks the copied tree's loader what a reload left (#1453); that loader asks its own source in turn.
-		if (kind === "copy") this.processors?.loader?.copiedFrom?.(view.processors?.loader);
-		if (restartConfig !== null) this.config = this.helpers.config.transformConfig(restartConfig);
+		this.processors?.loader?.copiedFrom?.(view.processors?.loader);
 		const handlers = this.handlers;
 		const oldHandlers = view.handlers;
-		if (kind === "copy") {
-			// The copy's rules, hooks, metadata and subscriptions are what the copied set has, in forks of its own. The
-			// lifecycle fork carries the framework's own subscribers too.
-			for (let ofIndex = 0; ofIndex < COPIED_HANDLERS.length; ofIndex++) {
-				const slot = COPIED_HANDLERS[ofIndex];
-				const from = oldHandlers[slot];
-				if (from !== null && typeof from === "object" && typeof from[FORK] === "function") handlers[slot] = from[FORK]();
-			}
-		} else {
-			this._setupLifecycleSubscribers();
-			handlers.permissionManager?.applyDefaultRoutineRules(this.config.routines.entries);
-			this._setupConfigLifecycleSubscribers();
+		// The copy's rules, hooks, metadata and subscriptions are what the copied set has, in forks of its own. The
+		// lifecycle fork carries the framework's own subscribers too.
+		for (let ofIndex = 0; ofIndex < COPIED_HANDLERS.length; ofIndex++) {
+			const slot = COPIED_HANDLERS[ofIndex];
+			const from = oldHandlers[slot];
+			if (from !== null && typeof from === "object" && typeof from[FORK] === "function") handlers[slot] = from[FORK]();
 		}
-		const baseModuleId =
-			kind === "copy" && view.baseModuleID
-				? view.baseModuleID
-				: `base_${StringMethods.substring(this.helpers.utilities.generateId(), 0, 8)}`;
+		const baseModuleId = view.baseModuleID
+			? view.baseModuleID
+			: `base_${StringMethods.substring(this.helpers.utilities.generateId(), 0, 8)}`;
 		this.baseModuleID = baseModuleId;
 		const baseApi = await this.builders.builder.buildAPI({
 			dir: this.config.base,
 			noBase: this.config.base === null,
 			mode: this.config.mode,
 			moduleID: baseModuleId,
-			hidden: this.config.hidden ?? null,
-			cacheBust: mark.bust
+			hidden: this.config.hidden ?? null
 		});
 		this.api = baseApi;
 		const apiWithBuiltins = await this.buildFinalAPI(this.api);
@@ -3843,126 +3792,56 @@ class Slothlet {
 			});
 		}
 		this.injectRuntimeMetadataFunctions(apiWithBuiltins);
-		if (kind !== "copy" && this.config.metadata && typeof this.config.metadata === "object") {
-			for (let ofIndex = 0, ofList = Objects.entries(this.config.metadata); ofIndex < ofList.length; ofIndex++) {
-				handlers.metadata.setGlobalMetadata(ofList[ofIndex][0], ofList[ofIndex][1]);
-			}
-			handlers.metadata.registerUserMetadata(baseModuleId, this.config.metadata);
-		}
 		// _initializeComponents() above always registers ownership; the false arm is unreachable.
 		/* v8 ignore else */
 		if (handlers.ownership) {
 			handlers.ownership.registerSubtree(apiWithBuiltins, baseModuleId, "");
 			handlers.ownership.setModuleEndpoint(baseModuleId, ".");
 		}
-		this.reference = kind === "restart" ? this.config.reference : view.reference;
+		this.reference = view.reference;
 		if (this.reference && typeof this.reference === "object") {
 			frameworkWrite(this.boundApi, () => Objects.assign(this.boundApi, this.reference));
 		}
-		if (kind === "reload") {
-			const savedMetadataState = oldHandlers.metadata?.exportUserState?.();
-			if (savedMetadataState && handlers.metadata) handlers.metadata.importUserState(savedMetadataState);
-			const savedEventStrategy = oldHandlers.eventManager?.exportStrategy?.() ?? null;
-			if (savedEventStrategy) handlers.eventManager.strategy(savedEventStrategy);
-		}
-		if (kind !== "restart") {
-			for (let ofIndex = 0; ofIndex < history.length; ofIndex++) {
-				const operation = history[ofIndex];
-				// A copy's rules are in its permission manager's fork already; a reload registers them again.
-				if (kind === "reload" || operation.type === "add" || operation.type === "remove") {
-					countTreeCopy(this, 1);
-					await this.#replayOperation(operation);
-				}
-			}
-			// _initializeComponents() above always registers apiManager, whose state always exists; the false arm is unreachable.
-			/* v8 ignore else */
-			if (handlers.apiManager?.state) {
-				handlers.apiManager.state.operationHistory = copyList(history);
-				// The copied set always has an api manager with an addHistory array; the optional chain never short-circuits.
-				/* v8 ignore next */
-				const addHistory = oldHandlers.apiManager?.state?.addHistory;
-				handlers.apiManager.state.addHistory = addHistory ? copyList(addHistory) : [];
+		for (let ofIndex = 0; ofIndex < history.length; ofIndex++) {
+			const operation = history[ofIndex];
+			if (operation.type === "add" || operation.type === "remove") {
+				countTreeCopy(this, 1);
+				await this.#replayOperation(operation);
 			}
 		}
-		// What was written onto the copied tree's nodes at runtime is kept by a reload, as the instance's reload keeps it (#707).
-		if (kind === "reload") {
-			const runtimeWrites = this.#runtimeWritesOf(view.api);
-			this.#keepRuntimeWrites(this.api, runtimeWrites);
-			handlers.apiManager?.keepCreatedOwners?.(oldHandlers.ownership, this.#runtimeWritePaths(runtimeWrites));
+		// _initializeComponents() above always registers apiManager, whose state always exists; the false arm is unreachable.
+		/* v8 ignore else */
+		if (handlers.apiManager?.state) {
+			handlers.apiManager.state.operationHistory = copyList(history);
+			// The copied set always has an api manager with an addHistory array; the optional chain never short-circuits.
+			/* v8 ignore next */
+			const addHistory = oldHandlers.apiManager?.state?.addHistory;
+			handlers.apiManager.state.addHistory = addHistory ? copyList(addHistory) : [];
 		}
-		if (kind === "reload") {
-			const savedHooks = oldHandlers.hookManager?.exportHooks?.();
-			if (savedHooks?.length && handlers.hookManager) handlers.hookManager.importHooks(savedHooks);
-			const wasSealed = oldHandlers.permissionManager?.isSealed?.() === true;
-			const savedMode = oldHandlers.permissionManager?.mode?.() ?? null;
-			const permissionManager = handlers.permissionManager;
-			if (savedMode === "on" && permissionManager?.mode?.() !== "on") permissionManager.enable();
-			else if (savedMode === "off" && permissionManager?.mode?.() !== "off") permissionManager.disable();
-			if (wasSealed) permissionManager?.seal?.();
-		}
-		if (kind === "copy") {
-			// What code wrote into the copied tree at runtime (`self.x = …`, a member the host set) is in the copy too.
-			// A run's first copy carries it as the run read it, as of its start (see Slothlet#startOf); a copy of a tree
-			// another run owns, as of the nested run's start on it (see Slothlet#outerStartOf, #1281).
-			const asOf = mark.asOf ?? null;
-			await handlers.apiManager?.carryRuntimeMembers?.(
-				asOf?.root ?? view.api,
-				apiWithBuiltins,
-				oldHandlers.ownership,
-				mark.outer?.snap ?? asOf,
-				mark.builtinsOf ?? asOf,
-				mark.outer ?? null
-			);
-			// Which version is the default and each version's metadata are the copied set's too.
-			handlers.versionManager?.carryState?.(oldHandlers.versionManager);
-		}
+		// What code wrote into the copied tree at runtime (`self.x = …`, a member the host set) is in the copy too.
+		// A run's first copy carries it as the run read it, as of its start (see Slothlet#startOf); a copy of a tree
+		// another run owns, as of the nested run's start on it (see Slothlet#outerStartOf, #1281).
+		const asOf = mark.asOf ?? null;
+		await handlers.apiManager?.carryRuntimeMembers?.(
+			asOf?.root ?? view.api,
+			apiWithBuiltins,
+			oldHandlers.ownership,
+			mark.outer?.snap ?? asOf,
+			mark.builtinsOf ?? asOf,
+			mark.outer ?? null
+		);
+		// Which version is the default and each version's metadata are the copied set's too.
+		handlers.versionManager?.carryState?.(oldHandlers.versionManager);
 		// _initializeComponents() above always registers routineManager; the false arm is unreachable.
 		/* v8 ignore else */
 		if (handlers.routineManager) {
 			await handlers.routineManager.rebuildStacks(this.boundApi);
-			// Fresh modules start as they do in a load; a copy's modules are the ones already started.
-			if (kind !== "copy") await handlers.routineManager.runStartupModeRoutines();
 		}
-		this.isLoaded = kind === "copy" ? view.isLoaded : true;
+		this.isLoaded = view.isLoaded;
 		if (this.isLoaded) this.#ended = false;
-		// A reload, restart or copy finished: the calls it beat carry over and settle on what it built, and none of
-		// them is the shutdown's to take anymore (see `#endedWaiters`).
+		// A copy finished: the calls it beat carry over and settle on what it built, and none of them is the shutdown's
+		// to take anymore (see `#endedWaiters`).
 		if (this.isLoaded) this.#endedWaiters = null;
-		if (kind === "restart") await handlers.lifecycle.emit("init", { instance: this.instanceID, restart: true });
-	}
-
-	/**
-	 * `reload()` in a `run()` / `scope()`: the run's tree is rebuilt as a reload rebuilds the instance's (every file read
-	 * again, the `add()` / `remove()` history replayed, rules, hooks, metadata and the event strategy carried), for the
-	 * run alone. The instance, sibling runs and a nested run still reading the run's tree keep what they have.
-	 * @param {object} record - The run's record.
-	 * @returns {Promise<object>} The api.
-	 * @private
-	 */
-	async #reloadRun(record) {
-		while (record.treeBusy) await record.treeBusy;
-		if (record.ownsTree === true) await this.#copyForSharers(record.values.api, record);
-		await this.#ownTree(record, "reload");
-		return this.boundApi;
-	}
-
-	/**
-	 * `restart()` in a `run()` / `scope()`: the run's copy starts over from the original config, as a restart starts the
-	 * instance over, for the run alone. `restart` and `shutdown` are announced to the run's lifecycle subscribers, and
-	 * `init` and `restarted` to those of its new copy. The instance and the other runs keep what they have.
-	 * @param {object} record - The run's record.
-	 * @returns {Promise<object>} The api.
-	 * @private
-	 */
-	async #restartRun(record) {
-		while (record.treeBusy) await record.treeBusy;
-		const lifecycle = this.handlers.lifecycle;
-		await lifecycle.emit("restart", { instance: this.instanceID });
-		await lifecycle.emit("shutdown", { instance: this.instanceID, restart: true });
-		if (record.ownsTree === true) await this.#copyForSharers(record.values.api, record);
-		await this.#ownTree(record, "restart");
-		await this.handlers.lifecycle.emit("restarted", { instance: this.instanceID, previous: this.instanceID });
-		return this.boundApi;
 	}
 
 	/**
@@ -4005,23 +3884,6 @@ class Slothlet {
 	}
 
 	/**
-	 * The last `restart()` the running code's `run()` / `scope()` made of its copy (see {@link Slothlet#restartRun}):
-	 * `epoch`, the epoch of the tree it built, which the nodes of the trees the run read before it are above, and
-	 * `stamps`, the reload stamps the files of the trees built for the run since were imported under; `seal`, the seal its
-	 * CommonJS leaves were sealed for (see `RUN_BUILD_SEAL`), and `seals`, those of every restart of the run, held so the
-	 * scripts sealed for them stay recognised. Null when the code runs in no run, or in one that restarted nothing.
-	 * @returns {{epoch: number, stamps: Set<string>, seal: object|null, seals: Array<object>}|null} The restart.
-	 * @internal
-	 *
-	 * @example
-	 * const floor = slothlet._runRestart()?.epoch;
-	 */
-	_runRestart() {
-		if (this._runRestarts === 0) return null;
-		return this.#runRecord()?.restart ?? null;
-	}
-
-	/**
 	 * The snapshot of the run that owns a tree a copy built for it (see {@link Slothlet#ownTree}), by the tree's epoch:
 	 * the runs opened in that run read the tree as of their start on it, so the run saves the tree's nodes and root
 	 * before it changes them while one is open (see `helpers/run-snapshot`). Null for a tree no run owns (the
@@ -4040,31 +3902,6 @@ class Slothlet {
 		if (owner === undefined || owner.ns === undefined || owner.torn === true) return null;
 		const snap = owner.snap ?? null;
 		return snap === null || snap.closed ? null : snap;
-	}
-
-	/**
-	 * `shutdown()` in a `run()` / `scope()`: the run's copy is shut down (announced to its lifecycle subscribers; its
-	 * ownership, versions, permission rules and event subscriptions cleared; it stops being loaded), for the run alone.
-	 * The instance and the other runs keep what they have.
-	 * @param {object} record - The run's record.
-	 * @returns {Promise<void>}
-	 * @private
-	 */
-	async #shutdownRun(record) {
-		if (!this.isLoaded) return;
-		await this.handlers.lifecycle.emit("shutdown", { instance: this.instanceID, restart: false });
-		while (record.treeBusy) await record.treeBusy;
-		if (record.ownsTree === true) await this.#copyForSharers(record.values.api, record);
-		else await this.#ownTree(record, "copy");
-		const values = record.values;
-		values.isLoaded = false;
-		const handlers = values.handlers;
-		await runInReloadBuild(this, { copyOf: this, next: values }, async () => {
-			handlers.ownership?.clear?.();
-			handlers.versionManager?.shutdown?.();
-			await handlers.permissionManager?.shutdown?.();
-			handlers.eventManager?.shutdown?.();
-		});
 	}
 
 	/**
@@ -4101,50 +3938,26 @@ class Slothlet {
 	}
 
 	/**
-	 * [COPY_SOURCE_URL] - What a build for a run tells the loader (see {@link Slothlet#buildCopy}): for a copy, the
-	 * loader of the copied tree, whose URLs and CommonJS namespaces the copy takes so it uses the very modules the copied
-	 * tree uses; for a run's own reload or restart, the stamp that has every file read again; null otherwise. With no
-	 * tree build under way — a lazy node's own `materialize` load included — a copy still answers with the loader it
-	 * remembered from its build, so its lazy nodes load the copied tree's modules once they materialize (see #1302), and
-	 * a tree a run's own reload or restart rebuilt answers its lazy nodes' loads with that rebuild's stamp (#1694).
+	 * [COPY_SOURCE_URL] - What a build for a run tells the loader (see {@link Slothlet#buildCopy}): the loader of the
+	 * copied tree, whose URLs and CommonJS namespaces the copy takes so it uses the very modules the copied tree uses;
+	 * null otherwise. With no tree build under way — a lazy node's own `materialize` load included — a copy still
+	 * answers with the loader it remembered from its build, so its lazy nodes load the copied tree's modules once they
+	 * materialize (see #1302).
 	 * @param {number|null} [ownBust=null] - The stamp the load itself carries, when it has one.
-	 * @returns {object|number|null} The loader, the stamp, or null.
+	 * @returns {object|null} The loader, or null.
 	 * @internal
 	 */
 	[COPY_SOURCE_URL](ownBust = null) {
 		const mark = currentBuildMark(this);
 		if (mark !== undefined && mark !== null && typeof mark === "object" && mark.copyOf === this && mark.kind !== "materialize") {
-			if (mark.kind !== "copy") return mark.bust ?? null;
 			return mark.view.processors?.loader ?? null;
 		}
 		// No tree build under way — a lazy node's load runs under a `materialize` mark of its own, which is no tree
 		// build: a copy's nodes take each file from the URL the copied tree imported it from, however long after the
-		// build (see #buildCopy, #1302). A tree rebuilt by its own reload or restart carries no source — its files are
-		// its own loads.
+		// build (see #buildCopy, #1302).
 		// A load with a stamp of its own — a reload of the copy's module — is the file as the reload reads it.
 		if (ownBust !== null && ownBust !== undefined) return null;
-		// A node of a tree a run's own reload or restart rebuilt reads its file under that rebuild's stamp, however long
-		// after the build it loads: a module the history replayed carries no stamp of its own, and without this its file
-		// would come from the URL the instance imported it from, which Node's module cache answers with the file as it
-		// was before the run's reload (#1694).
-		if (mark !== undefined && mark !== null && typeof mark === "object" && mark.copyOf === this && typeof mark.bust === "number")
-			return mark.bust;
 		return this._copySourceLoader ?? null;
-	}
-
-	/**
-	 * [RUN_BUILD_SEAL] - The seal a build for a run seals its CommonJS leaves' scripts for (see `SEALED_BUILDS` in
-	 * helpers/instance-imports): drawn by a `restart()` of the run, and taken by the reloads in the run after it, so the
-	 * code of every copy the run built since its last restart runs in one script per file, told apart from the code of
-	 * the copies it read before. Null for any other build (a copy, a reload in a run that restarted nothing): their
-	 * leaves are sealed as the instance's own loads are.
-	 * @returns {{stamp: string}|null} The seal, or null.
-	 * @internal
-	 */
-	[RUN_BUILD_SEAL]() {
-		const mark = currentBuildMark(this);
-		if (mark === undefined || mark === null || typeof mark !== "object" || mark.copyOf !== this) return null;
-		return mark.seal ?? null;
 	}
 
 	/**
@@ -4906,14 +4719,19 @@ class Slothlet {
 	 *
 	 * @returns {Promise<Object>} The same bound API reference.
 	 * @throws {SlothletError} INSTANCE_NOT_LOADED when the instance was never created via `slothlet()`.
+	 * @throws {SlothletError} RUN_LIFECYCLE_REFUSED when the caller is inside a `run()` / `scope()`: a run is a
+	 *   snapshot of the instance as of its start, and it does not start a copy of it over. Ask for the restart outside
+	 *   the run.
 	 *
 	 * @example
 	 * await api.slothlet.restart();
 	 */
 	restart() {
-		// A restart asked for in a run() / scope() starts the run's own copy over, and leaves the instance as it is.
-		const runWriter = this.#treeWriter();
-		if (runWriter !== null && runWriter !== undefined) return this.#restartRun(runWriter);
+		// A restart asked for in a run() / scope() is refused: a run is a snapshot of the instance as of its start, and
+		// it does not start a copy of it over. The host asks for the restart outside the run. The refusal is a rejected
+		// promise (restart() is not async), so the caller awaits it like any other restart.
+		const refusal = this.#runLifecycleRefusal(["slothlet", "restart"]);
+		if (refusal !== null) return Promises.reject(refusal);
 		if (this._restartPromise) return this._restartPromise;
 		// ownThen, not the patch: the reactions only clear the restart's own record and hand the settle
 		// through — no user code, no self/context/caller read.
@@ -5260,11 +5078,14 @@ class Slothlet {
 	/**
 	 * Shutdown instance and cleanup resources
 	 * @public
+	 * @throws {SlothletError} RUN_LIFECYCLE_REFUSED when the caller is inside a `run()` / `scope()`: a run is a
+	 *   snapshot of the instance as of its start, and it does not tear its copy down. Ask for the shutdown outside the
+	 *   run.
 	 */
 	async shutdown() {
-		// A shutdown asked for in a run() / scope() shuts down the run's own copy, and leaves the instance as it is.
-		const runWriter = this.#treeWriter();
-		if (runWriter !== null && runWriter !== undefined) return this.#shutdownRun(runWriter);
+		// A shutdown asked for in a run() / scope() is refused: a run is a snapshot of the instance as of its start, and
+		// it does not tear its copy down. The host asks for the shutdown outside the run.
+		this._refuseRunLifecycle(["slothlet", "shutdown"]);
 		// A full reload under way finishes first: its new copy is swapped in, or it fails and the instance keeps its copy,
 		// and then what the instance has is shut down.
 		if (this.#reloadWindow !== null) await this.#reloadSettled();

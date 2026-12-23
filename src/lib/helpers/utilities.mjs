@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:30:46-08:00 (1795869046)
+ *	@Last modified time: 2026-12-22T13:36:47-08:00 (1797975407)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -176,7 +176,7 @@ const RANDOM_VALUES = (() => {
 function randomPart() {
 	if (RANDOM_VALUES === null) return StringMethods.substr(NumberMethods.toString(Math.random(), 36), 2, 9);
 	// The platform makes a job for the draw that it reports done only once the job is collected: slothlet's own draw is
-	// no work of a run it happens in (an ID made by reload() inside a run).
+	// no work of a run it happens in.
 	const words = asNoRunWork(() => RANDOM_VALUES(new Uint32Array(2)));
 	return `${NumberMethods.toString(words[0], 36)}${NumberMethods.toString(words[1], 36)}`;
 }

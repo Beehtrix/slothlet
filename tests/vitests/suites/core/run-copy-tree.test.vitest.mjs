@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:31:42-08:00 (1795869102)
+ *	@Last modified time: 2026-12-22T12:18:00-08:00 (1797970680)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -246,17 +246,14 @@ describe.each([["async"], ["live"]])("a run changes an api tree of its own — %
 				}
 			});
 
-			it("reload() in a run rebuilds the run's tree from disk and leaves the instance as it is", async () => {
+			it("reload() in a run is refused and leaves the instance as it is", async () => {
 				const api = await make();
 				try {
-					// Loaded now: a lazy node the instance has not loaded yet loads the file as it is when first reached.
 					expect(await api.calls.stamp()).toBe(1);
 					globalThis[STAMP] = 2;
-					const inside = await api.slothlet.context.run({ user: "r" }, async () => {
-						await api.slothlet.reload();
-						return { stamp: await api.calls.stamp(), bump: await api.calls.bump() };
+					await api.slothlet.context.run({ user: "r" }, async () => {
+						await expect(api.slothlet.reload()).rejects.toMatchObject({ code: "RUN_LIFECYCLE_REFUSED" });
 					});
-					expect(inside).toEqual({ stamp: 2, bump: 1 });
 					expect(await api.calls.stamp()).toBe(1);
 					await idle();
 					expect(runCopyCounts()).toEqual(BASELINE);
@@ -265,17 +262,15 @@ describe.each([["async"], ["live"]])("a run changes an api tree of its own — %
 				}
 			});
 
-			it("restart() in a run starts the run's copy over and leaves the instance as it is", async () => {
+			it("restart() in a run is refused and leaves the instance as it is", async () => {
 				const api = await make();
 				try {
 					await api.slothlet.api.add("extra", EXTRA, { id: "extra" });
 					expect(await api.calls.bump()).toBe(1);
 					globalThis[STAMP] = 3;
-					const inside = await api.slothlet.context.run({ user: "r" }, async () => {
-						await api.slothlet.restart();
-						return { stamp: await api.calls.stamp(), bump: await api.calls.bump(), extra: typeof api.extra };
+					await api.slothlet.context.run({ user: "r" }, async () => {
+						await expect(api.slothlet.restart()).rejects.toMatchObject({ code: "RUN_LIFECYCLE_REFUSED" });
 					});
-					expect(inside).toEqual({ stamp: 3, bump: 1, extra: "undefined" });
 					expect(await api.calls.stamp()).toBe(1);
 					expect(await api.calls.bump()).toBe(2);
 					expect(await api.extra.hello()).toBe("hello");
@@ -284,14 +279,13 @@ describe.each([["async"], ["live"]])("a run changes an api tree of its own — %
 				}
 			});
 
-			it("shutdown() in a run shuts down the run's copy only", async () => {
+			it("shutdown() in a run is refused and leaves the instance up", async () => {
 				const api = await make();
 				try {
 					await api.slothlet.context.run({ user: "r" }, async () => {
-						await api.slothlet.shutdown();
+						await expect(api.slothlet.shutdown()).rejects.toMatchObject({ code: "RUN_LIFECYCLE_REFUSED" });
 					});
 					expect(await api.calls.bump()).toBe(1);
-					// The instance is still loaded: it takes a module as it did before.
 					await api.slothlet.api.add("extra", EXTRA, { id: "extra" });
 					expect(await api.extra.hello()).toBe("hello");
 				} finally {

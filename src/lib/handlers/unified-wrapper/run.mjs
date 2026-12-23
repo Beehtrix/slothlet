@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T18:56:55-08:00 (1797735415)
+ *	@Last modified time: 2026-12-22T13:36:47-08:00 (1797975407)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1690,16 +1690,15 @@ function takeHandedBuiltins(record, snap) {
  * the instance since (see {@link noteInstanceChange}), in the order made.
  * @param {object} slothlet - The instance.
  * @param {object} record - The run's record.
- * @param {"copy"|"reload"|"restart"} kind - What built the tree.
  * @param {function(function(): void): void} asBuild - Runs code as the build of the run's tree.
  * @param {boolean} fromStart - Whether the tree was copied as of the run's start.
  * @returns {void}
  * @internal
  */
-function carryRunChanges(slothlet, record, kind, asBuild, fromStart) {
+function carryRunChanges(slothlet, record, asBuild, fromStart) {
 	const changes = record.instanceChanges ?? null;
 	record.instanceChanges = null;
-	const carried = fromStart && kind === "copy" ? changes : null;
+	const carried = fromStart ? changes : null;
 	// What the runs this one is in changed on the instance before they had a tree of their own: a tree this run gets is
 	// built as of the outermost run's start (see `RunSnapshot`'s base), which leaves their changes out, so they go in
 	// with the run's own, in the order made (#1136, #1135).
@@ -1710,7 +1709,7 @@ function carryRunChanges(slothlet, record, kind, asBuild, fromStart) {
 	}
 	const runSelf = record[RUN_SELF];
 	if (runSelf !== undefined && runSelf !== null) {
-		runSelf.adopted(kind, asBuild, carried, outer);
+		runSelf.adopted(asBuild, carried, outer);
 		return;
 	}
 	if (carried === null || carried.length === 0) return;
@@ -8063,42 +8062,31 @@ function makeRunSelf(slothlet, parentSelf, record) {
 	const root = viewAt([], parentSelf, false);
 	/**
 	 * The run's tree has been built: what the run kept before is written into it (a copy of the tree it read), and from
-	 * now on its `self` reads and writes that tree. A rebuild from disk or the original config (a reload or restart in
-	 * the run) carries no runtime write, and none of these either.
-	 * @param {"copy"|"reload"|"restart"} kind - What built the tree.
+	 * now on its `self` reads and writes that tree.
 	 * @param {function(function(): void): void} asBuild - Runs code as the build of the run's tree.
 	 * @param {object[]|null} [instanceChanges=null] - What the run's changes made on the instance before it had a tree,
 	 *   when the tree was copied as of the run's start (see carryRunChanges): written in with what the run kept, in the
 	 *   order made.
 	 * @returns {void}
 	 */
-	run.adopted = (kind, asBuild, instanceChanges = null, outerChanges = null) => {
-		if (run.forked) {
-			// A tree built to replace the run's (a reload, a restart) owns every key: the run borrows none from now on (#936).
-			SetMethods.clear(run.borrowed);
-			MapMethods.clear(run.epochs);
-			return;
-		}
-		if (kind === "copy") {
-			const logs = [];
-			for (let outer = run; outer !== null; outer = outer.parent) if (!outer.forked) listUnshift(logs, outer.log);
-			// Every change goes in among the others in the order made: the runs' own, and what they changed on the
-			// instance before they had a tree of their own, the runs above included (#1136).
-			let merged = [];
-			for (let index = 0; index < logs.length; index++) merged = mergeChanges(merged, logs[index]);
-			if (outerChanges !== null)
-				for (let index = 0; index < outerChanges.length; index++) merged = mergeChanges(merged, outerChanges[index]);
-			if (instanceChanges !== null && instanceChanges.length !== 0) merged = mergeChanges(merged, instanceChanges);
-			const nsLogs = [];
-			for (let outer = run; outer !== null; outer = outer.parent) if (!outer.forked) listUnshift(nsLogs, outer.nsLog);
-			// What the run kept is the run's: written through the root as the run's views write, never as the host's.
-			asBuild(() =>
-				asRunView(() => {
-					if (merged.length !== 0) slothlet.handlers.apiManager.carryRunWrites(merged);
-					for (let index = 0; index < nsLogs.length; index++) carryFrameworkWrites(nsLogs[index]);
-				})
-			);
-		}
+	run.adopted = (asBuild, instanceChanges = null, outerChanges = null) => {
+		const logs = [];
+		for (let outer = run; outer !== null; outer = outer.parent) if (!outer.forked) listUnshift(logs, outer.log);
+		// Every change goes in among the others in the order made: the runs' own, and what they changed on the
+		// instance before they had a tree of their own, the runs above included (#1136).
+		let merged = [];
+		for (let index = 0; index < logs.length; index++) merged = mergeChanges(merged, logs[index]);
+		if (outerChanges !== null) for (let index = 0; index < outerChanges.length; index++) merged = mergeChanges(merged, outerChanges[index]);
+		if (instanceChanges !== null && instanceChanges.length !== 0) merged = mergeChanges(merged, instanceChanges);
+		const nsLogs = [];
+		for (let outer = run; outer !== null; outer = outer.parent) if (!outer.forked) listUnshift(nsLogs, outer.nsLog);
+		// What the run kept is the run's: written through the root as the run's views write, never as the host's.
+		asBuild(() =>
+			asRunView(() => {
+				if (merged.length !== 0) slothlet.handlers.apiManager.carryRunWrites(merged);
+				for (let index = 0; index < nsLogs.length; index++) carryFrameworkWrites(nsLogs[index]);
+			})
+		);
 		run.forked = true;
 	};
 	// The run's view of a key it borrows (#936), as the run's root view hands it out.
@@ -8128,8 +8116,8 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					received: `"${keys[index]}"`
 				});
 			const epoch = wrapper.____slothletInternal.epoch;
-			// A run opened under one that owns the key (a tree of its own that holds a copy there, as after a restart in it) copies
-			// that tree's node, not the instance's: only a key every run above reads or borrows as the instance's is borrowed.
+			// A run opened under one that owns the key (a tree of its own that holds a copy there) copies that tree's
+			// node, not the instance's: only a key every run above reads or borrows as the instance's is borrowed.
 			let lent = true;
 			for (let outer = run.parent; outer !== null && outer !== undefined && lent; outer = outer.parent) {
 				if (SetMethods.has(outer.borrowed, keys[index])) lent = MapMethods.get(outer.epochs, keys[index]) === epoch;
