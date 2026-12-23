@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T14:58:34-08:00 (1797807514)
+ *	@Last modified time: 2026-12-22T07:55:17-08:00 (1797954917)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -795,6 +795,49 @@ function enforceCallAtPath(wrapper, targetPath, args) {
 		const caller = ofList[ofIndex];
 		if (caller)
 			enforceCallAs(wrapper, permissionManager, caller, targetPath, identity.context ?? null, { args, target: targetPath }, false);
+	}
+}
+
+/**
+ * Decide a call to a node that has not loaded yet when it is made, by the path the caller names, as the call is decided once
+ * the node has loaded: a call the rules refuse throws `PERMISSION_DENIED` at the call, and one they allow goes on to wait for the
+ * load. Nothing is decided here, and the call is left to the decision it gets after the load, when the permission system is off,
+ * when the target is a private name (module privacy needs the node's own file), when changes queued through stand-ins may move
+ * the node, and when a principal a rule requires is stale (the call is then promoted, as a loaded node's is).
+ * The check of a leaf's own function handed over as a value, the refusal of a removed caller, and the crossing of the arguments before
+ * conditions see them are decided once the node has loaded.
+ * A node a module keeps inside returned data (`(await caller.handBox()).node.peek()`) reaches a stand-in that has not loaded and is decided here like any call.
+ *
+ * @param {object} wrapper - The wrapper the stand-in waits for.
+ * @param {string} targetPath - The api path of the node the stand-in stands for.
+ * @param {Array<*>} args - The call's arguments.
+ * @returns {void}
+ * @throws {SlothletError} PERMISSION_DENIED when a caller may not call it.
+ * @private
+ */
+function enforceUnloadedCall(wrapper, targetPath, args) {
+	const permissionManager = wrapper.____slothlet.handlers?.permissionManager;
+	if (!permissionManager?.isEnabled() || permissionManager.isPrivateTarget?.(targetPath)) return;
+	if (wrapper.____slothletInternal.pendingChanges?.length) return;
+	const decision = resolveEnforcedCaller(wrapper);
+	if (decision.verdict === "allow") return;
+	if (decision.verdict === "deny")
+		throw new wrapper.____SlothletError("PERMISSION_DENIED", { caller: null, target: segmentsOf(targetPath) });
+	const runtimeContext = decision.ctx?.context ?? null;
+	const callers = concatLists([decision.callerWrapper], decision.ceilings);
+	for (let ofIndex = 0; ofIndex < callers.length; ofIndex++) {
+		const internal = callers[ofIndex].____slothletInternal;
+		const stale = permissionManager.stalePrincipals?.(
+			internal?.apiPath ?? "",
+			targetPath,
+			internal?.filePath ?? null,
+			null,
+			runtimeContext
+		);
+		if (stale && stale.length !== 0) return;
+	}
+	for (let ofIndex = 0; ofIndex < callers.length; ofIndex++) {
+		enforceCallAs(wrapper, permissionManager, callers[ofIndex], targetPath, runtimeContext, { args, target: targetPath }, false);
 	}
 }
 
@@ -2792,6 +2835,7 @@ export function RulesLayer(Base) {
 					assertOwnedWrite,
 					assertOwnedWriteAt,
 					enforceCallAtPath,
+					enforceUnloadedCall,
 					rulesShared,
 					takeCapturedAccess,
 					withKeptAccessorRead,
