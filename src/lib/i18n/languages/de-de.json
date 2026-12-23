@@ -584,7 +584,9 @@
 		"INVALID_CONFIG_UNKNOWN_KEY": "Unbekannter Schlüssel '{key}' in {where}. Diese Option gibt es in slothlet v4 nicht. [{path|list}]",
 		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Prüfen Sie den Schlüssel auf Tippfehler. Für slothlet v3 geschriebener Code lässt sich mit npx @cldmv/slothlet-migrate auf die v4-Namen umstellen.",
 		"API_DELEGATION_CYCLE_REFUSED": "'{path}' kann nicht geändert werden: Der Knoten steht vor Knoten, die erneut vor ihm stehen, tiefer als die Tiefe, bis zu der eine Kette von Knoten, die einander halten, beantwortet werden kann. Ändern Sie das Mitglied auf dem Knoten, der es hält.",
-		"HINT_API_DELEGATION_CYCLE_REFUSED": "Ein Knoten, den ein Modul unter einem anderen Schlüssel abgelegt hat, steht vor dem Knoten, aus dem er kam, und jeder davon steht vor seinem eigenen Wert; eine Kette, die zu einem bereits durchlaufenen Knoten zurückkehrt, kann nicht beantwortet werden. Ändern Sie das Mitglied dort, wo der Knoten es hält."
+		"HINT_API_DELEGATION_CYCLE_REFUSED": "Ein Knoten, den ein Modul unter einem anderen Schlüssel abgelegt hat, steht vor dem Knoten, aus dem er kam, und jeder davon steht vor seinem eigenen Wert; eine Kette, die zu einem bereits durchlaufenen Knoten zurückkehrt, kann nicht beantwortet werden. Ändern Sie das Mitglied dort, wo der Knoten es hält.",
+		"SLOTHLET_UPGRADED_ON_DISK": "slothlet wurde auf der Festplatte aktualisiert, seit dieser Prozess gestartet ist; starte den Prozess neu, um {feature} zu nutzen.",
+		"HINT_SLOTHLET_UPGRADED_ON_DISK": "Die Dateien von slothlet auf der Festplatte sind neuer als die, die dieser Prozess geladen hat. Starte den Prozess neu, um sie auszuführen."
 	},
 	"metadata": {
 		"code": "de-de",

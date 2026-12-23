@@ -584,7 +584,9 @@
 		"INVALID_CONFIG_UNKNOWN_KEY": "Unknown key '{key}' in {where}. It is not an option slothlet v4 has. [{path|list}]",
 		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "Check the key for a typo. Code written for slothlet v3 can be moved to the v4 names with npx @cldmv/slothlet-migrate.",
 		"API_DELEGATION_CYCLE_REFUSED": "Cannot change '{path}': the node fronts nodes fronting it again, past the depth a chain of nodes holding one another can be answered at. Change the member on the node that holds it.",
-		"HINT_API_DELEGATION_CYCLE_REFUSED": "A node a module handed to another key fronts the node it came from, and each of those fronts its own value; a chain that returns to a node it already passed cannot be answered. Change the member where the node holds it."
+		"HINT_API_DELEGATION_CYCLE_REFUSED": "A node a module handed to another key fronts the node it came from, and each of those fronts its own value; a chain that returns to a node it already passed cannot be answered. Change the member where the node holds it.",
+		"SLOTHLET_UPGRADED_ON_DISK": "slothlet was upgraded on disk since this process started; restart the process to use {feature}.",
+		"HINT_SLOTHLET_UPGRADED_ON_DISK": "The files of slothlet's own on the disk are newer than the ones this process loaded. Restart the process to run them."
 	},
 	"metadata": {
 		"code": "en-gb",

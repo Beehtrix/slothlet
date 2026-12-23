@@ -584,7 +584,9 @@
 		"INVALID_CONFIG_UNKNOWN_KEY": "{where} 中有未知的键 '{key}'。slothlet v4 没有这个选项。 [{path|list}]",
 		"HINT_INVALID_CONFIG_UNKNOWN_KEY": "请检查键是否拼写错误。为 slothlet v3 编写的代码可以用 npx @cldmv/slothlet-migrate 迁移到 v4 的名称。",
 		"API_DELEGATION_CYCLE_REFUSED": "无法更改 '{path}'：该节点又委派给再委派回它的节点，超过了相互容纳的节点链所能解析的深度。请在该成员所在的节点上更改它。",
-		"HINT_API_DELEGATION_CYCLE_REFUSED": "模块交给另一个键的节点，前置在它来自的节点上，而每个节点又前置在自己的值上；回到已经过的节点的链无法解析。请在该节点保存该成员的地方更改它。"
+		"HINT_API_DELEGATION_CYCLE_REFUSED": "模块交给另一个键的节点，前置在它来自的节点上，而每个节点又前置在自己的值上；回到已经过的节点的链无法解析。请在该节点保存该成员的地方更改它。",
+		"SLOTHLET_UPGRADED_ON_DISK": "slothlet 自本进程启动以来已在磁盘上更新；请重启进程以使用 {feature}。",
+		"HINT_SLOTHLET_UPGRADED_ON_DISK": "磁盘上的 slothlet 文件比本进程加载的文件新。请重启进程以运行它们。"
 	},
 	"metadata": {
 		"code": "zh-cn",

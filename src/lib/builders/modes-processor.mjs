@@ -62,6 +62,10 @@ import {
 	WeakMapMethods
 } from "#helpers/intrinsics";
 import { internals as instanceImportsInternals } from "#helpers/instance-imports";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 const unifiedWrapperOwn = unifiedWrapperInternals("lib/builders/modes-processor");
 const { setInstanceSelfKind, defaultExportLooksCallable } = instanceImportsInternals("lib/builders/modes-processor");
 const { resolveWrapper, frameworkWrite } = unifiedWrapperOwn;
