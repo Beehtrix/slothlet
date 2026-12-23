@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:03:16-08:00 (1797955396)
+ *	@Last modified time: 2026-12-22T21:36:38-08:00 (1798004198)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -306,7 +306,8 @@ function readCallerSite() {
 	const captureStackTrace = copiesOf().captureStackTrace;
 	if (typeof captureStackTrace !== "function") return null;
 	const probe = {};
-	captureStackTrace(probe);
+	// The capture starts below this reading, so the first site is the check and the second the file that called it.
+	captureStackTrace(probe, readCallerSite);
 	const restore = copiesOf().Error.prepareStackTrace;
 	let sites = null;
 	copiesOf().Error.prepareStackTrace = (error, trace) => {
