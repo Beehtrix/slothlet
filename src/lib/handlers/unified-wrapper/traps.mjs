@@ -336,8 +336,10 @@ let reservedKeysOwn,
 	givenAsIs,
 	givenViewOn,
 	SEALED_SHELL_READER,
+	standInAnswer,
 	callingModule,
 	isSlothletValue,
+	ownOrigin,
 	INTRINSICS,
 	makerOf,
 	LAYER_FRONTS,
@@ -375,7 +377,10 @@ let reservedKeysOwn,
 	frontsLiveValue,
 	ordinaryKeyOrder,
 	runMirrored,
-	isModuleProxy;
+	isModuleProxy,
+	noteAnswerNode,
+	forgetAnswerNode,
+	answerNode;
 /** The registered `UnifiedWrapper`: the only class this layer's constructor builds for. @type {Function|undefined} */
 let realClass;
 
@@ -1771,6 +1776,9 @@ export function TrapsLayer(Base) {
 					holdsDataKind = methods.holds.dataKind;
 					inheritedEngineMember = methods.inherited.engineMember;
 					inherits = methods.values.inherits;
+					noteAnswerNode = methods.values.noteAnswerNode;
+					forgetAnswerNode = methods.values.forgetAnswerNode;
+					answerNode = methods.values.answerNode;
 					inspectShown = methods.inspect.shown;
 					inspectReceiver = methods.inspect.receiver;
 					ownHookShown = methods.inspect.ownHook;
@@ -1893,8 +1901,10 @@ export function TrapsLayer(Base) {
 					givenAsIs = methods.given.asIs;
 					givenViewOn = methods.given.viewOn;
 					SEALED_SHELL_READER = methods.membrane.SEALED_SHELL_READER;
+					standInAnswer = methods.membrane.standInAnswer;
 					callingModule = methods.views.callingModule;
 					isSlothletValue = methods.is.slothletValue;
+					ownOrigin = methods.is.ownOrigin;
 					INTRINSICS = methods.values.INTRINSICS;
 					makerOf = methods.nodes.makerOf;
 					LAYER_FRONTS = methods.nodes.LAYER_FRONTS;
@@ -2186,13 +2196,35 @@ export function TrapsLayer(Base) {
 							// below resolves the member the array holds now.
 							// The member is read once, as a read of the array does: a getter the array holds runs once, and a
 							// proxy array answers through its own get trap even for a key it does not hold (#603 review).
-							const element = Reflect.get(arrImpl, prop, arrImpl);
+							let element = Reflect.get(arrImpl, prop, arrImpl);
+							// An element a module's own Proxy over an array answered comes back as the view the stand-in of that Proxy
+							// made of its trap's answer: the element is the object the trap answered, as an element of the array itself
+							// is, and it is a node of its own at its index, gated as one (#1469). Only that view, one level: a view of an
+							// object another module handed in is what the array holds, and stays one.
+							if (isModuleStandIn(arrImpl)) element = standInAnswer(layerUnderlying(arrImpl), element);
 							if (hasOwn(wrapper, prop)) {
 								const cached = Objects.getOwnPropertyDescriptor(wrapper, prop).value;
 								const cachedSource = resolveWrapper(cached)?.____slothletInternal.sourceValue;
 								if (cached !== element && cachedSource !== element) delete wrapper[prop];
 							}
 							if (element === undefined) return undefined;
+							// An object the reader itself handed the module, which the module's own Proxy over an array answers as an
+							// element, comes back to the reader as itself, as an element of a plain array does (#1469): it is the
+							// reader's own to read, never a node of the module's at the index. The host, and a reader the object is
+							// not its own to, are handed the element wrapped and gated at the index as before.
+							if (
+								element !== null &&
+								typeof element === "object" &&
+								!util.types.isProxy(element) &&
+								element.____slothletInternal === undefined
+							) {
+								const permissionManager = wrapper.____slothlet.handlers?.permissionManager;
+								if (permissionManager?.isEnabled() === true && permissionManager.isReadGatingEnabled() === true) {
+									const reader =
+										wrapper.____slothlet.contextManager?.getCallerIdentity?.(wrapper.____slothlet.instanceID)?.currentWrapper ?? null;
+									if (reader?.____slothletInternal && ownOrigin(element, reader)) return element;
+								}
+							}
 							arrayElement = { value: element };
 							// member → fall through to the child-wrapping path below, with the value just read.
 						}
@@ -2938,11 +2970,14 @@ export function TrapsLayer(Base) {
 						valueType === "bigint" ||
 						valueType === "symbol"
 					) {
+						// A getter that answered a node before and answers a primitive now no longer decides the path below it (#1469).
+						forgetAnswerNode(wrapper, prop);
 						return value;
 					}
 
 					// Return built-in objects that require proper 'this' binding directly without wrapping.
 					if (dataKind(value) !== null || isErrorValue(value)) {
+						forgetAnswerNode(wrapper, prop);
 						return value;
 					}
 
@@ -2987,7 +3022,8 @@ export function TrapsLayer(Base) {
 					// endpoint. Wrapping one listed it among the node's keys and gave it an api path, where a `__`-prefixed
 					// name read as a module-private export and was denied with permissions on (#630). A member of a class
 					// the module wrote is still the module's, and stays a child.
-					if (currentImpl !== null && typeof currentImpl === "object") {
+					// An array's element is its own member, read from the array above: never one it inherits from the engine.
+					if (currentImpl !== null && typeof currentImpl === "object" && arrayElement === null) {
 						const inherited = inheritedEngineMember(currentImpl, prop, value);
 						if (inherited) return inherited.value;
 						// A built-in data object keeps what it holds out of its own listing as plain JavaScript does: a member it holds
@@ -3014,26 +3050,38 @@ export function TrapsLayer(Base) {
 						if (held !== undefined) return held;
 					}
 
+					// Whether the member is an accessor of the impl's own, told from its description. A module's own Proxy (one over an
+					// array reaches here for an element) answers a member through its get trap, which has run: it holds no getter of
+					// its own here, and asking it for the member's description would run one more of its traps than plain JS does.
+					const ownGetter =
+						!isInherited &&
+						currentImpl !== null &&
+						(typeof currentImpl === "object" || typeof currentImpl === "function") &&
+						!util.types.isProxy(currentImpl) &&
+						typeof Objects.getOwnPropertyDescriptor(currentImpl, prop)?.get === "function";
+					// What the module's own getter answered is the node standing for it at the getter's path (#1469): the same
+					// answer read again is the same node, as the same object stored as data is, and a new answer is a new node.
+					if (ownGetter && typeof prop === "string") {
+						const answered = answerNode(wrapper, prop, value);
+						if (answered !== null) return answered;
+					}
 					// Propagate lazy adoption so a wrap-on-set subtree stays lazy on deep access (#329).
 					const wrapped = wrapper.___createChildWrapper(prop, value, null, wrapperInternal.deferChildAdopt);
-					// `___createChildWrapper` wraps ordinary object/function values — the only outcome reachable
-					// from THIS call site, so `wrapped` is always truthy here in practice. It can also return
-					// null for an opaque built-in (Map/Set/…) or a cycle bail-out, but neither is reachable via
-					// this call: getTrap's own instanceof check just above already filters every opaque built-in
-					// before `value` gets here, and the cycle guard can only trip when a value is already an
-					// ANCESTOR on an in-progress recursive descent (a `visited` set threaded through an ongoing
-					// walk, the way `___adoptImplChildren`'s own eager adoption does it) — this call always
-					// passes a literal `null`, i.e. a fresh, empty guard, so `visited.has(value)` can never be
-					// true here. A primitive never reaches this call either: getTrap's own earlier terminal-value
-					// fast path (above) already returns it directly, before `value` gets here (#340). The
-					// null-fallback branch below is kept only for defensive symmetry with `___adoptImplChildren`'s
-					// and setTrap's analogous null handling, should a future change ever thread a real
-					// cycle-guard set through here.
 					// A value a getter returned is not cached: the getter runs again on the next read, as it would in
 					// plain JavaScript, so a member it reads stays live (#590).
-					if (wrapped && isInherited) return keepInheritedMemberNode(wrapper, prop, value, wrapped);
-					if (wrapped && typeof Objects.getOwnPropertyDescriptor(currentImpl, prop)?.get === "function") return wrapped;
-					/* v8 ignore start */
+					if (wrapped && isInherited) {
+						// One an accessor up the chain answered stands at the getter's path as a getter's own answer does (#1469).
+						noteAnswerNode(wrapper, prop, wrapped);
+						return keepInheritedMemberNode(wrapper, prop, value, wrapped);
+					}
+					if (wrapped && ownGetter) {
+						// The node stands at the getter's path for what it answered: a rule naming the path covers what it holds, as
+						// one naming a data member's node does (#1469).
+						noteAnswerNode(wrapper, prop, wrapped);
+						return wrapped;
+					}
+					// Any other member read from the impl (an element of an array: one a module's Proxy answers, or one the module
+					// put on its own array after the node was built) is kept on the wrapper as its child, so the next read finds it.
 					if (wrapped) {
 						Objects.defineProperty(wrapper, prop, {
 							__proto__: null,
@@ -3044,9 +3092,10 @@ export function TrapsLayer(Base) {
 						});
 						return wrapped;
 					}
-
+					// ___createChildWrapper declines only an opaque built-in, filtered above, or a value on a cycle its guard is
+					// walking, and this read hands it a fresh guard: unreachable.
+					/* v8 ignore next */
 					return value;
-					/* v8 ignore stop */
 				};
 
 				/**
@@ -6228,8 +6277,9 @@ export function TrapsLayer(Base) {
 				// Register this wrapper instance as genuine so permission enforcement can distinguish a real
 				// caller identity (`ctx.currentWrapper`) from a forged object and fail closed on the latter.
 				WeakSetMethods.add(trustedRootOwn.genuineWrappers, wrapper);
-				// Indexed by its file, so code running from that file elsewhere is known to be this leaf's (#597).
-				registerLeafFile(wrapper);
+				// Indexed by its file, so code running from that file elsewhere is known to be this leaf's (#597). A node standing
+				// for what a getter answered is not (see answerNode in values).
+				if (wrapper.____slothletInternal.unindexed !== true) registerLeafFile(wrapper);
 				return wrapper.____slothletInternal.proxy;
 			}
 		}

@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-21T00:09:21-08:00 (1797840561)
+ *	@Last modified time: 2026-12-22T08:17:44-08:00 (1797956264)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -298,7 +298,7 @@ function heldMember(wrapper, key) {
 }
 
 /**
- * Give a node the member another node holds: the accessor itself when it holds one, as a data member otherwise.
+ * Give a node the member another node holds: an adopted accessor is re-adopted onto the target, any other accessor is copied as it is, and a data member is carried as data.
  * @param {object} target - The node to give it to.
  * @param {object} source - The node that holds it.
  * @param {string} key - The member's name.
@@ -310,13 +310,9 @@ function heldMember(wrapper, key) {
 function carryMember(target, source, key) {
 	const descriptor = Objects.getOwnPropertyDescriptor(source, key);
 	if (descriptor !== undefined && !("value" in descriptor)) {
-		Objects.defineProperty(target, key, {
-			__proto__: null,
-			get: descriptor.get,
-			set: descriptor.set,
-			enumerable: true,
-			configurable: true
-		});
+		// An accessor a module's own getter was adopted as runs on the node that now holds it, so what it reads is read
+		// under that node's rules; any other accessor is copied as it is. Neither runs the getter here (#2131, #1469).
+		unifiedWrapperOwn.UnifiedWrapper._copyMember(source, target, key);
 		return;
 	}
 	Objects.defineProperty(target, key, {
@@ -2594,7 +2590,13 @@ export class ApiManager extends ComponentBase {
 				const child = descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
 				delete existingWrapper[key];
 				const childWrapper = child === undefined ? null : resolveWrapper(child);
-				if (childWrapper !== null && !SetMethods.has(keptShadows, childWrapper)) releaseReplacedSubtree(child, keptShadows);
+				// A child the incoming module holds at the same key as the same node is re-installed by the copy below,
+				// never displaced: the replace can run twice over one mount (the add, then the replay of its own queue),
+				// and the second pass would otherwise release the records of the live nodes it re-installs (#1469).
+				const nextDescriptor = childWrapper === null ? undefined : Objects.getOwnPropertyDescriptor(nextWrapper, key);
+				const nextChild = nextDescriptor !== undefined && "value" in nextDescriptor ? nextDescriptor.value : undefined;
+				if (childWrapper !== null && childWrapper !== resolveWrapper(nextChild) && !SetMethods.has(keptShadows, childWrapper))
+					releaseReplacedSubtree(child, keptShadows);
 			}
 			// The file index's dead references go with them (#1041): a module reload that never swept them grew the
 			// index by the nodes it replaced, the way a full reload would have before its own sweep.
@@ -2614,9 +2616,15 @@ export class ApiManager extends ComponentBase {
 				// _recordReplaceShadows kept for a later restore stays as it is, records included.
 				const displacedDescriptor = Objects.getOwnPropertyDescriptor(existingWrapper, key);
 				const displaced = displacedDescriptor !== undefined && "value" in displacedDescriptor ? displacedDescriptor.value : undefined;
+				// Undefined for an accessor member, so the release step below runs on purpose for it.
+				const childValue = heldMember(nextWrapper, key);
 				carryMember(existingWrapper, nextWrapper, key);
 				const displacedWrapper = displaced === undefined ? null : resolveWrapper(displaced);
-				if (displacedWrapper !== null && !SetMethods.has(keptShadows, displacedWrapper)) releaseReplacedSubtree(displaced, keptShadows);
+				// The copy that re-installs the node it found at the key displaces nothing: the replace can run twice over
+				// one mount (the add, then the replay of its own queue), and the second pass would otherwise release the
+				// records of the live nodes it re-installs (#1469).
+				if (displacedWrapper !== null && displacedWrapper !== resolveWrapper(childValue) && !SetMethods.has(keptShadows, displacedWrapper))
+					releaseReplacedSubtree(displaced, keptShadows);
 			}
 		} else if (collisionMode === "merge") {
 			// A plain namespace takes the function the incoming module supplies (#533); one that already
@@ -4831,11 +4839,27 @@ export class ApiManager extends ComponentBase {
 								const k = ofList[ofIndex];
 								if (k !== lastPart) hoisted[k] = apiToMerge[k];
 							}
-							// Spread the duplicate namespace's own keys (the wrapper's child cache or plain keys)
+							// Spread the duplicate namespace's own keys (the wrapper's child cache or plain keys). A module's accessor is
+							// carried as the accessor it is, never run and kept as what it answered, as a fresh import runs no getter
+							// (#1469).
 							for (let ofIndex = 0, ofList = dupChildKeys; ofIndex < ofList.length; ofIndex++) {
 								const k = ofList[ofIndex];
 								// isDirectChild is true only when dupWrapper exists (its apiPath matched), so the dupValue[k] arm is unreachable.
-								hoisted[k] = dupWrapper ? dupWrapper[k] : /* v8 ignore next */ dupValue[k];
+								/* v8 ignore next */
+								if (!dupWrapper) {
+									hoisted[k] = dupValue[k];
+									continue;
+								}
+								const held = Reflect.getOwnPropertyDescriptor(dupWrapper, k);
+								if (held !== undefined && !("value" in held)) {
+									const own =
+										dupImpl !== null && (typeof dupImpl === "object" || typeof dupImpl === "function")
+											? Reflect.getOwnPropertyDescriptor(dupImpl, k)
+											: undefined;
+									if (own !== undefined && !("value" in own)) Reflect.defineProperty(hoisted, k, own);
+									continue;
+								}
+								hoisted[k] = dupWrapper[k];
 							}
 							apiToMerge = hoisted;
 						}
@@ -6715,6 +6739,9 @@ export class ApiManager extends ComponentBase {
 		// The reload starts a new generation for this module's loads: they are told apart from the loads this build
 		// makes, by the count this bump starts (#1041).
 		this.slothlet[GENERATION_EPOCH] = (this.slothlet[GENERATION_EPOCH] ?? 0) + 1;
+		// The reload replaces the module's own registrations: what its getters ran, or what a caller was told about
+		// its unread getters, holds no more (#1606).
+		this.slothlet.handlers.ownership?.noteModuleLoad?.(moduleID);
 		const cacheManager = this.slothlet.handlers.apiCacheManager;
 		if (!cacheManager) {
 			throw new this.SlothletError("CACHE_MANAGER_NOT_AVAILABLE", {
@@ -7691,7 +7718,11 @@ export class ApiManager extends ComponentBase {
 			const withoutSetAside = {};
 			for (let ofIndex = 0, ofList = Objects.keys(implForReload); ofIndex < ofList.length; ofIndex++) {
 				const k = ofList[ofIndex];
-				if (!MapMethods.has(split.foreign, k) && !MapMethods.has(split.shared, k)) withoutSetAside[k] = implForReload[k];
+				if (MapMethods.has(split.foreign, k) || MapMethods.has(split.shared, k)) continue;
+				// An accessor is carried as the module holds it, never run (#1469).
+				const held = Reflect.getOwnPropertyDescriptor(implForReload, k);
+				if (!("value" in held)) Reflect.defineProperty(withoutSetAside, k, held);
+				else withoutSetAside[k] = held.value;
 			}
 			implForReload = withoutSetAside;
 		}
@@ -7706,7 +7737,10 @@ export class ApiManager extends ComponentBase {
 		if (implForReload && typeof implForReload === "object") {
 			for (let ofIndex = 0, ofList = Objects.keys(implForReload); ofIndex < ofList.length; ofIndex++) {
 				const key = ofList[ofIndex];
-				const val = implForReload[key];
+				// A member the module holds through an accessor is no rebuilt child: it is left for the adoption, unread (#1469).
+				const held = Reflect.getOwnPropertyDescriptor(implForReload, key);
+				if (!("value" in held)) continue;
+				const val = held.value;
 				if (resolveWrapper(val) !== null) {
 					const childWrapper = resolveWrapper(val);
 					if (childWrapper.____slothletInternal.state.materialized) {
@@ -8383,20 +8417,42 @@ export class ApiManager extends ComponentBase {
 						const dupValue = implForReload[lastEndpointPart];
 						const dupWrapperForDedup = resolveWrapper(dupValue);
 						if (dupWrapperForDedup) {
-							const hoisted = {};
-							for (let ofIndex = 0, ofList = Objects.keys(implForReload); ofIndex < ofList.length; ofIndex++) {
-								const k = ofList[ofIndex];
-								if (k !== lastEndpointPart) hoisted[k] = implForReload[k];
+							// The duplicate's value as its build holds it: a module's accessor is carried as the accessor it is, never
+							// run and kept as what it answered, so the getter runs again on each read after the reload as it did
+							// before it (#1469).
+							const dupImpl = unifiedWrapperOwn.UnifiedWrapper._extractFullImpl(dupWrapperForDedup);
+							const dupHasSiblings = ArrayMethods.some(Objects.keys(implForReload), (k) => k !== lastEndpointPart);
+							if (!dupHasSiblings && dupImpl !== null && typeof dupImpl === "object") {
+								// Alone at the mount, the duplicate is the whole mount, as the initial add uses it: the node rebuilt
+								// from it fronts the module's own object (#746), so what the module's code puts in its export later
+								// is what the node answers.
+								implForReload = dupImpl;
+							} else {
+								const hoisted = {};
+								for (let ofIndex = 0, ofList = Objects.keys(implForReload); ofIndex < ofList.length; ofIndex++) {
+									const k = ofList[ofIndex];
+									if (k !== lastEndpointPart) hoisted[k] = implForReload[k];
+								}
+								for (
+									let ofIndex = 0, ofList = filterList(Objects.keys(dupWrapperForDedup), (k) => !isFrameworkReservedKey(k));
+									ofIndex < ofList.length;
+									ofIndex++
+								) {
+									const k = ofList[ofIndex];
+									const held = Reflect.getOwnPropertyDescriptor(dupWrapperForDedup, k);
+									if (held !== undefined && !("value" in held)) {
+										// An accessor is carried as the module holds it, not read.
+										const own =
+											dupImpl !== null && (typeof dupImpl === "object" || typeof dupImpl === "function")
+												? Reflect.getOwnPropertyDescriptor(dupImpl, k)
+												: undefined;
+										if (own !== undefined && !("value" in own)) Reflect.defineProperty(hoisted, k, own);
+										continue;
+									}
+									hoisted[k] = dupWrapperForDedup[k];
+								}
+								implForReload = hoisted;
 							}
-							for (
-								let ofIndex = 0, ofList = filterList(Objects.keys(dupWrapperForDedup), (k) => !isFrameworkReservedKey(k));
-								ofIndex < ofList.length;
-								ofIndex++
-							) {
-								const k = ofList[ofIndex];
-								hoisted[k] = dupWrapperForDedup[k];
-							}
-							implForReload = hoisted;
 						}
 					}
 				}

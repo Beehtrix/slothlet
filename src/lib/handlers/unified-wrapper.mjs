@@ -1193,7 +1193,10 @@ function followPosition(internal, parent, key, byIndex) {
 	// An element the array holds no descriptor for at its index (a proxy's get trap supplied it) keeps the index it was
 	// read at once nothing else holds it. Recorded now, from what the array holds, not rediscovered by proxy detection.
 	const parentArray = parent.____slothletInternal.impl;
-	const isVirtual = byIndex && Arrays.isArray(parentArray) && elementAt(parentArray, key) !== internal.sourceValue;
+	// A module's own Proxy over an array answers each element through its traps: resolving a path runs none of its code, so
+	// an element read from one keeps the index it was read at, as one it supplied from a trap does (#1469).
+	const proxied = byIndex && Arrays.isArray(parentArray) && util.types.isProxy(layerUnderlying(parentArray));
+	const isVirtual = byIndex && !proxied && Arrays.isArray(parentArray) && elementAt(parentArray, key) !== internal.sourceValue;
 	Objects.defineProperty(internal, "apiPath", {
 		__proto__: null,
 		configurable: true,
@@ -1201,6 +1204,7 @@ function followPosition(internal, parent, key, byIndex) {
 		get() {
 			const base = parent.____slothletInternal.apiPath;
 			if (!byIndex) return `${base}.${typeof key === "symbol" ? String(key) : key}`;
+			if (proxied) return `${base}.${index}`;
 			const array = parent.____slothletInternal.impl;
 			// The array is read through its own descriptors, so resolving a path never runs the array's code:
 			// not an `indexOf` it holds, nor an element's getter (#603 review). An element held through a getter
@@ -1418,6 +1422,8 @@ class UnifiedWrapper extends TrapsLayer(
 	 * @param {{parent: object, key: PropertyKey, byIndex: boolean, sourceValue: *}|null} [options.__position=null] - Internal:
 	 *   set by ___createChildWrapper for a child whose path follows an array position; applied before the constructor
 	 *   adopts members, so the child's own members are built under the position-following path too.
+	 * @param {boolean} [options.__unindexed=false] - Internal: the node stands for what a getter answered, or lies below
+	 *   one, so it is not indexed at its file nor recorded as its function's node.
 	 *
 	 * @description
 	 * Creates a unified wrapper instance for a specific API path. Extends ComponentBase
@@ -1461,6 +1467,9 @@ class UnifiedWrapper extends TrapsLayer(
 			// `{ parent, key, byIndex, sourceValue }`, applied before the constructor adopts members, so the
 			// child's own members are built under the position-following path too.
 			__position = null,
+			// Set by ___createChildWrapper for a node standing for what a getter answered, and every node below one: the node
+			// is not indexed at its file nor recorded as its function's node (see answerNode in unified-wrapper/values).
+			__unindexed = false,
 			// `{ value }` for a node built from a file whose module value is `null` or `undefined` (#792): a read of
 			// the node answers that value (see holdsNullish). initialImpl alone cannot say which it was.
 			nullishDefault = null
@@ -1484,6 +1493,7 @@ class UnifiedWrapper extends TrapsLayer(
 		internal.id = StringMethods.substr(NumberMethods.toString(Math.random(), 36), 2, 9); // Unique ID for debugging
 		internal.mode = mode;
 		internal.apiPath = apiPath;
+		if (__unindexed) internal.unindexed = true;
 		if (__position) {
 			internal.sourceValue = __position.sourceValue;
 			followPosition(internal, __position.parent, __position.key, __position.byIndex);

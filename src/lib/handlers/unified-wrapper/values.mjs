@@ -1345,6 +1345,320 @@ function isPrivateFunctionMember(wrapper, prop, value) {
 }
 
 /**
+ * The nodes made for what the getters of a node answered (#1469), by the node, then the member, then the object or
+ * function the getter answered: the same answer read at the same member is the same node every time.
+ * @type {WeakMap<object, Map<string, WeakMap<object, object|null>>>}
+ * @private
+ */
+const ANSWER_NODES = new WeakMap();
+
+/**
+ * The last node made for what each getter of a node answered (#1469), with the getter it was made for, by the node and
+ * the member: what {@link isDataMemberAt} decides a path that holds an accessor by, while the node holds that getter.
+ * @type {WeakMap<object, Map<string, {getter: Function, node: object}>>}
+ * @private
+ */
+const ANSWER_RECORDS = new WeakMap();
+
+/**
+ * The getter a member of a node answers through: the one the wrapper adopted (its own descriptor holds it), or one its
+ * impl holds or inherits that adoption did not put on the wrapper. Found by descriptors alone, so no code of the
+ * module's runs to find it (#597). A member a module's own Proxy answers has none: the Proxy answers it.
+ * @param {object} wrapper - The node's wrapper.
+ * @param {string|symbol} prop - The member's key.
+ * @returns {Function|null} The getter, or null when the member answers through none.
+ * @private
+ */
+function accessorGetterOf(wrapper, prop) {
+	const own = Reflect.getOwnPropertyDescriptor(wrapper, prop);
+	if (own && typeof own.get === "function") return own.get;
+	if (typeof wrapper.___implAccessor !== "function") return null;
+	const accessor = wrapper.___implAccessor(prop);
+	return typeof accessor?.descriptor?.get === "function" ? accessor.descriptor.get : null;
+}
+
+/**
+ * The node standing for an object or function a getter of a node answered (#1469): what the same value stored at the
+ * getter's path would be, a node at that path, so every read, call, write and listing through it is decided by the
+ * machinery that decides a data member's, for the module that read it. It is made live over the value (a change made
+ * through it is a change to the object the getter answers, which the getter's next read answers), emits no event and
+ * registers no owner: the member is the getter's module's as the getter is.
+ * @param {object} wrapper - The wrapper of the node the getter belongs to.
+ * @param {string} prop - The member the getter answered.
+ * @param {object|Function} raw - What the getter answered.
+ * @returns {object|null} The node, or null for a value no node stands for (a built-in data object, an error).
+ * @private
+ *
+ * @example
+ * // ns.mjs: export default { d: { s: "value" }, get n() { return held; } }
+ * answerNode(nsWrapper, "n", held); // a node at ns.n over held, as nsWrapper's child at ns.d is over its object
+ */
+function answerNode(wrapper, prop, raw) {
+	const node = heldAnswerNode(wrapper, prop, raw);
+	if (node !== null) noteAnswerNode(wrapper, prop, node);
+	return node;
+}
+
+/**
+ * The node standing for an object or function at a member of a node (see {@link answerNode}), made once per node, member
+ * and object, without recording it as what the member answers now: a node kept from before the member moved on to
+ * another object finds the node standing for its own object here (see {@link ownObjectNode}).
+ * @param {object} wrapper - The wrapper of the node the member belongs to.
+ * @param {string} prop - The member.
+ * @param {object|Function} raw - The object or function.
+ * @returns {object|null} The node, or null for a value no node stands for.
+ * @private
+ */
+function heldAnswerNode(wrapper, prop, raw) {
+	let byMember = WeakMapMethods.get(ANSWER_NODES, wrapper);
+	if (byMember === undefined) {
+		byMember = new Map();
+		WeakMapMethods.set(ANSWER_NODES, wrapper, byMember);
+	}
+	let byValue = MapMethods.get(byMember, prop);
+	if (byValue === undefined) {
+		byValue = new WeakMap();
+		MapMethods.set(byMember, prop, byValue);
+	}
+	let node = WeakMapMethods.get(byValue, raw);
+	if (node === undefined) {
+		const slothlet = wrapper.____slothlet;
+		// A node standing for what a getter answered is no new member: it emits no event and registers no owner. It is not
+		// indexed at its file, nor is any node made below it: a getter that answers a new object on each read makes a node on
+		// each read, and the index's reference to each would hold every one of them until the code reading them returns.
+		// Code running from the file is the module's, found through the nodes its build indexed.
+		slothlet.____quietBuild = (slothlet.____quietBuild ?? 0) + 1;
+		slothlet.____unindexedBuild = (slothlet.____unindexedBuild ?? 0) + 1;
+		try {
+			// A wrap-on-set subtree stays lazy below the answer as below any other member (#329).
+			node = wrapper.___createChildWrapper(prop, raw, null, wrapper.____slothletInternal.deferChildAdopt);
+		} finally {
+			slothlet.____quietBuild -= 1;
+			slothlet.____unindexedBuild -= 1;
+		}
+		if (node === undefined || node === null || resolveWrapper(node) === null) node = null;
+		else {
+			const held = resolveWrapper(node);
+			// The member it stands at, for a read made through it once the member holds another object (see ownObjectSite).
+			held.____slothletInternal.answerOf = prop;
+			adoptAnswerMembers(held, raw);
+		}
+		WeakMapMethods.set(byValue, raw, node);
+	}
+	return node;
+}
+
+/**
+ * Where a node stands for its own object, when a read made through it in a tree other than its own must find that object
+ * rather than whatever the node's path holds there (#1469): a node made for what a getter answered, any node below one,
+ * and a data member's node whose object the module has since replaced in its export. Plain JavaScript reads the object a
+ * reference holds, whatever the property it was read from holds now. Decided from descriptions alone: no getter runs.
+ * @param {object} wrapper - The node's wrapper.
+ * @returns {{parent: object, prop: string, raw: object|Function}|null} The node above it, the member it stands at and
+ *   its object, or null for a node that answers for its path (one a reload re-pointed, one removed, an element that
+ *   follows its position, one whose object its path still holds).
+ * @private
+ */
+function ownObjectSite(wrapper) {
+	const internal = wrapper.____slothletInternal;
+	if (internal.repointed === true || internal.invalid === true || internal.removed === true || internal.followsPosition === true)
+		return null;
+	const raw = internal.sourceValue !== undefined ? internal.sourceValue : internal.impl;
+	if (raw === null || (typeof raw !== "object" && typeof raw !== "function")) return null;
+	const path = internal.apiPath;
+	if (typeof path !== "string" || !StringMethods.includes(path, ".")) return null;
+	const segments = splitText(path, ".");
+	const prop = segments[segments.length - 1];
+	if (internal.unindexed === true) {
+		const parent = internal.parentNode;
+		return parent === undefined || parent === null ? null : { parent, prop, raw };
+	}
+	// A data member's node: its object is still what the module's object holds at the member, or it is no longer.
+	const parent = nodeAtPath(wrapper.____slothlet, ArrayMethods.join(copyList(segments, 0, -1), "."));
+	if (parent === null || parent === wrapper) return null;
+	const impl = parent.____slothletInternal.impl;
+	const holder =
+		moduleObjectOf(parent) ??
+		(impl !== null && typeof impl === "object" && !util.types.isProxy(impl) && !isTerminalData(impl) ? impl : null);
+	if (holder === null) return null;
+	const held = Reflect.getOwnPropertyDescriptor(holder, prop);
+	if (held === undefined || !("value" in held) || held.value === raw) return null;
+	return { parent, prop, raw };
+}
+
+/**
+ * The node standing for an object at a member of a node, for a node kept from before the member moved on to another
+ * object (see {@link ownObjectSite}): the node the member holds when it still holds that object, or the node made for the
+ * object there (see {@link heldAnswerNode}), never recorded as what the member answers. No getter runs.
+ * @param {object} parent - The wrapper of the node the member belongs to, in the tree reading it.
+ * @param {string} prop - The member.
+ * @param {object|Function} raw - The object.
+ * @returns {object|null} The node, or null for a value no node stands for.
+ * @private
+ */
+function ownObjectNode(parent, prop, raw) {
+	const held = Reflect.getOwnPropertyDescriptor(parent, prop);
+	if (held !== undefined && "value" in held) {
+		const child = resolveWrapper(held.value);
+		if (child !== null) {
+			const childInternal = child.____slothletInternal;
+			if ((childInternal.sourceValue !== undefined ? childInternal.sourceValue : childInternal.impl) === raw) return held.value;
+		}
+	}
+	return heldAnswerNode(parent, prop, raw);
+}
+
+/**
+ * Give the node made for a getter's answer a node for each object or function member the answer holds of its own, as a
+ * data member's node holds them once it is built: an instance of a class has its members made when they are first read,
+ * so the node made for a getter's answer would list and decide them as members no node stands for yet. Each is made as
+ * its first read makes it, from the description alone, so no code of the module's runs.
+ * @param {object} held - The node's wrapper.
+ * @param {object|Function} raw - What the getter answered.
+ * @returns {void}
+ * @private
+ */
+function adoptAnswerMembers(held, raw) {
+	if (util.types.isProxy(raw) || !isClassInstance(raw)) return;
+	for (let index = 0, keys = Reflect.ownKeys(raw); index < keys.length; index++) {
+		const key = keys[index];
+		if (typeof key !== "string" || hasOwn(held, key)) continue;
+		const described = Reflect.getOwnPropertyDescriptor(raw, key);
+		if (described === undefined || !("value" in described) || !described.enumerable) continue;
+		const value = described.value;
+		if (value === null || (typeof value !== "object" && typeof value !== "function") || isTerminalData(value) || util.types.isProxy(value))
+			continue;
+		const child = held.___createChildWrapper(key, value, null, held.____slothletInternal.deferChildAdopt);
+		if (child === null || child === undefined || resolveWrapper(child) === null) continue;
+		Reflect.defineProperty(held, key, { __proto__: null, value: child, writable: false, enumerable: true, configurable: true });
+	}
+}
+
+/**
+ * Record the node made for what a getter of a node answered (see {@link ANSWER_RECORDS}), with the getter it answered
+ * through: wherever the node was made, the path below the getter is then decided by it (see {@link isAnswerDataMemberAt}).
+ * @param {object} wrapper - The wrapper of the node the getter belongs to.
+ * @param {string|symbol} prop - The member the getter answered.
+ * @param {object} node - The node made for the answer.
+ * @returns {void}
+ * @private
+ */
+function noteAnswerNode(wrapper, prop, node) {
+	const getter = accessorGetterOf(wrapper, prop);
+	const held = resolveWrapper(node);
+	if (getter === null || held === null) return;
+	// What the getter answered is recorded (#1606): decisions made about the unread getters of the module it belongs
+	// to hold no more, and the next one is made again from the getters as they now stand. The node keeps the
+	// module's ownership generation it was noted in: a reload keeps the node and replaces the code, and the answer
+	// the getter holds now is another's (see recordWithoutStanding).
+	const permissionManager = wrapper.____slothlet?.handlers?.permissionManager;
+	if (permissionManager?.unreadModuleGeneration !== undefined && typeof wrapper.____slothletInternal?.moduleID === "string")
+		held.____slothletInternal.unreadGeneration = permissionManager.unreadModuleGeneration(wrapper.____slothletInternal.moduleID);
+	wrapper.____slothlet?.handlers?.permissionManager?.unreadGettersAnswered?.(wrapper.____slothletInternal?.moduleID);
+	let records = WeakMapMethods.get(ANSWER_RECORDS, wrapper);
+	if (records === undefined) {
+		records = new Map();
+		WeakMapMethods.set(ANSWER_RECORDS, wrapper, records);
+	}
+	MapMethods.set(records, prop, { getter, node: held });
+}
+
+/**
+ * Forget the node recorded for what a getter of a node last answered (see {@link noteAnswerNode}): the getter answered
+ * something no node stands for (a primitive, a built-in data object, an error), so the path below it holds no object of
+ * the module's data any more, as the same value stored as data would hold none.
+ * @param {object} wrapper - The wrapper of the node the getter belongs to.
+ * @param {string|symbol} prop - The member the getter answered.
+ * @returns {void}
+ * @private
+ */
+function forgetAnswerNode(wrapper, prop) {
+	const records = WeakMapMethods.get(ANSWER_RECORDS, wrapper);
+	if (records !== undefined) MapMethods.delete(records, prop);
+}
+
+/**
+ * Whether the member at a path is an object member of a module's data by what a getter on the way to it last answered
+ * (#1469): the path is walked as {@link nodeAtPath} walks it, and a member held as an accessor is passed through the node
+ * made for its getter's last answer (see {@link answerNode}), so the node found is the one standing at the path below
+ * the getter, as a data member's node stands below its own. Decided from the live members: once a node on the way holds
+ * another getter there, or none (a reload, a removal, a node standing at the path), the answer no longer decides it.
+ * @param {object} slothlet - The instance.
+ * @param {string[]} segments - The path's segments.
+ * @returns {boolean} Whether it is.
+ * @private
+ */
+function isAnswerDataMemberAt(slothlet, segments) {
+	let current = nodeAtPath(slothlet, segments[0]);
+	let passed = false;
+	for (let index = 1; index < segments.length && current !== null; index++) {
+		const prop = segments[index];
+		const described = Reflect.getOwnPropertyDescriptor(current, prop);
+		if (described !== undefined && "value" in described) {
+			current = resolveWrapper(described.value);
+			continue;
+		}
+		const record = MapMethods.get(WeakMapMethods.get(ANSWER_RECORDS, current) ?? NO_ANSWER_RECORDS, prop);
+		if (record !== undefined && record.getter === accessorGetterOf(current, prop)) {
+			current = record.node;
+			passed = true;
+			continue;
+		}
+		// The last member, below a getter's answer, that its node has made no node for yet (an instance's members are made
+		// when read) is decided by what the object holds there, by its description: no code of the module's runs.
+		if (!passed || described !== undefined || index !== segments.length - 1) return false;
+		const impl = current.____slothletInternal.impl;
+		if (impl === null || (typeof impl !== "object" && typeof impl !== "function") || util.types.isProxy(impl)) return false;
+		const held = Reflect.getOwnPropertyDescriptor(impl, prop);
+		return held !== undefined && "value" in held && held.value !== null && typeof held.value === "object" && !isTerminalData(held.value);
+	}
+	if (!passed || current === null) return false;
+	// Below a getter's answer every object is a member of an object the module answered, as a data member's are of the
+	// object it exports: what the node holds decides it, as it does for a data member's node.
+	const internal = current.____slothletInternal;
+	return !internal.isCallable && internal.impl !== null && typeof internal.impl === "object" && !isTerminalData(internal.impl);
+}
+
+/** The empty table {@link isAnswerDataMemberAt} reads for a node no getter of which answered a node. @type {Map<string, object>} @private */
+const NO_ANSWER_RECORDS = new Map();
+
+/**
+ * The nodes standing for what the getters of a node last answered (see {@link noteAnswerNode}), with every node made
+ * below them and for what their own getters last answered: the nodes no file index holds (see answerNode), for a run's
+ * checkpoint of the node's file to save with the nodes the file's build made.
+ * @param {object} wrapper - The node's wrapper.
+ * @param {Set<object>} [found=new Set()] - The nodes found so far, added to: each is listed once, however many of the nodes
+ *   asked about lead to it.
+ * @returns {Set<object>} Their wrappers.
+ * @private
+ */
+function answerNodesBelow(wrapper, found = new Set()) {
+	// Walked with a list of the nodes still to visit, so a long chain of answers runs in a loop, not a call per node.
+	const pending = [wrapper];
+	while (pending.length !== 0) {
+		const current = ArrayMethods.pop(pending);
+		const records = WeakMapMethods.get(ANSWER_RECORDS, current);
+		if (records !== undefined) {
+			for (let index = 0, entries = mapEntriesToArray(records); index < entries.length; index++) {
+				const node = entries[index][1].node;
+				if (SetMethods.has(found, node)) continue;
+				SetMethods.add(found, node);
+				listPush(pending, node);
+			}
+		}
+		if (current.____slothletInternal.unindexed !== true) continue;
+		for (let index = 0, keys = Reflect.ownKeys(current); index < keys.length; index++) {
+			const described = Reflect.getOwnPropertyDescriptor(current, keys[index]);
+			const child = described !== undefined && "value" in described ? resolveWrapper(described.value) : null;
+			if (child === null || child.____slothletInternal.unindexed !== true || SetMethods.has(found, child)) continue;
+			SetMethods.add(found, child);
+			listPush(pending, child);
+		}
+	}
+	return found;
+}
+
+/**
  * Whether the path is an object member of a module's data: the node standing there is one (see {@link isDataMemberNode}),
  * or it lies beneath an object the host assigned to the api after it was built, whatever flags its own construction
  * left on it, or no node stands there yet (a member of assigned data is built when it is first read).
@@ -1356,6 +1670,8 @@ function isPrivateFunctionMember(wrapper, prop, value) {
 function isDataMemberAt(slothlet, apiPath) {
 	const node = nodeAtPath(slothlet, apiPath);
 	if (isDataMemberNode(node)) return true;
+	// An object a getter answers at the path is the data a node there would hold (#1469).
+	if (node === null && isAnswerDataMemberAt(slothlet, splitText(String(apiPath), "."))) return true;
 	if (node !== null) {
 		const held = node.____slothletInternal;
 		if (held.isCallable || held.impl === null || typeof held.impl !== "object" || isTerminalData(held.impl)) return false;
@@ -3795,6 +4111,13 @@ export function ValuesLayer(Base) {
 					NODE_VALUE_OFS,
 					frontedDataMember,
 					dataReadOptions,
+					answerNode,
+					ownObjectSite,
+					ownObjectNode,
+					noteAnswerNode,
+					forgetAnswerNode,
+					answerNodesBelow,
+					accessorGetterOf,
 					ASSIGNED_DATA,
 					valueHoldsName,
 					ownsPrototype,

@@ -167,6 +167,12 @@ let trustedRootOwn,
 	viewAccessor,
 	unwrapSelfView,
 	FRAMEWORK_SERIALIZERS,
+	answerNode,
+	accessorGetterOf,
+	forgetAnswerNode,
+	answerNodesBelow,
+	isTerminalData,
+	madeOriginal,
 	selfView,
 	builtinBehind,
 	selfDataView,
@@ -1195,6 +1201,22 @@ function outsideViewTrap(fn, a, b, c, d, e, f) {
 	}
 }
 treeBorrow.outside = outsideViewTrap;
+
+/**
+ * Ask something of a node without using up the pass a run's view set for the call it is making ({@link VIEW_PASS}): the
+ * pass is for the trap that makes the call, and a check made before it leaves it as it was.
+ * @param {function(): *} ask - The question.
+ * @returns {*} Its answer.
+ * @private
+ */
+treeBorrow.keepingPass = (ask) => {
+	const pass = VIEW_PASS;
+	try {
+		return ask();
+	} finally {
+		VIEW_PASS = pass;
+	}
+};
 
 // The host's `api` root read of a key the run borrows is the run's view of it.
 treeBorrow.startHost = (slothlet, key) => (hostOnInstance(slothlet, rootGate(slothlet)) ? borrowStart(slothlet, key, true) : undefined);
@@ -5411,6 +5433,11 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const value = got === thisArg ? receiver : got;
 			const gate = typeof prop === "string" ? nodeWrapperOf(real) : null;
 			if (gate) enforceRead(gate, prop, value);
+			// What an accessor up the chain answered is handed out as a getter's answer is (#1469).
+			if (gate && value !== null && (typeof value === "object" || typeof value === "function") && got !== thisArg) {
+				const node = answerNodeView(gate, prop, value);
+				if (node !== undefined) return node;
+			}
 			// A getter that answers its own receiver hands back the receiver, as plain JS does, never this run's view of it: a run
 			// opened in this one reads through this view with the instance as the receiver, and answers its own view for it.
 			if (got === thisArg && value !== null && typeof value === "object" && !isApiNode(value)) return value;
@@ -5425,6 +5452,55 @@ function makeRunSelf(slothlet, parentSelf, record) {
 		const unloadedLazyNode = (value) => {
 			const wrapper = nodeWrapperOf(unwrapSelfView(value));
 			return wrapper !== null && wrapper.____slothletInternal.mode === "lazy" && wrapper.____slothletInternal.state?.materialized === false;
+		};
+		/**
+		 * What a read of a getter of the node hands the run (#1469): its answer, as the same value stored at the member
+		 * would be handed. A terminal answer is gated as data at the member's path; an object, array or function is
+		 * handed out as the node standing for it at that path (see answerNode in values), read through the run's view
+		 * of it as a data member's node is, so the read of the getter itself is never refused for what it returns. The
+		 * host is handed the answer as the run hands it out.
+		 * @param {object|null} gate - The node's wrapper, or null when the view stands for none.
+		 * @param {string|symbol} prop - The member.
+		 * @param {*} answer - What the getter answered, as the run holds it.
+		 * @returns {*} What the run is handed.
+		 */
+		const getterAnswer = (gate, prop, answer) => {
+			// What the module's code answered reaches the run through the membrane, as the object it hands out: it is read as
+			// the object behind it.
+			const behind = madeOriginal(unwrapSelfView(answer));
+			if (gate) enforceRead(gate, prop, behind);
+			// An answer no node stands for leaves no node deciding the path below the getter.
+			if (gate && (behind === null || (typeof behind !== "object" && typeof behind !== "function") || isTerminalData(behind)))
+				forgetAnswerNode(gate, prop);
+			const node = answerNodeView(gate, prop, answer);
+			return node !== undefined ? node : handOut(prop, getterCopy(prop, answer), local);
+		};
+		/**
+		 * The run's view of the node standing for an object or function a getter of the node answered (#1469), as a data
+		 * member's node is handed to the reader: the node stands for the object behind what the membrane hands out (see
+		 * answerNode in values). Undefined for an answer no node stands for, and for the host, which is handed the answer.
+		 * @param {object|null} gate - The node's wrapper, or null when the view stands for none.
+		 * @param {string|symbol} prop - The member.
+		 * @param {*} answer - What the getter answered.
+		 * @returns {*} The view, or undefined.
+		 */
+		const answerNodeView = (gate, prop, answer) => {
+			const behind = madeOriginal(unwrapSelfView(answer));
+			if (
+				gate === null ||
+				host ||
+				typeof prop !== "string" ||
+				behind === null ||
+				(typeof behind !== "object" && typeof behind !== "function") ||
+				isTerminalData(behind) ||
+				isApiNode(behind) ||
+				WeakMapMethods.has(RUN_OF_VIEW, behind) ||
+				resolveWrapper(behind) !== null ||
+				accessorGetterOf(gate, prop) === null
+			)
+				return undefined;
+			const node = answerNode(gate, prop, behind);
+			return node === null ? undefined : handOut(prop, selfView(node), local);
 		};
 		/**
 		 * Read a member before the run has a tree of its own.
@@ -5581,8 +5657,10 @@ function makeRunSelf(slothlet, parentSelf, record) {
 			const accessor = atInstanceRoot ? null : viewAccessor(real, prop);
 			if (accessor !== null) {
 				const gate = nodeWrapperOf(real);
-				if (gate) enforceRead(gate, prop, undefined);
-				if (typeof accessor.get !== "function") return undefined;
+				if (typeof accessor.get !== "function") {
+					if (gate) enforceRead(gate, prop, undefined);
+					return undefined;
+				}
 				// A getter that answers its own receiver hands back the receiver, as plain JS does (see inheritedRead):
 				// handOut would make this run's view of it, and the reader holds that view already. The answer the
 				// handback wrapped stands for the receiver the getter ran on (see privateCallResult) — its own context
@@ -5590,7 +5668,7 @@ function makeRunSelf(slothlet, parentSelf, record) {
 				// the reader holds that receiver already, so it answers as the receiver whoever's view read it.
 				const got = runViewAccessor(accessor, accessor.get, receiver, []);
 				if (got === receiver || privateCallResult(got, receiver, receiver) === receiver) return receiver;
-				return handOut(prop, getterCopy(prop, got), local);
+				return getterAnswer(gate, prop, got);
 			}
 			// What the instance changed since the run started reads as it was then. The read is made through the node all the
 			// same, so the node's own read gate decides it for the reader, against the rules the run holds.
@@ -5625,20 +5703,19 @@ function makeRunSelf(slothlet, parentSelf, record) {
 					// An accessor the node held then and the instance deleted since runs as it was then. A plain object it
 					// answers is the run's own copy of it (#1143), as one a getter still held answers.
 					const gate = nodeWrapperOf(real);
-					if (gate) enforceRead(gate, prop, undefined);
 					const getter = held.accessor.get;
-					if (typeof getter !== "function") return undefined;
-					return handOut(
+					if (typeof getter !== "function") {
+						if (gate) enforceRead(gate, prop, undefined);
+						return undefined;
+					}
+					return getterAnswer(
+						gate,
 						prop,
-						getterCopy(
-							prop,
-							gate
-								? runViewAccessor({ wrapper: gate }, getter, receiver, [])
-								: slothlet._borrowers !== 0
-									? treeBorrow.outside(Reflect.apply, getter, receiver, [])
-									: Reflect.apply(getter, receiver, [])
-						),
-						local
+						gate
+							? runViewAccessor({ wrapper: gate }, getter, receiver, [])
+							: slothlet._borrowers !== 0
+								? treeBorrow.outside(Reflect.apply, getter, receiver, [])
+								: Reflect.apply(getter, receiver, [])
 					);
 				} else if (!held.live) {
 					const live = throughRunView(() => Reflect.get(real, prop));
@@ -8195,6 +8272,10 @@ export function RunLayer(Base) {
 					unwrapSelfView = methods.views.unwrapSelfView;
 					behindMemberView = methods.views.behindMemberView;
 					FRAMEWORK_SERIALIZERS = methods.views.FRAMEWORK_SERIALIZERS;
+					answerNode = methods.values.answerNode;
+					accessorGetterOf = methods.values.accessorGetterOf;
+					forgetAnswerNode = methods.values.forgetAnswerNode;
+					answerNodesBelow = methods.values.answerNodesBelow;
 					HOST_FRONTS = methods.views.HOST_FRONTS;
 					viewsShared = methods.views.viewsShared;
 					viewsShared.frontTarget = frontTargetNow;
@@ -8203,6 +8284,8 @@ export function RunLayer(Base) {
 					selfDataView = methods.views.dataView;
 					standsForSameValue = methods.views.sameStandingValue;
 					isApiNode = methods.is.apiNode;
+					isTerminalData = methods.is.terminalData;
+					madeOriginal = methods.membrane.madeOriginal;
 					inheritedAtStart = methods.inherited.atStart;
 					holdsOwnMember = methods.holds.ownMember;
 					hasInternalSlots = methods.has.internalSlots;
@@ -8320,6 +8403,12 @@ export function RunLayer(Base) {
 				// which is what the runs open read, and it spares every later call the work of telling whether it runs in one.
 				checkpointOnce(domain, filePath, () => {
 					const nodes = fileNodes(slothlet, filePath);
+					// The nodes standing for what the getters of the file's nodes answered are the file's too: no file index holds
+					// them (see answerNode in values), so they are found through the nodes the file's build made (#1469).
+					const listed = setFrom(nodes);
+					const below = new Set();
+					for (let index = 0, count = nodes.length; index < count; index++) answerNodesBelow(nodes[index], below);
+					for (const node of setValues(below)) if (!SetMethods.has(listed, node)) listPush(nodes, node);
 					for (let index = 0; index < nodes.length; index++) {
 						const node = nodes[index];
 						if (node.____slothlet !== slothlet) continue;

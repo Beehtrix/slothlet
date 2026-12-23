@@ -2851,7 +2851,9 @@ export function WaitingLayer(Base) {
 				dropRefusedChanges(wrapper);
 				for (let ofIndex = 0, ofList = Objects.keys(wrapper); ofIndex < ofList.length; ofIndex++) {
 					const key = ofList[ofIndex];
-					const child = resolveWrapper(wrapper[key]);
+					// A loaded node below is a data member of the wrapper; an accessor adopted from the module is not run to see (#1469).
+					const held = Reflect.getOwnPropertyDescriptor(wrapper, key);
+					const child = held !== undefined && "value" in held ? resolveWrapper(held.value) : null;
 					if (child) child.___retireChanges(seen);
 				}
 			}
