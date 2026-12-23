@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T08:03:16-08:00 (1797955396)
+ *	@Last modified time: 2026-12-23T02:59:14-08:00 (1798023554)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -38,8 +38,12 @@ export * from "./framework-hashes-host.mjs";
 // copies and none of the live ones.
 const loadLanguage = frameworkHashCopies();
 const loadProcesses = loadLanguage.processes;
-const loadFs = loadProcesses === null || loadProcesses === undefined ? null : loadProcesses.getBuiltinModule("node:fs");
-const loadCrypto = loadProcesses === null || loadProcesses === undefined ? null : loadProcesses.getBuiltinModule("node:crypto");
+// What the realm holds is asked for once: a realm with no `process`, or one whose `process` has no `getBuiltinModule`
+// (a Node before it, a host that is not Node), has no built-ins to read the tree with. The member is called with the
+// process as its receiver, through the language's own call taken at load.
+const loadBuiltin = loadProcesses === null || loadProcesses === undefined ? null : loadProcesses.getBuiltinModule;
+const loadFs = typeof loadBuiltin === "function" ? loadLanguage.functionCall(loadBuiltin, loadProcesses, "node:fs") : null;
+const loadCrypto = typeof loadBuiltin === "function" ? loadLanguage.functionCall(loadBuiltin, loadProcesses, "node:crypto") : null;
 const createHash = loadCrypto === null || loadCrypto === undefined ? null : loadCrypto.createHash;
 const readdirSync = loadFs === null || loadFs === undefined ? null : loadFs.readdirSync;
 const readFileSync = loadFs === null || loadFs === undefined ? null : loadFs.readFileSync;
