@@ -3,7 +3,7 @@
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/context/async-listener-emitted-by-package.test.vitest.mjs
  *	@Date: 2026-12-20T11:18:18-08:00 (1797794298)
- *	@Author: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)

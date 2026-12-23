@@ -3,7 +3,7 @@
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/context/async-scope-entry-marks.test.vitest.mjs
  *	@Date: 2026-12-20T11:29:56-08:00 (1797794996)
- *	@Author: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)

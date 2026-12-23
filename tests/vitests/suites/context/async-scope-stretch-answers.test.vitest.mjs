@@ -3,7 +3,7 @@
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/context/async-scope-stretch-answers.test.vitest.mjs
  *	@Date: 2026-12-20T10:40:00-08:00 (1797792000)
- *	@Author: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)

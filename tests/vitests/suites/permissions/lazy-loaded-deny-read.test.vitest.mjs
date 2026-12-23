@@ -3,7 +3,7 @@
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/permissions/lazy-loaded-deny-read.test.vitest.mjs
  *	@Date: 2026-12-18T00:00:00-08:00 (1797580800)
- *	@Author: Shinrai
+ *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
