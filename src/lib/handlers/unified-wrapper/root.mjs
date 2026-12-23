@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T12:52:04-08:00 (1797713524)
+ *	@Last modified time: 2026-12-22T14:56:21-08:00 (1797980181)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -1084,7 +1084,13 @@ function rootDefine(slothlet, target, prop, descriptor) {
 	// What the target holds fixed follows the definition: the root's own `prototype` stays fixed, its writable state kept.
 	if (fixedPrototype)
 		return Reflect.defineProperty(target, prop, rootShellDescriptor({ __proto__: null, ...held, configurable: false }, slothlet, prop));
+	// A definition a full-isolation run with a tree of its own is making is the run tree's: the tree shares the root
+	// proxy and its target with the instance, and the member must not be fixed on the instance's target, where it
+	// would outlive the run and be the instance's (#2041). The run's views report a member they fixed through their
+	// own shells (see `fixOnShell` in run), and the root describes a member of the tree it reads as configurable (see
+	// `getOwnPropertyDescriptor`).
 	if (held.configurable && Reflect.isExtensible(target)) return true;
+	if (slothlet._readsRunTree()) return true;
 	return Reflect.defineProperty(target, prop, rootShellDescriptor(held, slothlet, prop));
 }
 
