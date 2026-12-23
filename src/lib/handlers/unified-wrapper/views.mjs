@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T12:56:56-08:00 (1797973016)
+ *	@Last modified time: 2026-12-22T19:29:49-08:00 (1797996589)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -4651,13 +4651,12 @@ export function ViewsLayer(Base) {
 				}
 				const impl = wrapper.____slothletInternal.impl;
 				// A user proxy answers through its own trap, as a read of the member does (see ___hasOwnSymbolMember).
-				// A node whose symbol member was deleted through it reads none off what it fronts: a run's copy hides
-				// the member in front of the live value, and the delete must keep the copy printing as the plain
-				// object whose hook was deleted prints (#1342). A hook a prototype supplies still answers, as the
-				// plain object's inherited hook does after its own was deleted.
+				// Outside a run's copy the delete removes the hook from the value, so a value read here holds the hook
+				// last written or defined, and none after a delete. A run's copy only hides it, and still prints a hook
+				// the run deleted (#1376).
 				if (impl !== null && (typeof impl === "object" || typeof impl === "function")) {
 					const own = impl[util.inspect.custom];
-					if (typeof own === "function" && !wrapper.____slothletInternal.inspectHookDeleted) return own;
+					if (typeof own === "function") return own;
 				}
 				// A prototype set on the node supplies it too, as the member read answers it.
 				const from = wrapper.___nodeInherits(util.inspect.custom);
