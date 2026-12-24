@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T11:44:11-08:00 (1798055051)
+ *	@Last modified time: 2026-12-23T15:21:12-08:00 (1798068072)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -604,7 +604,7 @@ export class Loader extends ComponentBase {
 	async loadModule(filePath, instanceID, moduleID, cacheBust = null, paths = null) {
 		// An instance that has shut down imports no file: its top level would run on an instance that is gone. A restart or a
 		// reload that brings the instance back loads again (#2351).
-		if (this.slothlet._loadsRefused() === true) throw new SlothletError("INSTANCE_SHUT_DOWN", { operation: ["slothlet", "api", "load"] });
+		if (this.slothlet._loadsRefused() === true) throw this.slothlet._loadRefusal();
 		const entry = {
 			path: toComparablePath(filePath),
 			moduleID: moduleID ?? null,

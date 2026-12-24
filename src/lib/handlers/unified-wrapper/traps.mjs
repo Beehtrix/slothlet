@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T13:50:49-08:00 (1798062649)
+ *	@Last modified time: 2026-12-23T15:21:12-08:00 (1798068072)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -854,10 +854,6 @@ function runAroundPipeline(wrapper, hookManager, arounds, strategy, thisArg, cal
 			try {
 				if (internal.mode === "lazy" && !internal.state.materialized) {
 					await wrapper.___materialize();
-					// An ended instance loads nothing (#2351): the call is refused as it is without the hook.
-					if (!internal.state.materialized && wrapper.____slothlet._loadsRefused() === true) {
-						throw new wrapper.____SlothletError("INSTANCE_SHUT_DOWN", { operation: ["slothlet", "api", "call"] });
-					}
 				}
 				const raw = invokeTarget(coreArgs);
 				// One read of `then` decides the settle (#1341): the function read here is the one the settle goes
@@ -2271,14 +2267,11 @@ export function TrapsLayer(Base) {
 						// `___materialize()` that returns at once and resolve with the node itself — thenable
 						// again, and the await never settles. As eager's removed node answers, an await of a
 						// reference kept before the removal settles with the emptied removed node.
-						//
-						// A node an ended instance will not load is not thenable either (#2351), for the same reason: the load
-						// returns at once, so the await would resolve with the node itself, thenable again, and never settle.
 						if (
 							!holdsWrittenThen() &&
 							!wrapperInternal.invalid &&
 							wrapperInternal.mode === "lazy" &&
-							((!wrapperInternal.state.materialized && (wrapperInternal.state.inFlight || wrapper.____slothlet._loadsRefused() !== true)) ||
+							(!wrapperInternal.state.materialized ||
 								((nodePrimitive(wrapper) !== NO_NODE_PRIMITIVE || wrapper.___holdsNullish()) && !hasOwn(wrapper, "then")))
 						) {
 							// A node that loads as a primitive, or as a file's `null` or `undefined`, resolves with the value, as an
@@ -3292,10 +3285,6 @@ export function TrapsLayer(Base) {
 								// polling promise, since this pipeline may await freely.
 								if (wrapperInternal.mode === "lazy" && !wrapperInternal.state.materialized) {
 									await wrapper.___materialize();
-									// An ended instance loads nothing (#2351): the call is refused as it is without the hook.
-									if (!wrapperInternal.state.materialized && wrapper.____slothlet._loadsRefused() === true) {
-										throw new wrapper.____SlothletError("INSTANCE_SHUT_DOWN", { operation: ["slothlet", "api", "call"] });
-									}
 								}
 
 								const impl = wrapperInternal.impl;
@@ -3431,12 +3420,8 @@ export function TrapsLayer(Base) {
 							ownThen(wrapper.___materialize(), undefined, () => {});
 						}
 
-						// Wait for materialization if in flight (returns Promise). A node an ended instance will not load is answered
-						// here too: the wait settles at once with INSTANCE_SHUT_DOWN, as a call through a stand-in does (#2351).
-						if (
-							wrapperInternal.mode === "lazy" &&
-							(wrapperInternal.state.inFlight || (!wrapperInternal.state.materialized && wrapper.____slothlet._loadsRefused() === true))
-						) {
+						// Wait for materialization if in flight (returns Promise)
+						if (wrapperInternal.mode === "lazy" && wrapperInternal.state.inFlight) {
 							// The call's result is handed on into the promise already returned by one of slothlet's own reactions,
 							// never by `resolve(result)`, whose job the engine runs would read as the caller handling it (#745).
 							const ___waitingCell = { outer: undefined };
@@ -5528,41 +5513,37 @@ export function TrapsLayer(Base) {
 						// ownThen, not the patch: this reaction only re-marks a finished materialization or throws the
 						// framework's own error — no user code, no self/context/caller read; the constructed instance's
 						// awaiter keeps its own pinned reactions on the promise this returns.
-						return ownThen(Promises.resolve(wrapper.____slothletInternal.materializationPromise), () => {
-							if (!wrapper.____slothletInternal.state.materialized) {
-								// Materialization resolved without marking the wrapper as materialized —
-								// a defensive guard against corrupted internal state; unreachable in practice.
-								/* v8 ignore next */
-								throw new wrapper.____slothlet.SlothletError("LAZY_MATERIALIZATION_FAILED", {
-									path: segmentsOf(wrapper.____slothletInternal.apiPath)
+						const made = ownThen(
+							Promises.resolve(wrapper.____slothletInternal.materializationPromise),
+							() => {
+								if (!wrapper.____slothletInternal.state.materialized) {
+									// Materialization resolved without marking the wrapper as materialized —
+									// a defensive guard against corrupted internal state; unreachable in practice.
+									/* v8 ignore next */
+									throw new wrapper.____slothlet.SlothletError("LAZY_MATERIALIZATION_FAILED", {
+										path: segmentsOf(wrapper.____slothletInternal.apiPath)
+									});
+								}
+								const impl = wrapper.____slothletInternal.impl;
+								// newTarget is the proxy itself here (a subclass was refused above): impl stands in for it, so
+								// [[Prototype]] resolves to impl.prototype (the real class prototype) rather than flowing
+								// through the proxy getTrap.
+								if (typeof impl === "function") return Reflect.construct(impl, args, impl);
+								if (impl && typeof impl === "object" && typeof impl.default === "function") {
+									return Reflect.construct(impl.default, args, impl.default);
+								}
+								throw new wrapper.____slothlet.SlothletError("API_PATH_NOT_CALLABLE", {
+									path: segmentsOf(wrapper.____slothletInternal.apiPath),
+									received: typeof impl
 								});
+							},
+							(error) => {
+								// A dropped `new` on an ended instance reports nothing, as a dropped call does (#1132).
+								if (wrapper.____slothlet._isLoadRefusal(error)) ownThen(made, undefined, () => {});
+								throw error;
 							}
-							const impl = wrapper.____slothletInternal.impl;
-							// newTarget is the proxy itself here (a subclass was refused above): impl stands in for it, so
-							// [[Prototype]] resolves to impl.prototype (the real class prototype) rather than flowing
-							// through the proxy getTrap.
-							if (typeof impl === "function") return Reflect.construct(impl, args, impl);
-							if (impl && typeof impl === "object" && typeof impl.default === "function") {
-								return Reflect.construct(impl.default, args, impl.default);
-							}
-							throw new wrapper.____slothlet.SlothletError("API_PATH_NOT_CALLABLE", {
-								path: segmentsOf(wrapper.____slothletInternal.apiPath),
-								received: typeof impl
-							});
-						});
-					}
-
-					// A node an ended instance will not load is refused as its call is (#2351): a rejected promise, marked handled as
-					// the call's is.
-					if (
-						wrapper.____slothletInternal.mode === "lazy" &&
-						!wrapper.____slothletInternal.state.materialized &&
-						wrapper.____slothlet._loadsRefused() === true
-					) {
-						const ended = new wrapper.____slothlet.SlothletError("INSTANCE_SHUT_DOWN", { operation: ["slothlet", "api", "call"] });
-						const refused = Promises.reject(ended);
-						ownThen(refused, undefined, () => {});
-						return refused;
+						);
+						return made;
 					}
 
 					// Eager or already-materialized: construct directly from impl.

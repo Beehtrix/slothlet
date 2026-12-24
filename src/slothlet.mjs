@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T13:50:49-08:00 (1798062649)
+ *	@Last modified time: 2026-12-23T19:59:28-08:00 (1798084768)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -170,7 +170,9 @@ import {
 	StringMethods,
 	Symbol,
 	WeakMap,
-	WeakMapMethods
+	WeakMapMethods,
+	WeakSet,
+	WeakSetMethods
 } from "#helpers/intrinsics";
 import { segmentsOf } from "#helpers/segments";
 import { checkFrameworkScript, sealFrameworkSource } from "#helpers/framework-hashes";
@@ -212,6 +214,12 @@ const {
 	runAsHostWork
 } = framePlacementInternals("slothlet");
 const { getContextManager } = contextInternals("slothlet");
+
+/**
+ * The errors slothlet made for a load an ended instance refused, by identity: a caller's own error is never one.
+ * @type {WeakSet<Error>}
+ */
+const LOAD_REFUSALS = new WeakSet();
 
 /**
  * The TypeScript processor's internal bindings, taken once, the first time an instance's shutdown needs them (the
@@ -1040,7 +1048,7 @@ class Slothlet {
 		this._liveEpoch = 0;
 		// Whether any module has been removed from the instance (see ApiManager#anyCallerGone): raised by a removal, never lowered.
 		this._callerGone = false;
-		// The lazy loads that have started and not ended, whichever node asked for them (see Slothlet#_loadStarted).
+		// The loads that have started and not ended, whichever node or call asked for them (see Slothlet#_loadStarted).
 		this._loadsInFlight = new Set();
 		// The epoch of the tree this set answers from: the live one for the instance, a copy's own for a run's tree.
 		this._treeEpoch = 0;
@@ -4915,6 +4923,8 @@ class Slothlet {
 			this._treeEpoch = this._liveEpoch;
 		} finally {
 			this._restarting = false;
+			// The rebuild failed: the instance stays shut down, and what waited over the restart waits for nothing (#2351).
+			if (this.#ended === true) this.#settleEnded();
 			if (patchToken !== null) releasePatches(patchToken);
 			// The tree swapped in (or kept, on a failure) is final, and code that ran as it was built may have read a
 			// front of it: their cached answers are of the tree as it stood mid-build, so none is kept past the restart
@@ -5021,12 +5031,13 @@ class Slothlet {
 	/**
 	 * Whether the instance starts no load now: it has shut down, and neither a restart nor a reload that brings it back is
 	 * building (a full reload's window, or the build of a runtime that cannot carry the window's mark). A lazy node asks
-	 * before it imports its file, so no file runs on an instance that has ended (#2351).
+	 * before it imports its file, and so does every file import (add(), reload(), the build), so no file runs on an
+	 * instance that has ended (#2351).
 	 * @returns {boolean} True when a load is refused.
 	 * @internal
 	 *
 	 * @example
-	 * if (slothlet._loadsRefused()) return;
+	 * if (slothlet._loadsRefused()) throw slothlet._loadRefusal();
 	 */
 	_loadsRefused() {
 		// Answers false for any receiver that is not the instance itself, as ____ended does.
@@ -5034,9 +5045,36 @@ class Slothlet {
 	}
 
 	/**
-	 * Note a lazy node's load as it starts, so a teardown waits for it (see {@link Slothlet#_drainInFlightLoads}). The
-	 * instance holds the load itself, not the node: a node a reload resets, replaces or removes lets go of the load it
-	 * had, and the file that load imports still runs (#2261).
+	 * The error a refused load fails with. A public call that loads names itself in place of it.
+	 * @returns {SlothletError} A fresh INSTANCE_SHUT_DOWN.
+	 * @internal
+	 *
+	 * @example
+	 * throw slothlet._loadRefusal();
+	 */
+	_loadRefusal() {
+		const refusal = new SlothletError("INSTANCE_SHUT_DOWN", { operation: ["slothlet", "api", "call"] });
+		WeakSetMethods.add(LOAD_REFUSALS, refusal);
+		return refusal;
+	}
+
+	/**
+	 * Whether an error is one {@link Slothlet#_loadRefusal} made.
+	 * @param {*} error - The error.
+	 * @returns {boolean} True for a refused load's.
+	 * @internal
+	 *
+	 * @example
+	 * if (slothlet._isLoadRefusal(error)) return false;
+	 */
+	_isLoadRefusal(error) {
+		return error !== null && typeof error === "object" && WeakSetMethods.has(LOAD_REFUSALS, error);
+	}
+
+	/**
+	 * Note a load as it starts (a lazy node's, or any file import), so a teardown waits for it (see
+	 * {@link Slothlet#_drainInFlightLoads}). The instance holds the load itself, not the
+	 * node: a node a reload resets, replaces or removes lets go of the load it had, and the file that load imports still runs (#2261).
 	 * @returns {function(): void} Ends the note; called once the load has ended, whether it loaded or failed.
 	 * @internal
 	 *
@@ -5056,7 +5094,7 @@ class Slothlet {
 	}
 
 	/**
-	 * Wait for every lazy load this instance started that has not ended, before a teardown.
+	 * Wait for every load this instance started that has not ended, before a teardown.
 	 *
 	 * A file still being imported runs its top level when the import ends, so a load left out here runs a module's
 	 * code (a timer it starts, a listener it adds) on an instance that has shut down, after `shutdown()` resolved, and
@@ -5071,6 +5109,36 @@ class Slothlet {
 	 */
 	async _drainInFlightLoads() {
 		while (SetMethods.size(this._loadsInFlight) > 0) await promiseAllSettled(setToArray(this._loadsInFlight));
+	}
+
+	/**
+	 * Reject what still waits on this instance, now that it is gone for good: the calls waiting on a load or a queue, and
+	 * the `materialize.wait()` calls. A shutdown asks for it, and a restart whose rebuild failed.
+	 * @returns {void}
+	 * @private
+	 *
+	 * @example
+	 * this.#settleEnded();
+	 */
+	#settleEnded() {
+		const waiters = setToArray(this.#pendingWaits);
+		SetMethods.clear(this.#pendingWaits);
+		if (this.#endedWaiters !== null) for (const waiter of setValues(this.#endedWaiters)) listPush(waiters, waiter);
+		this.#endedWaiters = null;
+		if (waiters.length > 0) {
+			// A snapshot of the set: a waiter's rejection can settle a chain whose own exit takes another
+			// registration off, and the shutdown judges the waits that were waiting when it began.
+			for (let index = 0; index < waiters.length; index++) {
+				const waiter = waiters[index];
+				// The rejection is the framework's own: it is marked handled as it is made, so a caller that never
+				// took the promise reports no unhandled rejection, and one that does still sees it.
+				// ownThen, not the patch: the reaction only marks the rejection handled — no user code, no
+				// self/context/caller read.
+				ownThen(waiter.promise, undefined, () => {});
+				waiter.reject(new SlothletError("INSTANCE_SHUT_DOWN", { operation: waiter.operation ?? ["slothlet", "api", "call"] }));
+			}
+		}
+		settleQueuedStandInCalls(this);
 	}
 
 	/**
@@ -5096,7 +5164,7 @@ class Slothlet {
 		// api. `restart` is true when the teardown is the first half of a restart().
 		await this.handlers.lifecycle.emit("shutdown", { instance: this.instanceID, restart: this._restarting });
 
-		// Drain any in-flight lazy-mode module loads before tearing down, so that
+		// Drain every in-flight load before tearing down, so that
 		// background import() calls can complete and won't cause "Closing rpc while
 		// fetch was pending" errors in Vitest workers.
 		// Asked again after the runs' teardown, which gives other code a turn: a load it starts there is waited for too, and
@@ -5129,26 +5197,7 @@ class Slothlet {
 		// A call still waiting on a load or a queue of this instance settles now, instead of hanging on a teardown that
 		// will never finish it (#1132). A restart takes none of them: the calls it beat carry over and settle on the
 		// new copy, so only a shutdown that is going away for good takes the ones still waiting.
-		if (this._restarting !== true) {
-			const waiters = setToArray(this.#pendingWaits);
-			SetMethods.clear(this.#pendingWaits);
-			if (this.#endedWaiters !== null) for (const waiter of setValues(this.#endedWaiters)) listPush(waiters, waiter);
-			this.#endedWaiters = null;
-			if (waiters.length > 0) {
-				// A snapshot of the set: a waiter's rejection can settle a chain whose own exit takes another
-				// registration off, and the shutdown judges the waits that were waiting when it began.
-				for (let index = 0; index < waiters.length; index++) {
-					const waiter = waiters[index];
-					// The rejection is the framework's own: it is marked handled as it is made, so a caller that never
-					// took the promise reports no unhandled rejection, and one that does still sees it.
-					// ownThen, not the patch: the reaction only marks the rejection handled — no user code, no
-					// self/context/caller read.
-					ownThen(waiter.promise, undefined, () => {});
-					waiter.reject(new SlothletError("INSTANCE_SHUT_DOWN", { operation: waiter.operation ?? ["slothlet", "api", "call"] }));
-				}
-			}
-			settleQueuedStandInCalls(this);
-		}
+		if (this._restarting !== true) this.#settleEnded();
 
 		// Cleanup context
 		if (this.instanceID && this.contextManager) {

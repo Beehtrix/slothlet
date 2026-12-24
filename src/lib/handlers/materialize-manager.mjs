@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T13:50:49-08:00 (1798062649)
+ *	@Last modified time: 2026-12-23T18:24:16-08:00 (1798079056)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -20,7 +20,7 @@
  */
 
 import { ComponentBase } from "#factories/component-base";
-import { listPush, Math, Promise, Promises } from "#helpers/intrinsics";
+import { listPush, Math, Promise } from "#helpers/intrinsics";
 import { checkFrameworkScript } from "#helpers/framework-hashes";
 // This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
 // stands the pinned comparison down for the whole run (#1756).
@@ -123,10 +123,10 @@ export class MaterializeManager extends ComponentBase {
 	 *   timeoutPromise
 	 * ]);
 	 */
-	wait() {
+	async wait() {
 		// If already materialized, return immediately
 		if (this.slothlet._unmaterializedLazyCount === 0) {
-			return Promises.resolve();
+			return;
 		}
 
 		// Create a promise that will resolve when materialization completes
@@ -143,6 +143,6 @@ export class MaterializeManager extends ComponentBase {
 			unregister();
 			resolveWait();
 		});
-		return waiter.promise;
+		return await waiter.promise;
 	}
 }

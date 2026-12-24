@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T13:50:49-08:00 (1798062649)
+ *	@Last modified time: 2026-12-23T19:24:32-08:00 (1798082672)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -198,9 +198,9 @@ describe.each([...configs("lazy"), ...configs("eager")])("no load after shutdown
 		expect(ran).toEqual([]);
 	});
 
-	it.runIf(lazy)("awaiting a folder settles and its file does not run", async () => {
+	it.runIf(lazy)("awaiting a folder is rejected with INSTANCE_SHUT_DOWN and its file does not run", async () => {
 		const { api, ran } = await ended();
-		await expect(Promise.resolve(api.ns)).resolves.toBeDefined();
+		await expect(Promise.resolve(api.ns)).rejects.toMatchObject({ code: "INSTANCE_SHUT_DOWN" });
 		await turns();
 		expect(ran).toEqual([]);
 	});
@@ -408,6 +408,34 @@ describe.each([...configs("lazy"), ...configs("eager")])("no load after shutdown
 		await expect(Promise.resolve().then(() => control.materialize.wait())).rejects.toMatchObject({ code: "INSTANCE_SHUT_DOWN" });
 	});
 
+	it.runIf(lazy)("materialize.wait() after the end returns a promise that rejects, it does not throw", async () => {
+		const api = await make();
+		const control = api.slothlet;
+		expect(control.materialize.wait.constructor.name).toBe("AsyncFunction");
+		await api.slothlet.shutdown();
+		let waiting;
+		expect(() => (waiting = control.materialize.wait())).not.toThrow();
+		expect(waiting).toBeInstanceOf(Promise);
+		await expect(waiting).rejects.toMatchObject({ code: "INSTANCE_SHUT_DOWN" });
+	});
+
+	it.runIf(lazy)("a materialize.wait() nobody awaits, pending or asked for after the end, reports nothing", async () => {
+		const api = await make({ loader: { materialize: true } });
+		const control = api.slothlet;
+		const reported = [];
+		const note = (reason) => reported.push(reason?.code ?? reason);
+		process.on("unhandledRejection", note);
+		try {
+			control.materialize.wait();
+			await api.slothlet.shutdown();
+			control.materialize.wait();
+			await turns();
+		} finally {
+			process.off("unhandledRejection", note);
+		}
+		expect(reported).toEqual([]);
+	});
+
 	it.runIf(lazy)("materialize.wait() pending over a restart() keeps waiting and resolves once everything has loaded", async () => {
 		const api = await make();
 		const waiting = api.slothlet.materialize.wait();
@@ -483,7 +511,7 @@ describe.each([...configs("lazy"), ...configs("eager")])("no load after shutdown
 	);
 
 	it.runIf(lazy && runtime === "async")(
-		"awaiting an unloaded node through a run's view settles, as it does outside the run, and no file runs",
+		"awaiting an unloaded node through a run's view is rejected with INSTANCE_SHUT_DOWN, as it is outside the run, and no file runs",
 		async () => {
 			const worker = new Worker(path.join(ROOT, "view-worker.mjs"), {
 				workerData: { base: BASE, permissions },
@@ -498,7 +526,12 @@ describe.each([...configs("lazy"), ...configs("eager")])("no load after shutdown
 			});
 			clearTimeout(stop);
 			await worker.terminate();
-			expect(answer).toEqual({ folder: "function", other: "function", callable: "function", member: "INSTANCE_SHUT_DOWN" });
+			expect(answer).toEqual({
+				folder: "INSTANCE_SHUT_DOWN",
+				other: "INSTANCE_SHUT_DOWN",
+				callable: "INSTANCE_SHUT_DOWN",
+				member: "INSTANCE_SHUT_DOWN"
+			});
 		},
 		60000
 	);

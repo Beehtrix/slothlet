@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T13:50:49-08:00 (1798062649)
+ *	@Last modified time: 2026-12-23T19:24:32-08:00 (1798082672)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -458,8 +458,7 @@ function refusedLoadsNamed(slothlet, operation, fn) {
 		[fn.name](...args) {
 			const run = Reflect.apply(fn, this, args);
 			const answer = ownThen(run, undefined, (error) => {
-				const operations = error?.code === "INSTANCE_SHUT_DOWN" ? error.details?.operation : undefined;
-				if (operations?.[operations.length - 1] !== "load") throw error;
+				if (!slothlet._isLoadRefusal(error)) throw error;
 				// Marked handled before it rejects, so a dropped call ends nothing; a caller that awaits it still gets it.
 				ownThen(answer, undefined, () => {});
 				throw new slothlet.SlothletError("INSTANCE_SHUT_DOWN", { operation });
@@ -467,7 +466,10 @@ function refusedLoadsNamed(slothlet, operation, fn) {
 			return answer;
 		}
 	}[fn.name];
-	Objects.defineProperty(wrapped, "length", { __proto__: null, value: fn.length, configurable: true });
+	// The same function to whoever looks at it: its length, its members and its prototype.
+	for (let ofIndex = 0, ofList = Reflect.ownKeys(fn); ofIndex < ofList.length; ofIndex++)
+		Reflect.defineProperty(wrapped, ofList[ofIndex], Reflect.getOwnPropertyDescriptor(fn, ofList[ofIndex]));
+	Reflect.setPrototypeOf(wrapped, Reflect.getPrototypeOf(fn));
 	return wrapped;
 }
 
@@ -1992,7 +1994,7 @@ export class ApiBuilder extends ComponentBase {
 				 * @example
 				 * await api.slothlet.api.remove("plugins.tools", "plugins-core"); // just that module's node
 				 */
-				remove: async function slothlet_api_remove(target, id) {
+				remove: refusedLoadsNamed(slothlet, ["slothlet", "api", "remove"], async function slothlet_api_remove(target, id) {
 					// Check if remove mutation is allowed
 					if (!config.api?.mutations?.remove) {
 						throw new slothlet.SlothletError("API_MUTATION_DISABLED", { operation: ["slothlet", "api", "remove"] });
@@ -2036,7 +2038,7 @@ export class ApiBuilder extends ComponentBase {
 						await slothlet.handlers.routineManager.rebuildStacks(slothlet.api);
 					}
 					return removeResult;
-				},
+				}),
 
 				/**
 				 * @param {string} key - A moduleID returned by {@link add}, a mount endpoint or any api
@@ -2077,7 +2079,7 @@ export class ApiBuilder extends ComponentBase {
 				 * await api.slothlet.api.leaves("shop"); // same, by mount endpoint
 				 * await api.slothlet.api.leaves("shop", { details: true }); // [{ path: ["shop", "connect"], kind }, ...]
 				 */
-				leaves: async function slothlet_api_leaves(key, options = {}) {
+				leaves: refusedLoadsNamed(slothlet, ["slothlet", "api", "leaves"], async function slothlet_api_leaves(key, options = {}) {
 					enforceInternalPermission("slothlet.api.leaves");
 					if (typeof key !== "string") {
 						// A moduleID or a mount endpoint — an address into the api either way (#1358).
@@ -2359,7 +2361,7 @@ export class ApiBuilder extends ComponentBase {
 						filterList(visiblePaths, (path) => kindOf(path) === "function"),
 						(path) => segmentsOf(path)
 					);
-				},
+				}),
 
 				/**
 				 * @param {string|null} [pathOrModuleId] - API path, module ID, or base module identifier.
@@ -3719,8 +3721,9 @@ export class ApiBuilder extends ComponentBase {
 				 * @example
 				 * await api.slothlet.materialize.wait();
 				 */
-				// Hands on the manager's own promise, never one derived from it: a wait the shutdown rejects is marked handled
-				// there, so a caller that dropped it reports nothing (#2351).
+				// Marks the promise it hands on as handled, so a caller that dropped a wait the shutdown rejects reports nothing;
+				// whoever awaits it still sees the rejection (#2351). Not an `async` function, which would hand on a further
+				// promise nobody marked; it is given an async function's prototype below, so it reads as one.
 				const waitForMaterialization = () => {
 					try {
 						enforceInternalPermission("slothlet.materialize.wait");
@@ -3728,8 +3731,16 @@ export class ApiBuilder extends ComponentBase {
 						return Promises.reject(error);
 					}
 					// No MaterializeManager: nothing to wait for.
-					return mgr ? mgr.wait() : Promises.resolve();
+					if (!mgr) return Promises.resolve();
+					const answer = mgr.wait();
+					// ownThen, not the patch: the reaction only marks the rejection handled.
+					ownThen(answer, undefined, () => {});
+					return answer;
 				};
+				Reflect.setPrototypeOf(
+					waitForMaterialization,
+					Reflect.getPrototypeOf(async () => {})
+				);
 				// No MaterializeManager: the same members, answering from the fallbacks above.
 				if (!mgr) {
 					return {
