@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T04:54:07-08:00 (1798030447)
+ *	@Last modified time: 2026-12-23T15:21:12-08:00 (1798068072)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -2059,7 +2059,15 @@ export async function isCallableValue(value) {
 	const wrapper = resolveWrapper(value);
 	if (!wrapper) return true;
 	const internal = wrapper.____slothletInternal;
-	if (internal.mode === "lazy" && !internal.state.materialized) await wrapper.___materialize();
+	if (internal.mode === "lazy" && !internal.state.materialized) {
+		try {
+			await wrapper.___materialize();
+		} catch (error) {
+			// What an ended instance will not load is nothing to call: a second shutdown() stays quiet (#2351).
+			if (wrapper.____slothlet._isLoadRefusal(error)) return false;
+			throw error;
+		}
+	}
 	return internal.isCallable === true;
 }
 

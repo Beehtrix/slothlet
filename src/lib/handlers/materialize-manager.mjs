@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:30:37-08:00 (1795869037)
+ *	@Last modified time: 2026-12-23T18:24:16-08:00 (1798079056)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -130,8 +130,19 @@ export class MaterializeManager extends ComponentBase {
 		}
 
 		// Create a promise that will resolve when materialization completes
-		return new Promise((resolve) => {
-			listPush(this.slothlet._materializationWaiters, resolve);
+		// A shutdown settles it with INSTANCE_SHUT_DOWN, as it settles a call waiting on a load: the instance loads nothing
+		// more, so it would never complete (#2351). A restart or a reload keeps it waiting.
+		const waiter = { promise: null, reject: null, operation: ["slothlet", "materialize", "wait"] };
+		let resolveWait;
+		waiter.promise = new Promise((resolve, reject) => {
+			resolveWait = resolve;
+			waiter.reject = reject;
 		});
+		const unregister = this.slothlet.___registerEndedWaiter(waiter, true);
+		listPush(this.slothlet._materializationWaiters, () => {
+			unregister();
+			resolveWait();
+		});
+		return await waiter.promise;
 	}
 }

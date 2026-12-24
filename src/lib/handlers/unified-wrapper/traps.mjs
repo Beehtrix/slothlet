@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T14:01:31-08:00 (1797976891)
+ *	@Last modified time: 2026-12-23T15:21:12-08:00 (1798068072)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -5513,28 +5513,37 @@ export function TrapsLayer(Base) {
 						// ownThen, not the patch: this reaction only re-marks a finished materialization or throws the
 						// framework's own error — no user code, no self/context/caller read; the constructed instance's
 						// awaiter keeps its own pinned reactions on the promise this returns.
-						return ownThen(Promises.resolve(wrapper.____slothletInternal.materializationPromise), () => {
-							if (!wrapper.____slothletInternal.state.materialized) {
-								// Materialization resolved without marking the wrapper as materialized —
-								// a defensive guard against corrupted internal state; unreachable in practice.
-								/* v8 ignore next */
-								throw new wrapper.____slothlet.SlothletError("LAZY_MATERIALIZATION_FAILED", {
-									path: segmentsOf(wrapper.____slothletInternal.apiPath)
+						const made = ownThen(
+							Promises.resolve(wrapper.____slothletInternal.materializationPromise),
+							() => {
+								if (!wrapper.____slothletInternal.state.materialized) {
+									// Materialization resolved without marking the wrapper as materialized —
+									// a defensive guard against corrupted internal state; unreachable in practice.
+									/* v8 ignore next */
+									throw new wrapper.____slothlet.SlothletError("LAZY_MATERIALIZATION_FAILED", {
+										path: segmentsOf(wrapper.____slothletInternal.apiPath)
+									});
+								}
+								const impl = wrapper.____slothletInternal.impl;
+								// newTarget is the proxy itself here (a subclass was refused above): impl stands in for it, so
+								// [[Prototype]] resolves to impl.prototype (the real class prototype) rather than flowing
+								// through the proxy getTrap.
+								if (typeof impl === "function") return Reflect.construct(impl, args, impl);
+								if (impl && typeof impl === "object" && typeof impl.default === "function") {
+									return Reflect.construct(impl.default, args, impl.default);
+								}
+								throw new wrapper.____slothlet.SlothletError("API_PATH_NOT_CALLABLE", {
+									path: segmentsOf(wrapper.____slothletInternal.apiPath),
+									received: typeof impl
 								});
+							},
+							(error) => {
+								// A dropped `new` on an ended instance reports nothing, as a dropped call does (#1132).
+								if (wrapper.____slothlet._isLoadRefusal(error)) ownThen(made, undefined, () => {});
+								throw error;
 							}
-							const impl = wrapper.____slothletInternal.impl;
-							// newTarget is the proxy itself here (a subclass was refused above): impl stands in for it, so
-							// [[Prototype]] resolves to impl.prototype (the real class prototype) rather than flowing
-							// through the proxy getTrap.
-							if (typeof impl === "function") return Reflect.construct(impl, args, impl);
-							if (impl && typeof impl === "object" && typeof impl.default === "function") {
-								return Reflect.construct(impl.default, args, impl.default);
-							}
-							throw new wrapper.____slothlet.SlothletError("API_PATH_NOT_CALLABLE", {
-								path: segmentsOf(wrapper.____slothletInternal.apiPath),
-								received: typeof impl
-							});
-						});
+						);
+						return made;
 					}
 
 					// Eager or already-materialized: construct directly from impl.

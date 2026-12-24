@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-09T03:35:26-08:00 (1796816126)
+ *	@Last modified time: 2026-12-23T15:21:12-08:00 (1798068072)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -637,6 +637,7 @@ export class ApiAssignment extends ComponentBase {
 								// ownThen, not the patch: the reaction only warns on the materialization's failure — no user
 								// code, no self/context/caller read.
 								ownThen(valueWrapper.___materialize(), undefined, (err) => {
+									if (this.slothlet._isLoadRefusal(err)) return;
 									new this.slothlet.SlothletWarning(
 										"WARNING_COLLISION_TRIGGER_MATERIALIZE_ERROR",
 										{
