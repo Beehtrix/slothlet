@@ -986,7 +986,15 @@ export class ApiManager extends ComponentBase {
 				isCallable: typeof value === "function",
 				sourceFolder: callerSourceFolder
 			});
-			wrapper.___setImpl(value, callerModuleID);
+			// A member at the top of the api is announced by the root's placement once it stands (see
+			// ApiManager#placeRootMember), and not at all when the write stays in a full-isolation run or is refused: the
+			// node built for it announces nothing of its own, so the member is announced once.
+			if (parts.length === 1) wrapper.____slothletInternal.announcedByPlacement = true;
+			try {
+				wrapper.___setImpl(value, callerModuleID);
+			} finally {
+				wrapper.____slothletInternal.announcedByPlacement = false;
+			}
 			stored = wrapper.___createProxy();
 		}
 
@@ -1005,17 +1013,40 @@ export class ApiManager extends ComponentBase {
 		});
 		// The parent answers the write as an object does: a closed parent or a read-only member refuses it with false, which
 		// the set trap hands back, rather than a TypeError from this (strict) code whatever the caller's mode (#960).
-		// What the path holds before a node is put back, to tell a change from a write of the node over itself.
-		const priorHeld = isOwnNode ? resolveWrapper(Reflect.get(parent, finalKey)) : null;
-		const written = Reflect.set(parent, finalKey, stored);
-		// A node put back where another value stood changes what the path holds, as a new value stored there does.
-		if (written && isOwnNode && priorHeld !== own && this.slothlet.handlers?.lifecycle) {
+		// What the path holds before a node is put back, to tell a change from a write of the node over itself, and whether
+		// it holds anything: a node put back where a delete left nothing creates the member again, as on a plain object.
+		// Only a member the parent holds itself stands there: at a name a plain object inherits (`toString`), a put-back
+		// after a delete creates the member again, as on a plain object. At the top of the api this is what the root's
+		// placement reads; below it, what the node itself holds, read past its proxy.
+		let priorStood = false;
+		if (isOwnNode) {
+			const held = parts.length === 1 ? null : this.#rawMember(parent, finalKey);
+			priorStood = held === null ? Objects.hasOwn(this.slothlet.api, finalKey) : held.found || held.accessor;
+		}
+		const priorHeld = priorStood ? resolveWrapper(Reflect.get(parent, finalKey)) : null;
+		// A write at the top of the api reaches the root's placement (see ApiManager#placeRootMember), which leaves the owner
+		// of what it creates to this write: the writing module, recorded below, or no one for host code.
+		const previous = this.#ownedWrite;
+		// A node put back at its own path at the top of the api is announced by the placement, once, as any write there is.
+		this.#ownedWrite = parts.length === 1 ? { key: finalKey, writer: callerWrapper } : null;
+		let written;
+		try {
+			written = Reflect.set(parent, finalKey, stored);
+		} finally {
+			this.#ownedWrite = previous;
+		}
+		// A node put back where another value stood changes what the path holds, as a new value stored there does; put back
+		// where a delete left nothing, it creates the member again, as on a plain object.
+		if (written && isOwnNode && (!priorStood || priorHeld !== own) && this.slothlet.handlers?.lifecycle) {
 			const metadata = this.slothlet.handlers.metadata.getSystemMetadata(own);
-			this.slothlet.handlers.lifecycle.emitInternal("impl:changed", {
+			this.slothlet.handlers.lifecycle.emitInternal(priorStood ? "impl:changed" : "impl:created", {
 				apiPath: own.____slothletInternal.apiPath,
 				wrapper: Objects.freeze({ ____impl: own.____slothletInternal.impl }),
 				____wrapperRef: own,
 				source: "hot-reload",
+				// At the top of the api the root's placement announces the put-back (see placeRootMember): the public
+				// re-emit of this change or creation is left to it.
+				announced: parts.length === 1,
 				moduleID: callerModuleID || metadata?.baseModuleID || null,
 				filePath: metadata?.filePath,
 				exportPath: own.____slothletInternal.exportPath ?? null,
@@ -1025,6 +1056,52 @@ export class ApiManager extends ComponentBase {
 		}
 		if (written && placed?.created) this.recordCreated(parts, placed.owner, value);
 		return written;
+	}
+
+	/**
+	 * The top-level write {@link ApiManager#setOwnedProperty} is making right now, while it reaches the root's placement:
+	 * the placement leaves the owner of a member that write creates to it.
+	 * @type {{key: string, writer: object|null}|null}
+	 * @private
+	 */
+	#ownedWrite = null;
+
+	/**
+	 * The top-level write {@link ApiManager#setOwnedProperty} is making at `key` right now, if any, taken: it is handed out once.
+	 * @param {string} key - The root member's key.
+	 * @returns {{key: string, writer: object|null}|null} The write, or null.
+	 * @internal
+	 */
+	takeOwnedWrite(key) {
+		const write = this.#ownedWrite;
+		if (write === null || write.key !== key) return null;
+		this.#ownedWrite = null;
+		return write;
+	}
+
+	/**
+	 * Place, replace or delete one member of the api root (#1717): the one synchronous path every change to a root member
+	 * takes, whatever route it came by — assignment, `Reflect.set`, `Object.assign`, `Object.defineProperty`,
+	 * `Object.defineProperties`, `Reflect.defineProperty`, `delete`, `Reflect.deleteProperty`, a module's `self`, a root
+	 * view, a run's `self`. It runs the write check once, builds the node an object or function is held as once, hands
+	 * the change to a full-isolation run's own record or makes it on the api object and the root's target together,
+	 * records the owner (the writing module, or the root module for a member the host creates), the created member and
+	 * the reload record, and announces the member with `impl:created` or `impl:changed` (`source: "runtime"`). It
+	 * answers as the same change on a plain object: `false` where the root is closed or the member read-only. Per
+	 * instance: it acts on this instance's root only.
+	 * @param {string|symbol} prop - The member's key.
+	 * @param {{op: "set", value: *}|{op: "define", descriptor: PropertyDescriptor}|{op: "delete"}} change - The change.
+	 * @returns {boolean} Whether it was made.
+	 * @throws {SlothletError} What the write check throws for module code (`PERMISSION_DENIED`, `LOOSE_SET_NOT_OWNED`,
+	 *   `LOOSE_SET_UNATTRIBUTED`), and `PERMISSION_MEMBER_FIXED_OBJECT`.
+	 * @public
+	 *
+	 * @example
+	 * apiManager.placeRootMember("counter", { op: "set", value: 1 }); // true
+	 */
+	placeRootMember(prop, change) {
+		// The root is built on the instance's first load, and its traps are the callers: it is always there.
+		return this.slothlet.____rootPlacement(prop, change);
 	}
 
 	/**
