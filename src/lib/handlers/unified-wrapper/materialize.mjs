@@ -1980,6 +1980,10 @@ export function MaterializeLayer(Base) {
 					return this.____slothletInternal.materializationPromise;
 				}
 
+				// An instance that has shut down starts no load: the file would import and run its top level on an instance that
+				// is gone. A restart or a reload that brings the instance back loads again (#2351).
+				if (this.____slothlet._loadsRefused() === true) return;
+
 				if ((wrapperDebugEnabled || this.____config?.debug?.wrapper) && this.____slothletInternal.apiPath === "string") {
 					this.____slothlet.debug("wrapper", {
 						key: "DEBUG_MODE_MATERIALIZE_START",
