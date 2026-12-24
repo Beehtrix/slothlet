@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T12:51:22-08:00 (1798059082)
+ *	@Last modified time: 2026-12-23T16:59:15-08:00 (1798073955)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -264,8 +264,8 @@ describe.each(matrix)("a module stringifies the outer array node — $mode, $run
 		await api.outer;
 		await api.reader;
 		// The walk the module runs withholds the member it may not read, so the cycle never opens and the
-		// stringify answers what the plain twin answers without its cycle member. What a read of the member
-		// itself and of what lies under it answers is the cycle-own-path-decides suite's (#2072).
+		// stringify answers what the plain twin answers without its cycle member. What a read under the
+		// member answers with a deny on the array's own path is the cycle-own-path-decides suite's (#2072).
 		const walked = api.reader.stringifyOuter();
 		expect(walked).toEqual({ ok: true, json: '[1,2,{"a":1}]' });
 		await api.shutdown();

@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T16:38:48-08:00 (1798072728)
+ *	@Last modified time: 2026-12-23T16:59:15-08:00 (1798073955)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -47,17 +47,17 @@ const SHAPES = [
 	{
 		label: "an object",
 		target: "obj.s",
-		reads: { wayRound: "readObjBack", below: "readObjBackS", own: "readObjS" }
+		reads: { wayRound: "readObjBack", throughWayRound: "readObjBackS", own: "readObjS" }
 	},
 	{
 		label: "a class instance",
 		target: "box.s",
-		reads: { wayRound: "readBoxBack", below: "readBoxBackS", own: "readBoxS" }
+		reads: { wayRound: "readBoxBack", throughWayRound: "readBoxBackS", own: "readBoxS" }
 	},
 	{
 		label: "an array",
 		target: "outer.0",
-		reads: { wayRound: "readUp", below: "readUp0", own: "readOwn0" }
+		reads: { wayRound: "readUp", throughWayRound: "readUp0", own: "readOwn0" }
 	}
 ];
 
@@ -108,14 +108,14 @@ describe.each(getMatrixConfigs({}))("a member that leads back to its own node an
 
 	it.each(SHAPES)("$label: with a deny on the member's own path, it is refused directly and also through the way round", async (shape) => {
 		expect(await read(shape.target, shape.reads.own, false)).toBe("PERMISSION_DENIED");
-		expect(await read(shape.target, shape.reads.below, false)).toBe("PERMISSION_DENIED");
+		expect(await read(shape.target, shape.reads.throughWayRound, false)).toBe("PERMISSION_DENIED");
 	});
 
 	it.each(SHAPES)(
 		"$label: inside a full run, with a deny on the member's own path, it is refused directly and also through the way round",
 		async (shape) => {
 			expect(await read(shape.target, shape.reads.own, true)).toBe("PERMISSION_DENIED");
-			expect(await read(shape.target, shape.reads.below, true)).toBe("PERMISSION_DENIED");
+			expect(await read(shape.target, shape.reads.throughWayRound, true)).toBe("PERMISSION_DENIED");
 		}
 	);
 

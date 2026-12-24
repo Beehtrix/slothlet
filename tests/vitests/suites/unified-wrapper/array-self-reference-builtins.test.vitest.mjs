@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-23T16:28:31-08:00 (1798072111)
+ *	@Last modified time: 2026-12-23T16:59:15-08:00 (1798073955)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -22,7 +22,7 @@
  * Plain JS answers a self-referencing array's element as the array itself (`arr[2] === arr`), so a member cycling back
  * to it from inside answers it too, and `util.inspect` prints the cycle once. The element that is the array is the
  * node, as a class instance cycling back and a function's own member are (#913, #1375), and the node shows its cycle
- * to `util.inspect` the way plain JS prints it.
+ * to `util.inspect` the way plain JS prints it. An array pushed into itself through the api answers the same.
  *
  * The prints of an ordinary array whose length changed (#1982) don't depend on the cycle; they guard that such an array
  * still prints in full.
