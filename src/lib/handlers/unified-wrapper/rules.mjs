@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-22T07:55:17-08:00 (1797954917)
+ *	@Last modified time: 2026-12-23T07:44:35-08:00 (1798040675)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -165,6 +165,7 @@ let trustedRootOwn,
 	noteInstanceChange,
 	runNodeAtPath,
 	runStoredViewFor,
+	nodeInCycle,
 	runSelfDelegated,
 	heldMemberDescriptor,
 	noteMemberChange,
@@ -2756,8 +2757,12 @@ function shellValue(wrapper, prop) {
 	} else if (impl !== null && (typeof impl === "object" || typeof impl === "function")) raw = wrapper.___readImplMember(prop);
 	if (isTerminalData(raw) || raw === undefined) return raw;
 	// An array's element or member gets its node from a read, which leaves it cached on the wrapper; the cache is
-	// the node itself, where the read hands a module a view bound to it.
+	// the node itself, where the read hands a module a view bound to it. A member that is the node's own array
+	// (a cycle read) answers with that node's proxy without a read caching it first (#2072): no route hands out a
+	// raw module value because a lookup came back empty.
 	if (Arrays.isArray(impl) && !held()) Reflect.get(proxy, prop);
+	const cycle = nodeInCycle(wrapper, raw);
+	if (cycle !== null) return cycle.___createProxy();
 	const cached = held();
 	return cached && "value" in cached && resolveWrapper(cached.value) !== null ? cached.value : raw;
 }
@@ -3308,6 +3313,7 @@ export function RulesLayer(Base) {
 					ADOPTED_ACCESSORS = methods.nodes.ADOPTED_ACCESSORS;
 					makerOf = methods.nodes.makerOf;
 					nodeAtPath = methods.node.atPath;
+					nodeInCycle = methods.node.inCycle;
 					prototypeGiven = methods.prototype.given;
 					runAsMaker = methods.run.asMaker;
 					hostOnInstance = methods.run.hostOnInstance;

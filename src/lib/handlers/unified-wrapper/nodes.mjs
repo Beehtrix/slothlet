@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T15:53:47-08:00 (1797724427)
+ *	@Last modified time: 2026-12-22T20:38:22-08:00 (1798000702)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -635,10 +635,13 @@ function moduleObjectFor(wrapper, value, asMember, filePath = wrapper.____slothl
 		if (source === undefined) break;
 		root = source;
 	}
-	if (root === null || typeof root !== "object" || Arrays.isArray(root) || util.types.isProxy(root)) return null;
-	// The cycle record for the object no module owns — an instance of a class (#1375); a plain object's node answers
-	// the cycle checks without one (see {@link recordObjectCycleNode}), the way it did before the record existed.
+	if (root === null || typeof root !== "object" || util.types.isProxy(root)) return null;
+	// The cycle record for the object no module owns — an instance of a class (#1375), or the array a node fronts
+	// (#2072); a plain object's node answers the cycle checks without one (see {@link recordObjectCycleNode}), the
+	// way it did before the record existed.
 	recordObjectCycleNode(wrapper, root);
+	// An array is no module's object: the record feeds the cycle checks only (#2072), and says nothing about writes.
+	if (Arrays.isArray(root)) return null;
 	const prototype = Reflect.getPrototypeOf(root);
 	if (prototype !== null && prototype !== Objects.prototype) return null;
 	const ownership = wrapper.____slothlet?.handlers?.ownership;
@@ -680,9 +683,11 @@ function releaseCycleNodeRecord(wrapper) {
  * Record the object `value` is — or the one a copy of it was made from (see `copySourceOf`) — as an object `wrapper`
  * fronts, for the cycle checks (#1375): a node built from a class instance is no module's object (#746), so without
  * this record a member of the instance cycling back to it found no owner and the build made a new node for the
- * instance at every level, never finishing. Answered by {@link objectNodeInCycle} under the same guards the
- * module-object records answer under. The object is recorded whether or not it is a module's own object: the record
- * feeds the cycle checks only, and says nothing about writes (#746).
+ * instance at every level, never finishing. An array a node fronts joins it (#2072): the array is never copied, so a
+ * member of it that is the array itself is the node, and without the record the build made a new node for the array
+ * at every level too. Answered by {@link objectNodeInCycle} under the same guards the module-object records answer
+ * under. The object is recorded whether or not it is a module's own object: the record feeds the cycle checks only,
+ * and says nothing about writes (#746).
  * @param {UnifiedWrapper} wrapper - The node's wrapper.
  * @param {*} value - The value the node is built from.
  * @returns {object|null} The object recorded, or null when `value` is no object a node can front.
@@ -703,12 +708,12 @@ function recordObjectCycleNode(wrapper, value) {
 		if (source === undefined) break;
 		root = source;
 	}
-	if (root === null || typeof root !== "object" || Arrays.isArray(root) || util.types.isProxy(root)) return null;
-	// An instance of a class only (#1375): the record answers the cycle checks for the object no module owns, which
-	// an instance's self-reference needs. A plain object's node answers the way it did before the record existed —
-	// the module-object records and the walk decide for it — so a plain object keeps no record and its member reads
-	// stay views at the paths they were read at.
-	if (!isClassInstance(root)) return null;
+	if (root === null || typeof root !== "object" || util.types.isProxy(root)) return null;
+	// An instance of a class (#1375), or the array a node fronts (#2072): the record answers the cycle checks for the
+	// object no module owns, which an instance's self-reference and an array's need. A plain object's node answers
+	// the way it did before the record existed — the module-object records and the walk decide for it — so a plain
+	// object keeps no record and its member reads stay views at the paths they were read at.
+	if (!isClassInstance(root) && !Arrays.isArray(root)) return null;
 	// The record holds a set of the nodes the object was built into (see {@link OBJECT_CYCLE_NODES}): the same
 	// instance two files or mounts share is fronted by one node each, and a read under one of their paths answers
 	// that one (#1375).
@@ -1693,8 +1698,9 @@ function* prototypeChain(start) {
 /**
  * The node an object member of a node stands for when the object is the module's object behind the node or behind an
  * ancestor (#1061): in plain JS `o.loop === o`, so `api.thing.loop` is `api.thing`, and a member referring further up
- * (`tree.child.up = tree`) is the node further up, as {@link nodeInCycle} does for a function. Only the node's own path
- * and the paths above it count, so an object two files share is never taken for a cycle.
+ * (`tree.child.up = tree`) is the node further up, as {@link nodeInCycle} does for a function. An array member that is
+ * the array the node fronts answers the node the same way (#2072). Only the node's own path and the paths above it
+ * count, so an object two files share is never taken for a cycle.
  * @param {object} wrapper - The node holding the member.
  * @param {object} member - The member's value.
  * @param {boolean} walkUp - Look at the nodes the api holds above the node.
@@ -1711,8 +1717,10 @@ function objectNodeInCycle(wrapper, member, walkUp) {
 	// instance two files or mounts share is fronted by one node each and a read under one of their paths answers
 	// that one. An instance only: a plain object's node answers through the module-object records above, the way it
 	// did before the record existed, and a member read of it stays a view held to the path it was read at, so a
-	// write through it is checked at that path.
-	if (owner === undefined && isClassInstance(member)) {
+	// write through it is checked at that path. An array joins the instance (#2072): the array a node fronts is never
+	// copied, so a member of it that is the array itself is the node — a new node below would open another level on
+	// every read, and no read, print or copy of the array would finish.
+	if (owner === undefined && (isClassInstance(member) || Arrays.isArray(member))) {
 		const internal = wrapper.____slothletInternal;
 		if (member === internal.impl || member === layerUnderlying(internal.impl)) return wrapper;
 		let key = member;
@@ -1750,9 +1758,10 @@ function objectNodeInCycle(wrapper, member, walkUp) {
 		if (node.____slothletInternal.moduleObject === member) return node;
 		// The node an ancestor path holds fronts the member's value itself: an instance's node has no module object
 		// for the walk to find it by (#1375), so the same own-answer the top of the check gives is what the walk
-		// asks of each ancestor — an instance only; a plain object's member read stays a view at the path read.
+		// asks of each ancestor — an instance, or the array a node fronts (#2072); a plain object's member read
+		// stays a view at the path read.
 		if (
-			isClassInstance(member) &&
+			(isClassInstance(member) || Arrays.isArray(member)) &&
 			(member === node.____slothletInternal.impl || member === layerUnderlying(node.____slothletInternal.impl))
 		)
 			return node;
