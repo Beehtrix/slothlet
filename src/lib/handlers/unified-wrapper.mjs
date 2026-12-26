@@ -741,6 +741,7 @@ let isPrototypeHandle,
 	moduleObjectFor,
 	releaseModuleObjectNodes,
 	releaseReplacedSubtree,
+	subtreeChildUnder,
 	releaseFunctionRecords,
 	dropLeafFileRefsSubtree,
 	pruneDeadFunctionNodes,
@@ -1299,6 +1300,7 @@ class UnifiedWrapper extends TrapsLayer(
 			moduleObjectFor = methods.module.objectFor;
 			releaseModuleObjectNodes = methods.module.releaseModuleObjectNodes;
 			releaseReplacedSubtree = methods.module.releaseReplacedSubtree;
+			subtreeChildUnder = methods.module.subtreeChildUnder;
 			dropLeafFileRefsSubtree = methods.module.dropLeafFileRefsSubtree;
 			releaseFunctionRecords = methods.module.releaseFunctionRecords;
 			pruneDeadFunctionNodes = methods.module.pruneDeadFunctionNodes;
@@ -2329,6 +2331,7 @@ export function internals(consumer) {
 				releaseModuleMakers,
 				releaseModuleObjectNodes: releaseReplacedModuleObjectNodes,
 				releaseReplacedSubtree: releaseReplacedSubtreeRecords,
+				subtreeChildUnder,
 				dropLeafFileRefsSubtree: dropLeafFileRefsSubtreeOf,
 				pruneDeadLeafRefs: pruneDeadLeafReferences,
 				pruneDeadFunctionNodes: pruneDeadFunctionNodesOf,

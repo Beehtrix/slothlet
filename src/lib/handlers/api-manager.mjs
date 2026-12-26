@@ -124,6 +124,7 @@ const {
 	isTerminalData,
 	releaseModuleMakers,
 	releaseReplacedSubtree,
+	subtreeChildUnder,
 	dropLeafFileRefsSubtree,
 	pruneDeadLeafRefs,
 	pruneDeadFunctionNodes,
@@ -407,6 +408,16 @@ export class ApiManager extends ComponentBase {
 	 * @type {WeakSet<object>}
 	 */
 	#syncing = new WeakSet();
+
+	/**
+	 * The nodes each array node of the api has held, keyed by the array's wrapper. An array method that moves its
+	 * elements (`shift`, `splice`, `reverse`, `sort`) writes a member it read from the array itself, so a node the
+	 * array already held is moved, not put back — even when an earlier step of the same method has overwritten the
+	 * position the node was read from (#1795).
+	 * @type {WeakMap<object, WeakSet<object>>}
+	 * @private
+	 */
+	#heldByArray = new WeakMap();
 
 	/**
 	 * The ids of the modules built under the current instance ID.
@@ -2297,11 +2308,13 @@ export class ApiManager extends ComponentBase {
 			// What the node held is dropped: an adopted function's provenance goes with it (#1159).
 			wrapper.____slothletInternal.adoptedCallableFrom = null;
 		}
-		// Clear children from wrapper to release references
+		// Clear children from wrapper to release references. Reflect.deleteProperty, not delete: a member the node
+		// holds that is not configurable (its own integrity, not the node's) must not throw the retirement away —
+		// the node is gone from the tree either way, as plain JavaScript's delete answers (#1795).
 		const childKeys = filterList(Objects.keys(wrapper), (k) => !isFrameworkReservedKey(k));
 		for (let ofIndex = 0, ofList = childKeys; ofIndex < ofList.length; ofIndex++) {
 			const key = ofList[ofIndex];
-			delete wrapper[key];
+			Reflect.deleteProperty(wrapper, key);
 		}
 		// Mark as un-materialized so it won't try to access null impl
 		// wrapper.____slothletInternal.state is always populated; the FALSE branch is unreachable.
@@ -2345,7 +2358,9 @@ export class ApiManager extends ComponentBase {
 	/**
 	 * Refuse storing a node a delete or a removal took off the tree: it stands for nothing, so no member of the api may
 	 * hold it as its own. A fresh value at the key is stored as any value is, and a node a reload replaced is not a
-	 * removed one. Anything stored inside a new container is not looked into: it reads as the removed node reads.
+	 * removed one. Anything stored inside a new container is not looked into: it reads as the removed node reads. A
+	 * node an array of the api already held is let through: its own methods move their members, which is not a
+	 * put-back (#1795).
 	 *
 	 * @param {*} value - The value about to be stored, a view `self` handed out already unwrapped to its node.
 	 * @param {object|null} [holder] - The node the value is stored on, which may hold itself.
@@ -2359,8 +2374,51 @@ export class ApiManager extends ComponentBase {
 	refuseRetiredPutBack(value, holder = null) {
 		if (value === null || (typeof value !== "object" && typeof value !== "function")) return;
 		const node = resolveWrapper(value);
-		if (node === null || node === holder || node.____slothletInternal.removed !== true) return;
-		throw new this.SlothletError("RETIRED_NODE_PUT_BACK", { path: segmentsOf(node.____slothletInternal.apiPath) });
+		if (node === null) return;
+		// The allowance is asked before anything is recorded: a refused write must not count as the array having held
+		// its value (#1795).
+		if (node !== holder && node.____slothletInternal.removed === true && !this.#arrayHeldNode(holder, node)) {
+			throw new this.SlothletError("RETIRED_NODE_PUT_BACK", { path: segmentsOf(node.____slothletInternal.apiPath) });
+		}
+		this.#noteNodeHeld(holder, node);
+	}
+
+	/**
+	 * Record a node a write hands an array node of the api, so the array's own methods can keep moving it after a
+	 * delete has retired it (#1795).
+	 *
+	 * @param {object|null} holder - The node the value is stored on, an array node when it holds elements.
+	 * @param {object} node - The node of the value, whatever its state.
+	 * @returns {void}
+	 * @private
+	 */
+	#noteNodeHeld(holder, node) {
+		if (holder === null || !Arrays.isArray(holder.____slothletInternal?.impl)) return;
+		let held = WeakMapMethods.get(this.#heldByArray, holder);
+		if (held === undefined) WeakMapMethods.set(this.#heldByArray, holder, (held = new WeakSet()));
+		WeakSetMethods.add(held, node);
+	}
+
+	/**
+	 * Answer whether an array node of the api already held a node: by the record its writes kept, or by its members
+	 * now — an array holds what it was built with as well as what writes put there (#1795).
+	 *
+	 * @param {object|null} holder - The node the value is stored on, an array node when it holds elements.
+	 * @param {object} node - The removed node about to be stored.
+	 * @returns {boolean} True when the array already held the node.
+	 * @private
+	 */
+	#arrayHeldNode(holder, node) {
+		if (holder === null || !Arrays.isArray(holder.____slothletInternal?.impl)) return false;
+		const held = WeakMapMethods.get(this.#heldByArray, holder);
+		if (held !== undefined && WeakSetMethods.has(held, node)) return true;
+		const sourceValue = node.____slothletInternal.sourceValue;
+		const impl = holder.____slothletInternal.impl;
+		for (let index = 0; index < impl.length; index++) {
+			const element = impl[index];
+			if (element === node || element === sourceValue || resolveWrapper(element) === node) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -2382,8 +2440,7 @@ export class ApiManager extends ComponentBase {
 			if (isFrameworkReservedKey(key)) continue;
 			const child = resolveWrapper(dataMemberOf(wrapper, key));
 			// Only nodes under the removed path: an alias stored there is another node, which stays (#625).
-			const childPath = String(child?.____slothletInternal?.apiPath ?? "");
-			if (child && StringMethods.startsWith(childPath, root + ".")) this.#markRemovedSubtree(child, visited, root);
+			if (subtreeChildUnder(child, root)) this.#markRemovedSubtree(child, visited, root);
 		}
 	}
 

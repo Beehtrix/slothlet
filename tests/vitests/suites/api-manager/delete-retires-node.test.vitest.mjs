@@ -414,6 +414,40 @@ describe.each(CONFIGS)("a delete retires the node as remove() does > $mode / $ru
 	});
 });
 
+it.each(CONFIGS)("deletes a node that holds a non-configurable member ($mode, $runtime, $name)", async (config) => {
+	const api = await make(config);
+	await api.m.data.f();
+	Object.defineProperty(api.m.data, "fixed", { value: 1, enumerable: true, configurable: false });
+	expect(await answer(() => delete api.m.data)).toBe("true");
+	expect(api.m.data).toBeUndefined();
+});
+
+it.each(CONFIGS)("shifts an array that holds a node deleted since ($mode, $runtime, $name)", async (config) => {
+	const api = await make(config);
+	await api.m.data.f();
+	await api.m.arr;
+	const { length } = api.m.arr;
+	const first = api.m.arr[0].n;
+	api.m.arr.push(api.m.data);
+	delete api.m.data;
+	expect(await answer(() => api.m.arr.shift().n)).toBe(JSON.stringify(first));
+	expect(api.m.arr.length).toBe(length);
+});
+
+it.each(CONFIGS)("a folder's delete leaves another path's node it holds following its module ($mode, $runtime, $name)", async (config) => {
+	const api = await make(config);
+	await api.slothlet.api.add("w", resolve("api_tests/api_test_api_node_module_object/host"), { id: "w" });
+	await api.w.state;
+	await api.w.state.config;
+	await api.w.state.config.nested;
+	await api.m.fold.g();
+	const changed = api.w.state.config.nested.a + 1;
+	api.m.fold.x = api.w.state.config.nested;
+	delete api.m.fold;
+	await api.w.state.setNested(changed);
+	expect(api.w.state.config.nested.a).toBe(changed);
+});
+
 describe("a delete that a deny refuses", () => {
 	it.each(["eager", "lazy"])("retires nothing > %s", async (mode) => {
 		const permissions = {

@@ -789,21 +789,43 @@ function releaseModuleObjectNodes(wrapper) {
  */
 function releaseReplacedSubtree(root, kept = null) {
 	const seen = new Set();
-	const walk = (node) => {
+	const rootPath = String(resolveWrapper(root)?.____slothletInternal?.apiPath ?? "");
+	const walk = (node, isChild) => {
 		const wrapper = resolveWrapper(node);
 		if (wrapper === null || SetMethods.has(seen, wrapper)) return;
 		SetMethods.add(seen, wrapper);
 		if (kept !== null && SetMethods.has(kept, wrapper)) return;
+		// Only the subtree's own nodes: a node stored under the path from elsewhere (an alias, another path's live
+		// node) is not the subtree's (#625) — the walk stops at it, so the records of what that node holds stay
+		// (#1795): a module's change to its own object is still seen through it.
+		if (isChild && !subtreeChildUnder(wrapper, rootPath)) return;
 		releaseModuleObjectNodes(wrapper);
 		releaseFunctionRecords(wrapper);
 		for (let ofIndex = 0, ofList = Reflect.ownKeys(wrapper); ofIndex < ofList.length; ofIndex++) {
 			const key = ofList[ofIndex];
 			if (isFrameworkReservedKey(key)) continue;
 			const descriptor = Objects.getOwnPropertyDescriptor(wrapper, key);
-			if (descriptor !== undefined && "value" in descriptor) walk(descriptor.value);
+			if (descriptor !== undefined && "value" in descriptor) walk(descriptor.value, true);
 		}
 	};
-	walk(root);
+	walk(root, false);
+}
+
+/**
+ * Whether a child of a subtree walk is the subtree's own: its own api path is under the root's. The test both subtree
+ * walks make (#625): a node stored under the path from elsewhere — an alias, another path's live node — is not the
+ * subtree's, so the walks stop at it (see {@link releaseReplacedSubtree}); the alias stays whole, and the live node
+ * keeps its records.
+ * @param {object|null} child - The child wrapper, resolved.
+ * @param {string} root - The subtree root's api path.
+ * @returns {boolean} Whether the child's own api path is under the root's.
+ * @internal
+ *
+ * @example
+ * if (subtreeChildUnder(childWrapper, rootPath)) walkInto(childWrapper);
+ */
+export function subtreeChildUnder(child, root) {
+	return Boolean(child && StringMethods.startsWith(String(child.____slothletInternal?.apiPath ?? ""), `${root}.`));
 }
 
 /**
@@ -2093,6 +2115,7 @@ export function NodesLayer(Base) {
 					key: moduleKey,
 					releaseModuleObjectNodes,
 					releaseReplacedSubtree,
+					subtreeChildUnder,
 					releaseFunctionRecords,
 					dropLeafFileRefsSubtree,
 					releaseReplacedImplRecords,
