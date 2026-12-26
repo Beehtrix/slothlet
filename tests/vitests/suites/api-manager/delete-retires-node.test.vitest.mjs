@@ -448,6 +448,35 @@ it.each(CONFIGS)("a folder's delete leaves another path's node it holds followin
 	expect(api.w.state.config.nested.a).toBe(changed);
 });
 
+it.each(CONFIGS)("reverses an array built with a node deleted since ($mode, $runtime, $name)", async (config) => {
+	const api = await make(config);
+	await api.m.data.f();
+	api.m.list = [api.m.data, { n: 9 }];
+	delete api.m.data;
+	expect(await answer(() => api.m.list.reverse().length)).toBe("2");
+	expect(api.m.list[0].n).toBe(9);
+	expect(api.m.list[1]?.n).toBeUndefined();
+});
+
+it.each(CONFIGS)("reverses an inline array holding a node deleted since ($mode, $runtime, $name)", async (config) => {
+	const api = await make(config);
+	await api.m.data.f();
+	await api.slothlet.api.add("inline", { exports: { list: [api.m.data, { n: 9 }] } });
+	delete api.m.data;
+	expect(await answer(() => api.inline.list.reverse().length)).toBe("2");
+	expect(api.inline.list[0].n).toBe(9);
+	expect(api.inline.list[1]?.n).toBeUndefined();
+});
+
+it.each(CONFIGS)("refuses a put-back into an array that contains undefined ($mode, $runtime, $name)", async (config) => {
+	const api = await make(config);
+	await api.slothlet.api.add("synth", { exports: { v: () => "added" } });
+	const node = api.synth;
+	api.m.sparse = [undefined, { n: 2 }];
+	delete api.synth;
+	expect(await answer(() => (api.m.sparse[1] = node))).toBe(`throws ${PUT_BACK}`);
+});
+
 describe("a delete that a deny refuses", () => {
 	it.each(["eager", "lazy"])("retires nothing > %s", async (mode) => {
 		const permissions = {

@@ -4823,6 +4823,7 @@ export function TrapsLayer(Base) {
 						// write goes to the run's own copy of the array instead of the module's.
 						const runSink = takeRunWrite(wrapper, prop);
 						if (runSink !== null) return runSink({ op: "set", value });
+						wrapper.____slothlet.handlers.apiManager.noteOverwritten(wrapper, prop);
 						const written = Reflect.set(arrayImpl, prop, isOwnElement ? moved.____slothletInternal.sourceValue : value);
 						// A sealed member reports its elements from its shell (see the preventExtensions trap): a new
 						// `length` takes the shell's configurable elements past it away, as it did the array's. A length
@@ -5426,6 +5427,7 @@ export function TrapsLayer(Base) {
 						return true;
 					}
 					const deleteFrom = Arrays.isArray(backing) ? arrayKeyHolder(backing, prop) : backing;
+					if (Arrays.isArray(backing) && isPosition(prop)) wrapper.____slothlet.handlers.apiManager.noteOverwritten(wrapper, prop);
 					if (!isInternal && !Arrays.isArray(backing) && isCompositionLayer(backing) && layerForwards(backing, prop)) {
 						// A member a layer forwards from the value it composes over (a module's own Proxy) is the value's
 						// own: the removal reaches the value, as deleting the member from the value would (#746). Taken

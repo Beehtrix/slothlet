@@ -2380,12 +2380,31 @@ export class ApiManager extends ComponentBase {
 		if (node !== holder && node.____slothletInternal.removed === true && !this.#arrayHeldNode(holder, node)) {
 			throw new this.SlothletError("RETIRED_NODE_PUT_BACK", { path: segmentsOf(node.____slothletInternal.apiPath) });
 		}
-		this.#noteNodeHeld(holder, node);
 	}
 
 	/**
-	 * Record a node a write hands an array node of the api, so the array's own methods can keep moving it after a
-	 * delete has retired it (#1795).
+	 * Note a retired node standing at an array position about to be overwritten or taken off: the array's own
+	 * methods (`reverse`, `sort`, a swap) may have put it there by a move this write follows, and what the array
+	 * held it may keep moving once the write lands (#1795). Asked with the position still standing, so the read is
+	 * the descriptor's own and no getter runs.
+	 *
+	 * @param {object} holder - The array node of the api the position stands on.
+	 * @param {string|symbol} prop - The position about to be written or deleted.
+	 * @returns {void}
+	 * @internal
+	 *
+	 * @example
+	 * apiManager.noteOverwritten(wrapper, prop);
+	 */
+	noteOverwritten(holder, prop) {
+		if (this.slothlet._callerGone !== true) return;
+		const node = resolveWrapper(Objects.getOwnPropertyDescriptor(holder.____slothletInternal.impl, prop)?.value);
+		if (node?.____slothletInternal.removed === true) this.#noteNodeHeld(holder, node);
+	}
+
+	/**
+	 * Record a node an array node of the api held at a position before it was overwritten, so the array's own
+	 * methods can keep moving it after a delete has retired it (#1795).
 	 *
 	 * @param {object|null} holder - The node the value is stored on, an array node when it holds elements.
 	 * @param {object} node - The node of the value, whatever its state.
@@ -2416,7 +2435,7 @@ export class ApiManager extends ComponentBase {
 		const impl = holder.____slothletInternal.impl;
 		for (let index = 0; index < impl.length; index++) {
 			const element = impl[index];
-			if (element === node || element === sourceValue || resolveWrapper(element) === node) return true;
+			if (element === node || (sourceValue !== undefined && element === sourceValue) || resolveWrapper(element) === node) return true;
 		}
 		return false;
 	}
