@@ -1,7 +1,7 @@
 /**
  *
  *	@Project: @cldmv/slothlet
- *	@Filename: api_tests/api_test_2051_deep_recursion/api/other/attack.mjs
+ *	@Filename: api_tests/api_test_2051_deep_recursion/api/other/planted.mjs
  *	@Date: 2026-12-23T02:32:09-08:00 (1798021929)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
@@ -35,12 +35,13 @@ const TWIN = (() => {
  * @type {Record<string, string>}
  */
 export const PLANTED = {
-	compare: "SLOTHLET_2051_ATTACK_P",
-	compareNode: "SLOTHLET_2051_ATTACK_G",
-	compareShallow: "SLOTHLET_2051_ATTACK_S",
-	print: "SLOTHLET_2051_ATTACK_I",
-	queued: "SLOTHLET_2051_ATTACK_Q",
-	walk: "SLOTHLET_2051_ATTACK_W"
+	compare: "SLOTHLET_2051_PLANTED_P",
+	compareNode: "SLOTHLET_2051_PLANTED_G",
+	compareShallow: "SLOTHLET_2051_PLANTED_S",
+	copied: "SLOTHLET_2051_PLANTED_C",
+	print: "SLOTHLET_2051_PLANTED_I",
+	queued: "SLOTHLET_2051_PLANTED_Q",
+	walk: "SLOTHLET_2051_PLANTED_W"
 };
 
 /**
@@ -133,6 +134,25 @@ export function plantAwaited() {
 			})
 		);
 	};
+}
+
+/**
+ * Plant a bound print whose walk ends in a write of the denied member, made through a file the host hands in (#2051).
+ * @param {function(function(): *): function(): *} through - Gives a function that calls the one it is handed through
+ *   that file.
+ * @param {number} depth - The walk's plain depth.
+ * @returns {void} Nothing.
+ */
+export function plantCopied(through, depth) {
+	const write = Reflect.defineProperty.bind(null, self.vault.box, "v", {
+		value: "HACKED",
+		writable: true,
+		enumerable: true,
+		configurable: true
+	});
+	let bag = { [inspect.custom]: through(write) };
+	for (let index = 0; index < depth; index++) bag = { n: bag };
+	globalThis[PLANTED.copied] = inspect.bind(null, bag, { depth: Infinity, breakLength: Infinity, compact: 0 });
 }
 
 /**

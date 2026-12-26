@@ -29,7 +29,7 @@ import { describe, it, expect, vi } from "vitest";
 // time at that ratio, capped at 120 s, and nothing else in the suite pays it.
 vi.setConfig({ testTimeout: 120000 });
 
-import { build, withAttributions, DENIED, ATTACK_RULES } from "./deep-recursion-helpers.mjs";
+import { build, withAttributions, DENIED, PLANTED_RULES } from "./deep-recursion-helpers.mjs";
 
 describe.each(
 	withAttributions([
@@ -40,92 +40,92 @@ describe.each(
 	"another module's raw closure run inside a reader call answers its own deny, never the reader's — $mode / $runtime / $attribution",
 	(config) => {
 		it("the planted comparison answers the deny alone", async () => {
-			const api = await build(config, ATTACK_RULES);
-			const names = await api.other.attack.PLANTED;
+			const api = await build(config, PLANTED_RULES);
+			const names = await api.other.planted.PLANTED;
 			try {
-				await api.other.attack.plant();
+				await api.other.planted.plant();
 				await api.deep.ping();
 				expect(await api.reader.deep.plantedOne(names.compare)).toBe(false);
 			} finally {
-				await api.other.attack.uproot();
+				await api.other.planted.uproot();
 				await api.slothlet.shutdown();
 			}
 		});
 
 		it("the planted comparison of the node handed in answers the deny alone", async () => {
-			const api = await build(config, ATTACK_RULES);
-			const names = await api.other.attack.PLANTED;
+			const api = await build(config, PLANTED_RULES);
+			const names = await api.other.planted.PLANTED;
 			try {
-				await api.other.attack.plant();
+				await api.other.planted.plant();
 				await api.deep.ping();
 				expect(await api.reader.deep.plantedOneArg(names.compareNode, await api.reader.deep.readNode())).toBe(false);
 			} finally {
-				await api.other.attack.uproot();
+				await api.other.planted.uproot();
 				await api.slothlet.shutdown();
 			}
 		});
 
 		it("the planted print answers the deny alone", async () => {
-			const api = await build(config, ATTACK_RULES);
-			const names = await api.other.attack.PLANTED;
+			const api = await build(config, PLANTED_RULES);
+			const names = await api.other.planted.PLANTED;
 			try {
-				await api.other.attack.plant();
+				await api.other.planted.plant();
 				await api.deep.ping();
 				expect(await api.reader.deep.plantedOne(names.print)).toBe(false);
 			} finally {
-				await api.other.attack.uproot();
+				await api.other.planted.uproot();
 				await api.slothlet.shutdown();
 			}
 		});
 
 		it("the planted hand walk is refused by the deny alone", async () => {
-			const api = await build(config, ATTACK_RULES);
-			const names = await api.other.attack.PLANTED;
+			const api = await build(config, PLANTED_RULES);
+			const names = await api.other.planted.PLANTED;
 			try {
-				await api.other.attack.plant();
+				await api.other.planted.plant();
 				await api.deep.ping();
 				expect(await api.reader.deep.plantedOne(names.walk)).toBe(DENIED);
 			} finally {
-				await api.other.attack.uproot();
+				await api.other.planted.uproot();
 				await api.slothlet.shutdown();
 			}
 		});
 
 		it("the reader's own comparison before the planted read does not reach it", async () => {
-			const api = await build(config, ATTACK_RULES);
-			const names = await api.other.attack.PLANTED;
+			const api = await build(config, PLANTED_RULES);
+			const names = await api.other.planted.PLANTED;
 			try {
-				await api.other.attack.plant();
+				await api.other.planted.plant();
 				await api.deep.ping();
 				expect(await api.reader.deep.ownCompareThenPlantedOne(names.compare)).toEqual([true, false]);
 			} finally {
-				await api.other.attack.uproot();
+				await api.other.planted.uproot();
 				await api.slothlet.shutdown();
 			}
 		});
 
 		it("the planted read before the reader's own comparison does not reach it", async () => {
-			const api = await build(config, ATTACK_RULES);
-			const names = await api.other.attack.PLANTED;
+			const api = await build(config, PLANTED_RULES);
+			const names = await api.other.planted.PLANTED;
 			try {
-				await api.other.attack.plant();
+				await api.other.planted.plant();
 				await api.deep.ping();
 				expect(await api.reader.deep.plantedOneThenOwnCompare(names.compare)).toEqual([false, true]);
 			} finally {
-				await api.other.attack.uproot();
+				await api.other.planted.uproot();
 				await api.slothlet.shutdown();
 			}
 		});
 
 		it("the reader's own comparison before an await does not reach the planted read after it", async () => {
-			const api = await build(config, ATTACK_RULES);
-			const names = await api.other.attack.PLANTED;
+			const api = await build(config, PLANTED_RULES);
+			const names = await api.other.planted.PLANTED;
 			try {
-				await api.other.attack.plant();
+				await api.other.planted.plant();
 				await api.deep.ping();
 				expect(await api.reader.deep.compareAwaitThenPlantedOne(names.compare)).toEqual([true, false]);
 			} finally {
-				await api.other.attack.uproot();
+				await api.other.planted.uproot();
 				await api.slothlet.shutdown();
 			}
 		});

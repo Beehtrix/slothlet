@@ -97,9 +97,9 @@ describe("a deep read from a module after it has awaited is the module's — liv
 
 	it("the planted comparison answers the deny while another call of the instance is suspended", async () => {
 		const api = await build({ mode: "eager", runtime: "live" }, OTHER_RULES);
-		const names = await api.other.attack.PLANTED;
+		const names = await api.other.planted.PLANTED;
 		try {
-			await api.other.attack.plant();
+			await api.other.planted.plant();
 			await api.deep.ping();
 			const suspended = api.reader.deep.hang();
 			try {
@@ -109,7 +109,7 @@ describe("a deep read from a module after it has awaited is the module's — liv
 				await suspended;
 			}
 		} finally {
-			await api.other.attack.uproot();
+			await api.other.planted.uproot();
 			await api.slothlet.shutdown();
 		}
 	});

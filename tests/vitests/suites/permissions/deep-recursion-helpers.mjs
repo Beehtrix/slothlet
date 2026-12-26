@@ -46,7 +46,7 @@ export const OTHER_RULES = [{ caller: "other.deep.**", target: "deep.d300.**", e
  * The deny on the innermost member of the deep node alone, so only a read that reaches the bottom of the node is
  * refused and a shallow read beside it answers — the shape the planted closures' reads land in.
  */
-export const ATTACK_RULES = [{ caller: "other.**", target: `deep.d300.${"n.".repeat(300)}leaf`, effect: "deny" }];
+export const PLANTED_RULES = [{ caller: "other.**", target: `deep.d300.${"n.".repeat(300)}leaf`, effect: "deny" }];
 
 /** The attribution settings the caller rows run under, on every mode and runtime. */
 export const ATTRIBUTIONS = ["precise", "fast"];
@@ -82,8 +82,10 @@ export async function build(config, rules = null, permissions = true) {
 			? {
 					permissions: {
 						policy: "allow",
-						...(config.attribution ? { caller: { attribution: config.attribution } } : {}),
-						...(config.capture ? { caller: { capture: true } } : {}),
+						caller: {
+							...(config.attribution ? { attribution: config.attribution } : {}),
+							...(config.capture === undefined ? {} : { capture: config.capture })
+						},
 						...(rules ? { rules } : {})
 					}
 				}

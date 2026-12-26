@@ -97,7 +97,7 @@ import {
 } from "#helpers/intrinsics";
 import { GENERATION_DONE, GENERATION_EPOCH, GENERATION_RECORD } from "#helpers/flow-stores";
 import { SlothletError } from "#errors";
-import { hasEngineStack, readSitesFrom, readStack, stackBudget, stackSites, unreadError, hasFormatterHook } from "#helpers/stack-read";
+import { hasEngineStack, readSitesFrom, readStack, stackBudget, stackSites, unreadError } from "#helpers/stack-read";
 import { guardInternal, isOwnTopLevelOf, ownBindingsRefusal } from "#helpers/instance-imports";
 import { scopeOverrideTexts } from "#helpers/async-resource-context";
 // This file's own load, checked like every file of slothlet's own: a loader transformed this file's source stands the
@@ -5845,8 +5845,6 @@ function frameDefiner(running = null, stack = null) {
 	const definer = runtime_holdDetachedJob(runtime_definerAt(near, running, trace), near);
 	// A capture that ended before the walk could say (the module's frame lies past the frames of slothlet's own, as it does
 	// under the run of a run) is read further: a stack read to the end says who the code is, and one cut off again stays as read.
-	// This walk runs at a job's start, with nothing of a module's calling anything below the job's code, so no deep
-	// recursion can hide a frame past the window; a window cut off again there is Node's own recursion, which names no one.
 	if (near.truncated && trace.ranOut) {
 		const farTrace = { ranOut: false };
 		const far = runtime_captureFrames(FAR_FRAMES);
@@ -6473,21 +6471,25 @@ function runningOutsideFlow(instanceID, owners, making = false, hostOwns = true,
 		const description = describeCall(leaf);
 		return runtime_ownsPath(description.comparablePath) || runtime_ownsPath(description.realComparablePath);
 	};
-	// What a frame is to the flow: "own" (the host's code or a call of the flow's), "foreign" (another module's code, or
-	// code no file accounts for), or null (a package's or a helper's, which act for their caller).
-	const kindOf = (frame) => {
-		if (frame.evaluated || isForeignScript(frame)) return "foreign";
+	// Whether a frame runs a file of the flow's calls (true) or another module's (false); null when it is no leaf's.
+	const runtime_flowsCode = (frame) => {
 		// The copy of a call's own file the instance's loader imported: the call's code, as the frame placement below says.
 		// A call's file carries the ID its node was built under, which a reload or restart since replaced for a call whose
 		// flow outlives that copy (a snapshot it took): the copy the call ran is the call's code all the same.
 		const tag = runtime_frameInstanceTag(frame.line);
-		if (tag !== null && (tag === instanceID || runtime_builtUnderAny(owners, tag)) && runtime_ownsPath(frame.path)) return "own";
+		if (tag !== null && (tag === instanceID || runtime_builtUnderAny(owners, tag)) && runtime_ownsPath(frame.path)) return true;
 		const leaves =
 			runtime_leafFileCopyOf(frame) !== null ? null : runtime_leavesAtLocation(frame.path, frame.line, instanceID, frame.location ?? null);
-		if (leaves?.length) {
-			for (let i = 0; i < leaves.length; i++) if (ArrayMethods.includes(owners, leaves[i]) || ownsFile(leaves[i])) return "own";
-			return "foreign";
-		}
+		if (!leaves?.length) return null;
+		for (let i = 0; i < leaves.length; i++) if (ArrayMethods.includes(owners, leaves[i]) || ownsFile(leaves[i])) return true;
+		return false;
+	};
+	// What a frame is to the flow: "own" (the host's code or a call of the flow's), "foreign" (another module's code, or
+	// code no file accounts for), or null (a package's or a helper's, which act for their caller).
+	const kindOf = (frame) => {
+		if (frame.evaluated || isForeignScript(frame)) return "foreign";
+		const flows = runtime_flowsCode(frame);
+		if (flows !== null) return flows ? "own" : "foreign";
 		if (runtime_isInstanceFile(frame.path) || runtime_helperOwner(frame, null)) return null;
 		// A package's file, or one a module of the instance loaded: it acts for whoever called it.
 		if (
@@ -6570,20 +6572,27 @@ function runningOutsideFlow(instanceID, owners, making = false, hostOwns = true,
 		return { own, clean: own && ended && !foreign && !switched, found, begun, host: host === true };
 	};
 	// The deciding frame is nearly always a few frames below slothlet's own: a short capture settles it, and the stack is
-	// read further only when it does not. Cut off even then, the code is not taken for the flow's: this resolution runs
-	// at a job's start, with nothing of a module's calling anything below the job's code, so no deep recursion can hide
-	// a frame past the window there, and a window cut off again is Node's own recursion, which names no one.
+	// read further only when it does not. When the far window holds only slothlet's and Node's own frames, Node's own code
+	// is recursing between the access and the code that began it (a deep comparison in a timer's callback, say): the whole
+	// stack is read then, and only the code of a call of the flow's settles it (see runtime_ownFramePast), never the
+	// host's. Cut off otherwise, the code is not taken for the flow's.
 	const near = stack ?? runtime_captureFrames(NEAR_FRAMES);
 	let answer = decide(near);
-	if (answer.own === undefined) answer = decide(runtime_captureFrames(FAR_FRAMES));
+	if (answer.own === undefined) {
+		const far = runtime_captureFrames(FAR_FRAMES);
+		answer = decide(far);
+		if (answer.own === undefined && runtime_windowHoldsOnlyOwn(far, FAR_FRAMES)) {
+			const past = runtime_ownFramePast((frame) => runtime_flowsCode(frame) === true);
+			if (past) answer = decide(past);
+		}
+	}
 	if (answer.own === true) return { outside: false, clean: answer.clean, found: answer.found, stack: near };
 	// The leaf the code running is, read as code run while no call runs is read.
 	const trace = { ranOut: false };
 	let definer = runtime_definerAt(near, instanceID, trace, false);
 	// A capture that ended before the walk could say (the module's frame lies past the frames of slothlet's own, or what
 	// places it does) is read further, as the frames above are: a stack read to the end says who the code is, and one
-	// that is cut off again stays as read. Like the resolution above, this runs at a job's start, so no deep recursion
-	// can hide a frame past the window there; a window cut off again is Node's own recursion, which names no one.
+	// that is cut off again stays as read.
 	if (near.truncated && trace.ranOut) {
 		const farTrace = { ranOut: false };
 		const far = runtime_captureFrames(FAR_FRAMES);
@@ -8267,12 +8276,11 @@ function runtime_foreignCodeRunning(record, capture = null) {
 		if (sawPlain) return REFUSED_SUPPLIER;
 	}
 	if (!sites) return runtime_ownFramePast(isOwn, null) ? null : REFUSED_SUPPLIER;
-	if (!hasFormatterHook()) return runtime_ownFramePast(isOwn, far) ? null : REFUSED_SUPPLIER;
 	const all = runtime_captureFrames(ALL_FRAMES);
 	// The window's pass read the stack's first frames already, and the whole stack holds the same frames innermost
-	// first: the pass's answer for them is this read's too, so the whole stack is scanned on from there, and its
-	// raw sites are not gone over twice.
-	all.other = far.other;
+	// first: the pass's answer for them is this read's too, so the pass goes on over the whole stack from there,
+	// and no raw site is gone over twice.
+	all.scanned = far.other;
 	return runtime_ownFramePast(isOwn, all) ? null : REFUSED_SUPPLIER;
 }
 
@@ -8289,48 +8297,24 @@ function runtime_foreignCodeRunning(record, capture = null) {
  */
 function runtime_ownFramePast(isOwn, capture = null) {
 	let all = capture ?? runtime_captureFrames(ALL_FRAMES);
-	// The raw call sites tell which frame is the first that counts: the frames before it are never converted.
-	if (!all.past && Arrays.isArray(all.callSites))
-		all = runtime_structuredCapture(
-			copyList(all.callSites, all.other ?? runtime_firstOther(all.callSites, all.callSites.length)),
-			ALL_FRAMES
-		);
-	// Code compiled under no name has no location, as a builtin has none, but it runs in a script: it is no one's.
-	const first = Arrays.isArray(all.callSites) ? all.callSites[0] : null;
-	if (first && runtime_loadedPath(first) === null && first.getScriptHash?.() && !first.isEval?.()) return null;
-	// Consecutive frames of one script share the script's facts: the frame's path and hash name the script, so
-	// whether it is a framework path and whether it is a verified script of Node's own are read once per script of
-	// this walk. Facts about the script, never about the caller; nothing of them lives past this walk.
-	let walkedKnown = false;
-	let walkedPath = null;
-	let walkedHash = null;
-	let walkedFramework = false;
-	let walkedNode = false;
-	for (const frame of framesOf(!Arrays.isArray(all) && typeof all.lean === "function" ? all.lean() : all)) {
-		if (!walkedKnown || frame.path !== walkedPath || frame.hash !== walkedHash) {
-			walkedKnown = true;
-			walkedPath = frame.path;
-			walkedHash = frame.hash;
-			walkedFramework = isFrameworkPath(frame.path);
-			walkedNode = StringMethods.startsWith(frame.path, "node:") && runtime_isNodeScript(frame);
-		}
-		if (walkedFramework && !frame.evaluated) {
-			if (frame.enter) return null;
-			continue;
-		}
-		// A frame that only waits — one that resumed across an `await` is an ordinary frame, so this is a frame
-		// suspended inside the read — and one of the job's runners, decide nothing here, as the walks inside the
-		// window read them (see decide): the access is not the suspended call's, and is refused.
-		if (frame.async || isRunnerFrame(frame)) return null;
-		if (frame.evaluated || isForeignScript(frame)) return null;
-		if (walkedNode) continue;
-		// The running code's own frame settles the access. Code of no one's that a runner took up is still refused,
-		// as is any frame that is not own.
-		if (isOwn(frame)) {
-			all.past = true;
-			return all;
-		}
-		return null;
+	const sites = Arrays.isArray(all.callSites) ? all.callSites : null;
+	if (sites && !all.past) {
+		// The raw call sites tell which frame decides: the ones before it are never converted, and nothing below passes
+		// over a frame again.
+		const first = runtime_firstOther(sites, sites.length, all.scanned ?? 0);
+		// Code no file was loaded for (compiled under no name, evaluated, naming another source) is no one's.
+		if (first === sites.length || runtime_loadedPath(sites[first]) === null) return null;
+		all = runtime_structuredCapture(copyList(sites, first), ALL_FRAMES);
+	}
+	for (const frame of framesOf(all)) {
+		// A stack read as text has no call sites to tell by: slothlet's own frames are passed over by their path.
+		if (!sites && isFrameworkPath(frame.path) && !frame.evaluated && !frame.enter) continue;
+		// A frame that only waits and the job's runner settle nothing, as in the walks inside the window (see decide): the
+		// access is not the waiting call's.
+		if (frame.async || isRunnerFrame(frame) || frame.evaluated || isForeignScript(frame)) return null;
+		if (isFrameworkPath(frame.path) || StringMethods.startsWith(frame.path, "node:") || !isOwn(frame)) return null;
+		all.past = true;
+		return all;
 	}
 	return null;
 }
@@ -8362,29 +8346,21 @@ function runtime_windowHoldsOnlyOwn(capture, limit) {
  * How many call sites from the innermost out pass the test of {@link runtime_windowHoldsOnlyOwn}.
  * @param {Array<object>} sites - V8 call sites, innermost first.
  * @param {number} limit - How many to look at.
+ * @param {number} [from=0] - The site to start at, when an earlier pass went over the ones before it.
  * @returns {number} The index of the first that fails, or the limit.
  * @private
  */
-function runtime_firstOther(sites, limit) {
-	// Consecutive sites of one script share the script's facts: the hash names the script, and the loaded path and
-	// whether the script is Node's own are facts about the script, so this pass reads them once per script of its
-	// own. Facts about the script, never about the caller; nothing of them lives past this pass.
-	let scannedHash = null;
+function runtime_firstOther(sites, limit, from = 0) {
+	// Consecutive sites of one script share the answer to whether it is Node's own, so this pass asks it once per
+	// script. The hash says only which source a script was compiled from, so the path belongs to the key: the same
+	// source compiled under another name is another script. Nothing of it lives past this pass.
 	let scannedPath = null;
-	let scannedNodeHash = null;
+	let scannedHash = null;
 	let scannedNode = false;
-	for (let index = 0; index < limit; index++) {
+	for (let index = from; index < limit; index++) {
 		const site = sites[index];
 		const hash = site.getScriptHash?.() ?? null;
-		let path;
-		if (hash !== null && hash === scannedHash) path = scannedPath;
-		else {
-			path = runtime_loadedPath(site);
-			if (hash !== null) {
-				scannedHash = hash;
-				scannedPath = path;
-			}
-		}
+		const path = runtime_loadedPath(site);
 		if (path !== null && isFrameworkPath(path)) {
 			// A frame of slothlet's that enters a call decides (see decide): the pass fails on it. A script compiled
 			// under the name of the file slothlet wraps a built-in member with is evaluated code (see
@@ -8401,16 +8377,12 @@ function runtime_firstOther(sites, limit) {
 		if (site.isAsync?.() === true) return index;
 		if (path !== null && isRunnerFrame({ path, head: site.getFunctionName?.() ?? "", hash })) return index;
 		if (path !== null && StringMethods.startsWith(path, "node:")) {
-			let nodeScript;
-			if (hash !== null && hash === scannedNodeHash) nodeScript = scannedNode;
-			else {
-				nodeScript = runtime_isNodeScript({ path, hash });
-				if (hash !== null) {
-					scannedNodeHash = hash;
-					scannedNode = nodeScript;
-				}
+			if (path !== scannedPath || hash !== scannedHash) {
+				scannedPath = path;
+				scannedHash = hash;
+				scannedNode = runtime_isNodeScript({ path, hash });
 			}
-			if (nodeScript) continue;
+			if (scannedNode) continue;
 			return index;
 		}
 		if (path !== null) return index;
