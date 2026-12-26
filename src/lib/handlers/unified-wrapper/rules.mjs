@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-20T14:58:34-08:00 (1797807514)
+ *	@Last modified time: 2026-12-23T07:44:35-08:00 (1798040675)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -56,8 +56,10 @@ import {
 	Objects,
 	PromiseMethods,
 	Reflect,
+	Set,
 	SetMethods,
 	setFrom,
+	setToArray,
 	splitText,
 	String,
 	StringMethods,
@@ -73,6 +75,10 @@ import { INSTANCE_FIELD } from "#helpers/flow-stores";
 import { anyRunOpen, isRawRunView } from "#helpers/run-snapshot";
 import { inheritsBuiltin } from "#helpers/builtin-forms";
 import { internals as capabilityContextInternals } from "#helpers/capability-context";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 
 // This file's share of #helpers/builtins-join's internal bindings (taken once, as it loads).
 const { engineOf } = builtinsJoinInternals("lib/handlers/unified-wrapper/rules");
@@ -139,6 +145,8 @@ let trustedRootOwn,
 	capturedViewShadows,
 	capturedView,
 	isRestartStale,
+	ownObjectSite,
+	ownObjectNode,
 	isArrayIndex,
 	SlothletTypeError,
 	RESTART_FORWARD_TRAPS,
@@ -157,9 +165,16 @@ let trustedRootOwn,
 	noteInstanceChange,
 	runNodeAtPath,
 	runStoredViewFor,
+	nodeInCycle,
 	runSelfDelegated,
 	heldMemberDescriptor,
-	noteMemberChange;
+	noteMemberChange,
+	madeOriginal,
+	runtime_unwrapClassInstance,
+	answerNode,
+	answerNodesBelow,
+	STAND_IN_RECORDS,
+	moduleHandedOf;
 /** The registered `UnifiedWrapper`: the only class this layer's constructor builds for. @type {Function|undefined} */
 let realClass;
 
@@ -799,6 +814,49 @@ function enforceCallAtPath(wrapper, targetPath, args) {
 }
 
 /**
+ * Decide a call to a node that has not loaded yet when it is made, by the path the caller names, as the call is decided once
+ * the node has loaded: a call the rules refuse throws `PERMISSION_DENIED` at the call, and one they allow goes on to wait for the
+ * load. Nothing is decided here, and the call is left to the decision it gets after the load, when the permission system is off,
+ * when the target is a private name (module privacy needs the node's own file), when changes queued through stand-ins may move
+ * the node, and when a principal a rule requires is stale (the call is then promoted, as a loaded node's is).
+ * The check of a leaf's own function handed over as a value, the refusal of a removed caller, and the crossing of the arguments before
+ * conditions see them are decided once the node has loaded.
+ * A node a module keeps inside returned data (`(await caller.handBox()).node.peek()`) reaches a stand-in that has not loaded and is decided here like any call.
+ *
+ * @param {object} wrapper - The wrapper the stand-in waits for.
+ * @param {string} targetPath - The api path of the node the stand-in stands for.
+ * @param {Array<*>} args - The call's arguments.
+ * @returns {void}
+ * @throws {SlothletError} PERMISSION_DENIED when a caller may not call it.
+ * @private
+ */
+function enforceUnloadedCall(wrapper, targetPath, args) {
+	const permissionManager = wrapper.____slothlet.handlers?.permissionManager;
+	if (!permissionManager?.isEnabled() || permissionManager.isPrivateTarget?.(targetPath)) return;
+	if (wrapper.____slothletInternal.pendingChanges?.length) return;
+	const decision = resolveEnforcedCaller(wrapper);
+	if (decision.verdict === "allow") return;
+	if (decision.verdict === "deny")
+		throw new wrapper.____SlothletError("PERMISSION_DENIED", { caller: null, target: segmentsOf(targetPath) });
+	const runtimeContext = decision.ctx?.context ?? null;
+	const callers = concatLists([decision.callerWrapper], decision.ceilings);
+	for (let ofIndex = 0; ofIndex < callers.length; ofIndex++) {
+		const internal = callers[ofIndex].____slothletInternal;
+		const stale = permissionManager.stalePrincipals?.(
+			internal?.apiPath ?? "",
+			targetPath,
+			internal?.filePath ?? null,
+			null,
+			runtimeContext
+		);
+		if (stale && stale.length !== 0) return;
+	}
+	for (let ofIndex = 0; ofIndex < callers.length; ofIndex++) {
+		enforceCallAs(wrapper, permissionManager, callers[ofIndex], targetPath, runtimeContext, { args, target: targetPath }, false);
+	}
+}
+
+/**
  * The rule {@link assertOwnedWrite} applies, for a change at a full api path: the one a loaded node applies to
  * a change to its member, and a lazy stand-in to a change at the path it stands for, before the node has loaded (#653).
  *
@@ -1232,11 +1290,14 @@ function enforceNodeReportRead(wrapper, nodePath, callerOverride) {
  *   same module under different `context.run({...}, …)` scopes — never share one
  *   snapshot; this keeps conditional rules evaluating against the correct context.
  *   Omitted for synchronous getTrap reads, which read the live context directly.
+ * @param {{wrapper: object, reader: object}|null} [kept] - The access a node a module kept is making.
+ * @param {object|null} [access] - The access the read is part of.
+ * @param {boolean} [moduleOnly=false] - Decide only what a module reads: the host's read is allowed as it is.
  * @returns {void}
  * @throws {SlothletError} PERMISSION_DENIED when the read is denied by a rule.
  * @private
  */
-function enforceRead(wrapper, prop, resolvedValue, callerOverride, kept = null, access = null) {
+function enforceRead(wrapper, prop, resolvedValue, callerOverride, kept = null, access = null, moduleOnly = false) {
 	const pm = wrapper.____slothlet.handlers?.permissionManager;
 	// Cheap short-circuit first: skip all classification work when gating is off.
 	if (!pm || !pm.isEnabled() || !pm.isReadGatingEnabled()) return;
@@ -1245,7 +1306,7 @@ function enforceRead(wrapper, prop, resolvedValue, callerOverride, kept = null, 
 	if (isBuiltinFunctionMember(wrapper, prop)) return;
 
 	const targetPath = memberPathOf(wrapper, prop);
-	const decision = readGateDecision(wrapper, targetPath, callerOverride, kept, access);
+	const decision = readGateDecision(wrapper, targetPath, callerOverride, kept, access, null, "read", moduleOnly);
 	if (decision.allowed) return;
 	throw new wrapper.____SlothletError("PERMISSION_DENIED", {
 		caller: decision.caller,
@@ -1272,10 +1333,20 @@ function enforceRead(wrapper, prop, resolvedValue, callerOverride, kept = null, 
  *   when the read is answered after the access that made it has ended (see {@link pinReader}).
  * @param {"read"|"call"} [operation="read"] - The operation decided, by the rules whose access level covers it: a
  *   read, or the call running a getter is.
+ * @param {boolean} [moduleOnly=false] - Decide only what a module reads: a host read is allowed.
  * @returns {{allowed: boolean, caller: string|null}} Verdict and the resolved caller path.
  * @private
  */
-function readGateDecision(wrapper, targetPath, callerOverride, kept = null, access = null, pinned = null, operation = "read") {
+function readGateDecision(
+	wrapper,
+	targetPath,
+	callerOverride,
+	kept = null,
+	access = null,
+	pinned = null,
+	operation = "read",
+	moduleOnly = false
+) {
 	// #283: slothlet's OWN reserved marker keys (____isVersionDispatcher/____logicalPath) are framework
 	// machinery, not a consumer's module-private member. When they are carried by a branded
 	// framework-internal wrapper (a version dispatcher, or a wrapper it merged into), exempt reads of
@@ -1295,6 +1366,8 @@ function readGateDecision(wrapper, targetPath, callerOverride, kept = null, acce
 		callerOverride === undefined ? (pinned ?? accessEntry(access, wrapper)) : null
 	);
 	if (decision.verdict === "allow") {
+		// A read that decides only what a module reads leaves the host's answer as it is.
+		if (moduleOnly) return { allowed: true, caller: null };
 		// Host-initiated, normally exempt — but a module-private target still routes through
 		// enforcement so the `permissions.private.host` policy applies and is audited (#260).
 		const hostPm = wrapper.____slothlet.handlers.permissionManager;
@@ -1628,9 +1701,17 @@ function memberHoldsCode(member, depth, budget) {
  * @throws {SlothletError} `PERMISSION_DENIED` when the node's rules refuse the call.
  * @private
  */
-function gateLeafCopy(slothlet, original, args, thisArg, ownToo = false) {
+function gateLeafCopy(slothlet, original, args, thisArg, ownToo = false, state = null) {
 	if (typeof original !== "function" || !slothlet?.handlers?.permissionManager?.isEnabled?.()) return;
-	const leaf = trustedRootOwn.implWrapperOf(original);
+	let leaf = trustedRootOwn.implWrapperOf(original, slothlet);
+	if (leaf === undefined && ownToo && state !== null) {
+		// A function slothlet cannot name (#1606): the unread getters of the module that handed it out, which the
+		// caller may be refused, run once, as their own module and not through the caller's check, and what one
+		// answers is what the call is decided by.
+		const decided = unresolvedLeafOf(slothlet, original, state.from);
+		if (decided !== undefined && decided.refuse !== undefined) throw unreadGetterRefusal(slothlet, decided.refuse);
+		leaf = decided?.leaf;
+	}
 	if (leaf !== undefined) {
 		if (ownToo && WeakSetMethods.has(trustedRootOwn.genuineWrappers, leaf) && leaf.____slothlet === slothlet)
 			enforcePermission(leaf, args, false, null, null, null, thisArg);
@@ -1639,6 +1720,343 @@ function gateLeafCopy(slothlet, original, args, thisArg, ownToo = false) {
 	const node = leafOfCopy(slothlet, original);
 	if (node === null) return;
 	enforcePermission(node, args, false, null, null, null, thisArg);
+}
+
+/**
+ * The unread getters of the modules of an instance (#1606), by the module's id, as the resolution last derived them:
+ * the accessor members of the nodes the ownership stack holds for the module and of the nodes below them, and
+ * whether any rule, for any caller, could refuse one of their answers. Derived from the stack, and from the nodes'
+ * own members by descriptor, so nothing of a module's runs to list them; kept until the rule epoch or the module's
+ * version changes, and a record whose getter the node no longer holds is dropped, so a reload's getters are listed
+ * from its own nodes.
+ * @type {WeakMap<object, Map<string, {epoch: number, version: number, records: Array<object>, matters: boolean}>>}
+ * @private
+ */
+const UNREAD_GETTERS = new WeakMap();
+
+/**
+ * How deep below a module's mounted node the walk for its unread getters goes, and how many nodes it visits: a
+ * module's own subtree, however it is nested. A node below it that is its own module's mount is the other module's,
+ * found through that module's own paths.
+ * @type {number}
+ * @private
+ */
+const UNREAD_GETTER_DEPTH = 8;
+
+/**
+ * How many nodes one derivation of a module's unread getters may visit at most.
+ * @type {number}
+ * @private
+ */
+const UNREAD_GETTER_BUDGET = 256;
+
+/**
+ * One unread getter of a module (#1606): the node it belongs to, its key, the getter itself, and the api path its
+ * answer is recorded at.
+ * @typedef {{wrapper: object, key: string, getter: Function, path: string}} UnreadGetter
+ */
+
+/**
+ * The unread getters of the module `from` belongs to (#1606), and whether any rule, for any caller, could refuse one
+ * of their answers: the accessor members of the nodes the ownership stack holds for the module and of the nodes
+ * below them. Found by descriptors alone, so nothing of the module's runs to list them: an accessor the node holds
+ * as its own member, or one the object it fronts holds (a class instance's, along its prototype) — never one a
+ * module's own Proxy answers, which has none to run. Kept until the rule epoch or the module's version changes.
+ *
+ * @param {object} slothlet - The instance.
+ * @param {object} from - The module that handed the function out.
+ * @param {string} moduleID - The module's id.
+ * @param {number} epoch - The current rule epoch.
+ * @param {number} version - The module's current unread-getter version.
+ * @returns {{records: Array<UnreadGetter>, matters: boolean}} The getters, and whether any rule could refuse one.
+ * @private
+ */
+function unreadGettersOf(slothlet, from, moduleID, epoch, version) {
+	let byModule = WeakMapMethods.get(UNREAD_GETTERS, slothlet);
+	if (byModule === undefined) {
+		byModule = new Map();
+		WeakMapMethods.set(UNREAD_GETTERS, slothlet, byModule);
+	}
+	const cached = MapMethods.get(byModule, moduleID);
+	if (cached !== undefined && cached.epoch === epoch && cached.version === version) return cached;
+	const records = [];
+	const seen = new Set();
+	const budget = { remaining: UNREAD_GETTER_BUDGET };
+	const ownership = slothlet.handlers.ownership;
+	const paths = ownership === undefined || ownership === null ? undefined : MapMethods.get(ownership.moduleToPath, moduleID);
+	const list = paths === undefined ? null : setToArray(paths);
+	for (let index = 0; list !== null && index < list.length; index++) {
+		const node = nodeAtPath(slothlet, list[index]);
+		if (node === null || node === undefined) continue;
+		collectUnreadGetters(node, records, seen, budget, UNREAD_GETTER_DEPTH);
+	}
+	const permissionManager = slothlet.handlers.permissionManager;
+	let matters = false;
+	for (let index = 0; index < records.length && !matters; index++) matters = permissionManager.unreadGetterMayRefuse(records[index].path);
+	const derived = { epoch, version, records, matters };
+	MapMethods.set(byModule, moduleID, derived);
+	return derived;
+}
+
+/**
+ * Add the accessor members of one node and the nodes below it (#1606) to a derivation's records: each getter once,
+ * by the node and its key. A getter the node holds as its own member is its adopted one (the read of it runs the
+ * module's own getter); one the object it fronts holds is found on the object, its own or inherited along its
+ * prototype, and run as the module's own. The walk reads descriptors alone, so nothing of the module's runs, and
+ * never enters a node whose module is gone or one below another module's mount.
+ *
+ * @param {object} wrapper - The node.
+ * @param {Array<UnreadGetter>} records - The derivation's records, added to.
+ * @param {Set<object>} seen - The nodes visited, added to.
+ * @param {{remaining: number}} budget - The nodes the derivation may still visit.
+ * @param {number} depth - The levels still to walk.
+ * @returns {void}
+ * @private
+ */
+function collectUnreadGetters(wrapper, records, seen, budget, depth) {
+	if (depth <= 0 || budget.remaining <= 0) return;
+	if (wrapper === null || (typeof wrapper !== "object" && typeof wrapper !== "function") || SetMethods.has(seen, wrapper)) return;
+	SetMethods.add(seen, wrapper);
+	const internal = wrapper.____slothletInternal;
+	if (internal === undefined || internal === null || internal.invalid === true || internal.removed === true) return;
+	budget.remaining -= 1;
+	const path = typeof internal.apiPath === "string" ? internal.apiPath : "";
+	const held = new Set();
+	for (let index = 0, keys = Reflect.ownKeys(wrapper); index < keys.length; index++) {
+		const key = keys[index];
+		if (typeof key !== "string") continue;
+		const descriptor = Objects.getOwnPropertyDescriptor(wrapper, key);
+		if (descriptor === undefined || typeof descriptor.get !== "function") continue;
+		pushUnreadGetter(wrapper, key, path, records, held, descriptor);
+	}
+	const impl = internal.impl;
+	if (impl !== null && typeof impl === "object" && !util.types.isProxy(impl) && !isTerminalData(impl)) {
+		for (let holder = impl, hops = 0; holder !== null && holder !== undefined && holder !== Objects.prototype && hops < 4; hops++) {
+			for (let index = 0, keys = Reflect.ownKeys(holder); index < keys.length; index++) {
+				const key = keys[index];
+				if (typeof key !== "string" || SetMethods.has(held, key)) continue;
+				const descriptor = Reflect.getOwnPropertyDescriptor(holder, key);
+				if (descriptor === undefined || typeof descriptor.get !== "function") continue;
+				pushUnreadGetter(wrapper, key, path, records, held);
+			}
+			holder = Objects.getPrototypeOf(holder);
+		}
+	}
+	if (depth <= 1) return;
+	for (let index = 0, keys = Reflect.ownKeys(wrapper); index < keys.length; index++) {
+		const key = keys[index];
+		const descriptor = Objects.getOwnPropertyDescriptor(wrapper, key);
+		if (descriptor === undefined || !("value" in descriptor)) continue;
+		const child = resolveWrapper(descriptor.value);
+		if (child !== null) collectUnreadGetters(child, records, seen, budget, depth - 1);
+	}
+	// The nodes standing for what the node's getters answered hang off it unindexed, so the member walk above does
+	// not reach them: their own getters (one beneath another getter, a class instance's accessor) are the module's.
+	if (typeof answerNodesBelow === "function") {
+		const below = answerNodesBelow(wrapper);
+		const list = below === undefined || below === null ? null : setToArray(below);
+		for (let index = 0; list !== null && index < list.length; index++) {
+			const answer = list[index];
+			if (SetMethods.has(seen, answer)) continue;
+			collectUnreadGetters(answer, records, seen, budget, depth - 1);
+		}
+	}
+}
+
+/**
+ * Add one getter of a node to a derivation's records (#1606): the module's own getter for the key, found from the
+ * object the node fronts where it holds one, or the accessor the node itself carries; never `then`, which an `await`
+ * asks for, a framework key, or an engine accessor.
+ *
+ * @param {object} wrapper - The node.
+ * @param {string} key - The member's key.
+ * @param {string} path - The node's api path.
+ * @param {Array<UnreadGetter>} records - The derivation's records, added to.
+ * @param {Set<string>} held - The keys of the node recorded so far, added to.
+ * @param {PropertyDescriptor} descriptor - The descriptor the walk found the accessor in: the node's own, or one the
+ *   object it fronts holds, along its prototype (a class instance's accessor) — what the node answers with.
+ * @returns {void}
+ * @private
+ */
+function pushUnreadGetter(wrapper, key, path, records, held, descriptor) {
+	if (key === "then" || isFrameworkReservedKey(key)) return;
+	if (SetMethods.has(held, key)) return;
+	SetMethods.add(held, key);
+	const accessor = typeof wrapper.___implAccessor === "function" ? wrapper.___implAccessor(key) : null;
+	const getter =
+		accessor !== null && accessor.proxy !== true && typeof accessor.descriptor?.get === "function"
+			? accessor.descriptor.get
+			: typeof descriptor?.get === "function"
+				? descriptor.get
+				: Objects.getOwnPropertyDescriptor(wrapper, key)?.get;
+	if (typeof getter !== "function") return;
+	listPush(records, { wrapper, key, getter, path: path === "" ? key : `${path}.${key}` });
+}
+
+/**
+ * What a call of a function slothlet cannot name is decided by (#1606): the unread getters of the module that handed
+ * the function out, which the caller may be refused, run once, as their own module and not through the caller's
+ * check, and what one answers is recorded as the node standing at the getter's path — which the call is then decided
+ * by, as the same function stored as a data member is. No getter runs when no rule, for any caller, could refuse one
+ * of the module's unread getters, or when the caller was told already and nothing has changed since: the caller is
+ * found only then, and what it was told holds until a rule, the module, or a recorded answer changes.
+ *
+ * @param {object} slothlet - The instance.
+ * @param {*} original - The function being used, as the caller holds it.
+ * @param {object|null} from - The module that handed it out, or null when none is known.
+ * @param {Array<object>|null} [readers=null] The callers to decide for, resolved already, when the call's own gate
+ *   has them; resolved here when not.
+ * @returns {object|string|undefined} The node the use is decided by, the path of the getter whose throw refuses the
+ *   caller's unidentified functions of the module, or undefined when nothing decides it.
+ * @private
+ */
+function unresolvedLeafOf(slothlet, original, from, readers = null) {
+	const permissionManager = slothlet.handlers.permissionManager;
+	if (!permissionManager.isEnabled() || !permissionManager.unreadGettersPossible()) return undefined;
+	const raw = madeOriginal(original);
+	if (raw === null || (typeof raw !== "object" && typeof raw !== "function") || util.types.isProxy(raw)) return undefined;
+	if (trustedRootOwn.implWrapperOf(raw, slothlet) !== undefined || leafOfCopy(slothlet, raw) !== null) return undefined;
+	const moduleID = from?.____slothletInternal?.moduleID;
+	if (typeof moduleID !== "string" || moduleID === "") return undefined;
+	const epoch = permissionManager.ruleEpoch;
+	const version = permissionManager.unreadModuleVersion(moduleID);
+	const unread = unreadGettersOf(slothlet, from, moduleID, epoch, version);
+	if (unread.records.length === 0 || !unread.matters) return undefined;
+	const identity = readers === null ? slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID) : null;
+	const caller = readers === null ? identity?.currentWrapper : readers[0];
+	if (caller === undefined || caller === null) return undefined;
+	if (caller.____slothletInternal?.moduleID === moduleID) return undefined;
+	// What a caller was told is kept per the caller's module, not the leaf that happens to run: every leaf of the
+	// module is told the same about the module that handed the function out (#1606). The ceilings of the caller —
+	// every call its ceiling runs inside — are resolved only when the caller is not told yet: what it was told
+	// decides without them.
+	const callerID = String(caller.____slothletInternal?.moduleID ?? "");
+	const memo = permissionManager.unreadMemoGet(callerID, moduleID, epoch, version);
+	if (memo !== undefined) return memo.refuse === null ? undefined : { refuse: memo.refuse };
+	if (readers === null) readers = concatLists([caller], identityCeilings(identity));
+	if (readers.length === 0) return undefined;
+	return resolveUnreadGetters(slothlet, raw, from, moduleID, epoch, version, unread.records, readers, callerID, permissionManager);
+}
+
+/**
+ * Run the unread getters of a module (#1606) that a reader may be refused, until one answers `raw`: each runs once,
+ * as its own module and not through the caller's check (as a read of it as the module does), its answer is recorded
+ * as the node standing at the getter's path, and a promise it answered is left alone, its rejection marked handled —
+ * a run of the getter no reader asked for never ends a process. A getter that threw answers nothing and is not run
+ * again; when none answered and one threw, the caller's unidentified functions of the module are refused until a
+ * read answers, and the getter whose throw said so is named.
+ *
+ * @param {object} slothlet - The instance.
+ * @param {object|Function} raw - The function being used.
+ * @param {object|null} from - The module that handed the function out, as the resolution was given it.
+ * @param {string} moduleID - The handing module's id.
+ * @param {number} epoch - The current rule epoch.
+ * @param {number} version - The module's current unread-getter version.
+ * @param {Array<UnreadGetter>} records - The module's unread getters.
+ * @param {Array<object>} readers - The callers to decide for.
+ * @param {string} callerID - The caller module's id, what its memo is kept under.
+ * @param {object} permissionManager - The instance's permission manager.
+ * @returns {{leaf: object}|{refuse: string}|undefined} The node the use is decided by, the getter whose throw
+ *   refuses it, or undefined when nothing decides it.
+ * @private
+ */
+function resolveUnreadGetters(slothlet, raw, from, moduleID, epoch, version, records, readers, callerID, permissionManager) {
+	let refused = null;
+	let currentVersion = version;
+	// A getter that answered may have made a node the first listing could not see (one getter beneath another, a class
+	// instance's accessor): the listing is made again from what now stands, and the getters it holds are decided too.
+	// A getter runs once, so the passes end.
+	for (;;) {
+		let recorded = false;
+		for (let index = 0; index < records.length; index++) {
+			const record = records[index];
+			const state = permissionManager.unreadGetterState(record.wrapper, record.key);
+			if (state !== undefined) {
+				// A getter that threw answers nothing and is not run again (#1606): its throw refuses a reader who
+				// may be refused it still, whoever asked before. The memo only caches what a resolution told one
+				// caller — the getter's own throw is the refusal's record, so a rule added after it, and a second
+				// denied module's call, are decided by it the same way.
+				if (state === "threw") {
+					let refuses = false;
+					for (let ofIndex = 0; ofIndex < readers.length && !refuses; ofIndex++)
+						refuses = permissionManager.unreadGetterRefuses(String(readers[ofIndex]?.____slothletInternal?.apiPath ?? ""), record.path);
+					if (refuses) refused ??= record.path;
+				}
+				continue;
+			}
+			let refuses = false;
+			for (let ofIndex = 0; ofIndex < readers.length && !refuses; ofIndex++)
+				refuses = permissionManager.unreadGetterRefuses(String(readers[ofIndex]?.____slothletInternal?.apiPath ?? ""), record.path);
+			if (!refuses) continue;
+			permissionManager.unreadGetterMarkRun(record.wrapper, record.key, false);
+			try {
+				const answer = runAsMaker(record.wrapper, record.getter, record.wrapper.____slothletInternal.proxy, [], false, true);
+				// A promise the getter answered is not followed: the run of the getter no reader asked for leaves its
+				// rejection handled, so it never ends a process (#1606).
+				if (answer !== null && typeof answer === "object" && util.types.isPromise(answer)) PromiseMethods.catch(answer, () => {});
+				// Under fast attribution with the async runtime a class instance arrives inside the context wrapper that runtime
+				// puts on it; the check looks at the instance behind it, and the node records that instance.
+				const value = runtime_unwrapClassInstance(madeOriginal(answer));
+				if (
+					value !== null &&
+					(typeof value === "object" || typeof value === "function") &&
+					!util.types.isProxy(value) &&
+					!isTerminalData(value) &&
+					trustedRootOwn.implWrapperOf(value, slothlet) === undefined &&
+					registeredWrapper(value) === undefined
+				) {
+					answerNode(record.wrapper, record.key, value);
+					recorded = true;
+				}
+			} catch {
+				permissionManager.unreadGetterMarkRun(record.wrapper, record.key, true);
+				if (refused === null) refused = record.path;
+			}
+			const leaf = trustedRootOwn.implWrapperOf(raw, slothlet);
+			if (leaf !== undefined) {
+				permissionManager.unreadMemoSet(callerID, moduleID, epoch, currentVersion, null);
+				return { leaf };
+			}
+		}
+		if (!recorded) break;
+		currentVersion = permissionManager.unreadModuleVersion(moduleID);
+		records = unreadGettersOf(slothlet, from, moduleID, epoch, currentVersion).records;
+	}
+	permissionManager.unreadMemoSet(callerID, moduleID, epoch, currentVersion, refused);
+	return refused === null ? undefined : { refuse: refused };
+}
+
+/**
+ * The module that handed a function out (#1606): the one the caller's view of it crossed out as from, the maker of
+ * the stand-in that stands for it, or — under `permissions.caller.attribution: "fast"`, where no stand-in is made —
+ * the module the hand-out of the function was recorded as (see `moduleHandedOf`). Null when none of the instance's
+ * modules handed it over.
+ *
+ * @param {*} value - The function as the caller holds it.
+ * @returns {object|null} The module's wrapper, or null.
+ * @private
+ */
+function handedFrom(value) {
+	return WeakMapMethods.get(CROSSINGS, value)?.from ?? WeakMapMethods.get(STAND_IN_RECORDS, value)?.owner ?? moduleHandedOf(value) ?? null;
+}
+
+/**
+ * The refusal a resolution's thrown getter asks for (#1606): the caller's unidentified functions of the module are
+ * refused until a read answers, and the getter that threw names itself.
+ *
+ * @param {object} slothlet - The instance.
+ * @param {string} getterPath - The api path of the getter that threw.
+ * @returns {SlothletError} The error to throw.
+ * @private
+ */
+function unreadGetterRefusal(slothlet, getterPath) {
+	const identity = slothlet.contextManager?.getCallerIdentity?.(slothlet.instanceID);
+	const callerPath = String(identity?.currentWrapper?.____slothletInternal?.apiPath ?? "");
+	return new SlothletError(
+		"PERMISSION_DENIED",
+		{ caller: callerPath, target: segmentsOf(getterPath) },
+		{ hint: "HINT_UNREAD_GETTER_REFUSED" }
+	);
 }
 
 /**
@@ -2029,15 +2447,32 @@ function enforcePermission(wrapper, callArgs, promote = false, kept = null, reso
 	const runtimeContext = ctx?.context ?? null;
 	// A leaf's own function handed over as a value (imported raw from its file) is gated for the caller as though
 	// it had called it through `self` (#597): the call it is handed to would otherwise run it with its own rights.
-	const handed = handedLeafFunctions(thisArg, callArgs, wrapper.____slothlet);
+	// A function slothlet cannot name (#1606) is collected beside them: the unread getters of the module that handed
+	// it out decide what the caller may do with it.
+	const handedReaders = concatLists([callerWrapper], ceilings);
+	const unresolvedHanded = permissionManager.unreadGettersPossible() ? [] : null;
+	const handed = handedLeafFunctions(thisArg, callArgs, wrapper.____slothlet, unresolvedHanded);
 	if (handed) {
 		for (let h = 0; h < handed.length; h++) {
 			const leaf = handed[h];
 			const leafPath = leaf.____slothletInternal.apiPath;
-			for (let ofIndex = 0, ofList = concatLists([callerWrapper], ceilings); ofIndex < ofList.length; ofIndex++) {
+			for (let ofIndex = 0, ofList = handedReaders; ofIndex < ofList.length; ofIndex++) {
 				const caller = ofList[ofIndex];
 				enforceCallAs(leaf, permissionManager, caller, leafPath, runtimeContext, { args: [], target: leafPath }, false);
 			}
+		}
+	}
+	if (unresolvedHanded !== null && unresolvedHanded.length > 0) {
+		for (let u = 0; u < unresolvedHanded.length; u++) {
+			const decided = unresolvedLeafOf(wrapper.____slothlet, unresolvedHanded[u], handedFrom(unresolvedHanded[u]), handedReaders);
+			if (decided !== undefined && decided.refuse !== undefined) throw unreadGetterRefusal(wrapper.____slothlet, decided.refuse);
+			// The answer recorded, the function is a leaf of the module that handed it out now: gated as one is, for
+			// the caller and every ceiling of its (#597).
+			const leaf = decided?.leaf;
+			if (leaf === undefined || leaf.____slothletInternal?.moduleID === wrapper.____slothletInternal?.moduleID) continue;
+			const leafPath = leaf.____slothletInternal.apiPath;
+			for (let ofIndex = 0, ofList = handedReaders; ofIndex < ofList.length; ofIndex++)
+				enforceCallAs(leaf, permissionManager, handedReaders[ofIndex], leafPath, runtimeContext, { args: [], target: leafPath }, false);
 		}
 	}
 	let gate = enforceCallAs(wrapper, permissionManager, callerWrapper, targetPath, runtimeContext, callMeta, promote);
@@ -2322,8 +2757,12 @@ function shellValue(wrapper, prop) {
 	} else if (impl !== null && (typeof impl === "object" || typeof impl === "function")) raw = wrapper.___readImplMember(prop);
 	if (isTerminalData(raw) || raw === undefined) return raw;
 	// An array's element or member gets its node from a read, which leaves it cached on the wrapper; the cache is
-	// the node itself, where the read hands a module a view bound to it.
+	// the node itself, where the read hands a module a view bound to it. A member that is the node's own array
+	// (a cycle read) answers with that node's proxy without a read caching it first (#2072): no route hands out a
+	// raw module value because a lookup came back empty.
 	if (Arrays.isArray(impl) && !held()) Reflect.get(proxy, prop);
+	const cycle = nodeInCycle(wrapper, raw);
+	if (cycle !== null) return cycle.___createProxy();
 	const cached = held();
 	return cached && "value" in cached && resolveWrapper(cached.value) !== null ? cached.value : raw;
 }
@@ -2513,6 +2952,26 @@ function receiverIsForeign(wrapper, receiver) {
 		receiver !== wrapper.____slothletInternal.proxy &&
 		(typeof receiver === "object" || typeof receiver === "function")
 	);
+}
+
+/**
+ * The node standing in the reader's tree for the object a node holds of its own (see `ownObjectSite` in values): the node
+ * above it as the reader's tree holds it — found as that node is found, by its own object when it stands for one too —
+ * then the node standing at the member for the object. A run's view of a key it borrows reads through the instance's own
+ * node, which is then the node above. No getter runs (#1469).
+ * @param {{parent: object, prop: string, raw: object|Function}} site - Where the node stands.
+ * @param {object} wrapper - The node's wrapper.
+ * @returns {object|null} The node, or null when none stands for the object.
+ * @private
+ */
+function ownObjectTarget(site, wrapper) {
+	const parent = site.parent;
+	const above = isRestartStale(parent) ? parent.___resolveRestartTarget() : parent.____slothletInternal.proxy;
+	const reading = registeredWrapper(above) ?? parent;
+	// The reader's tree holds the very node above it (a key a run borrows reads the instance's own node): the node standing
+	// for the object there is this one.
+	if (reading === parent) return wrapper.____slothletInternal.proxy;
+	return ownObjectNode(reading, site.prop, site.raw);
 }
 
 /**
@@ -2777,6 +3236,7 @@ export function RulesLayer(Base) {
 					assertOwnedWrite,
 					assertOwnedWriteAt,
 					enforceCallAtPath,
+					enforceUnloadedCall,
 					rulesShared,
 					takeCapturedAccess,
 					withKeptAccessorRead,
@@ -2845,12 +3305,15 @@ export function RulesLayer(Base) {
 					isModuleProxy = methods.is.moduleProxy;
 					moduleProxyRoute = methods.is.moduleProxyRoute;
 					isRestartStale = methods.is.restartStale;
+					ownObjectSite = methods.values.ownObjectSite;
+					ownObjectNode = methods.values.ownObjectNode;
 					isSharedValue = methods.is.sharedValue;
 					isSlothletValue = methods.is.slothletValue;
 					isTerminalData = methods.is.terminalData;
 					ADOPTED_ACCESSORS = methods.nodes.ADOPTED_ACCESSORS;
 					makerOf = methods.nodes.makerOf;
 					nodeAtPath = methods.node.atPath;
+					nodeInCycle = methods.node.inCycle;
 					prototypeGiven = methods.prototype.given;
 					runAsMaker = methods.run.asMaker;
 					hostOnInstance = methods.run.hostOnInstance;
@@ -2863,6 +3326,12 @@ export function RulesLayer(Base) {
 					runSelfDelegated = methods.run.runSelfDelegated;
 					heldMemberDescriptor = methods.traps.heldMemberDescriptor;
 					noteMemberChange = methods.traps.noteMemberChange;
+					madeOriginal = methods.membrane.madeOriginal;
+					runtime_unwrapClassInstance = methods.uw.runtime_unwrapClassInstance;
+					answerNode = methods.values.answerNode;
+					answerNodesBelow = methods.values.answerNodesBelow;
+					STAND_IN_RECORDS = methods.membrane.STAND_IN_RECORDS;
+					moduleHandedOf = methods.membrane.moduleHandedOf;
 					capturedViewShadows = methods.captured.viewShadows;
 					FRAMEWORK_MEMBERS = methods.views.FRAMEWORK_MEMBERS;
 					hasOwn = methods.has.own;
@@ -3437,8 +3906,17 @@ export function RulesLayer(Base) {
 				const slothlet = wrapper.____slothlet;
 				let node = slothlet.api;
 				let from = 0;
-				// The reader's tree at a key a run borrows (#936) is the run's view of it.
-				if (slothlet._borrowers !== 0 && segments.length !== 0) {
+				// A node standing for its own object — one made for what a getter answered, one below it, or a data member's node
+				// whose object the module has since replaced in its export — is found in the reader's tree by that object, as
+				// plain JavaScript reads the object a reference holds (#1469): its path there may hold another object, or reach
+				// it only by running the getter again. The node above it is found as the reader's tree holds it, and the node
+				// standing there for the object is looked up, never answered by the getter.
+				const site = ownObjectSite(wrapper);
+				const ownNode = site === null ? null : ownObjectTarget(site, wrapper);
+				if (ownNode !== null) {
+					node = ownNode;
+					from = segments.length - propChain.length;
+				} else if (slothlet._borrowers !== 0 && segments.length !== 0) {
 					const started = treeBorrow.start(slothlet, segments[0]);
 					if (started !== undefined) {
 						node = started;

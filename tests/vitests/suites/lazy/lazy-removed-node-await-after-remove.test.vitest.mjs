@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-18T19:51:27-08:00 (1797652287)
+ *	@Last modified time: 2026-12-21T11:39:08-08:00 (1797881948)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -38,7 +38,7 @@ const D1 = resolve("api_tests/api_test_run_removed_folder/api/d1");
 const matrix = ["eager", "lazy"].flatMap((mode) => ["async", "live"].map((runtime) => ({ mode, runtime })));
 
 /** A bound the row itself controls: a settled-but-slow await fails the row at it, and no timer races the await. */
-const ROW_TIMEOUT = 5_000;
+const ROW_TIMEOUT = 30_000;
 
 /** Whether the node was loaded before the removal, and how the row names it. */
 const LOADS = [

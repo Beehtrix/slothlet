@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-08T04:43:57-08:00 (1796733837)
+ *	@Last modified time: 2026-12-20T02:28:00-08:00 (1797762480)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -74,6 +74,11 @@
  * @internal
  */
 
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 // Every built-in this file uses, read from the global once, now. The file imports nothing, so these are what the global
 // holds when the first copy of slothlet evaluates it.
 const NativeReflect = globalThis.Reflect;
@@ -393,6 +398,15 @@ export const TIER2_KEYS = (() => {
 	add("node:module.Module.prototype", ["_compile"]);
 	add("process", ["binding"]);
 	add("node:module", ["register", "registerHooks"]);
+	add("node:inspector.Session.prototype", ["connect"]);
+	add("node:inspector.Session.prototype", ["connectToMainThread"]);
+	add("node:inspector.Session.prototype", ["post"]);
+	add("node:inspector", ["open"]);
+	add("node:inspector", ["url"]);
+	add("node:inspector/promises.Session.prototype", ["post"]);
+	add("process", ["_debugProcess"]);
+	add("process", ["kill"]);
+	add("process", ["_kill"]);
 	// promise, function-source, clone
 	add("Promise.prototype", ["then"]);
 	add("Function.prototype", ["toString"]);

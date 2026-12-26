@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-01T03:03:33-08:00 (1796123013)
+ *	@Last modified time: 2026-12-20T02:28:01-08:00 (1797762481)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -16,7 +16,9 @@
 /**
  * @fileoverview The built-in capability entry points: the function constructors by every route, the `vm` compile
  * functions, `Module.prototype._compile`, `process.binding` and `module.register`/`registerHooks`, wrapped while any
- * instance holds the patch. Its body is in `helpers/capability-context`.
+ * instance holds the patch. Also the inspector's entry points: `inspector.Session`'s `connect`, `connectToMainThread`
+ * and `post`, `inspector.open`, `inspector.url`, `process._debugProcess`, `process.kill` and `process._kill`. Its body
+ * is in `helpers/capability-context`.
  * @module @cldmv/slothlet/patches/code-capabilities
  * @internal
  *
@@ -30,6 +32,10 @@
 
 import { internals as patchDeclarationInternals } from "#helpers/patch-declaration";
 import { internals as capabilityContextInternals } from "#helpers/capability-context";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 
 const { definePatch } = patchDeclarationInternals("lib/patches/code-capabilities");
 
@@ -57,7 +63,16 @@ export default definePatch({
 		["node:module.Module.prototype", "_compile"],
 		["process", "binding"],
 		["node:module", "registerHooks"],
-		["node:module", "register"]
+		["node:module", "register"],
+		["node:inspector.Session.prototype", "connect"],
+		["node:inspector.Session.prototype", "connectToMainThread"],
+		["node:inspector.Session.prototype", "post"],
+		["node:inspector", "open"],
+		["node:inspector", "url"],
+		["node:inspector/promises.Session.prototype", "post"],
+		["process", "_debugProcess"],
+		["process", "kill"],
+		["process", "_kill"]
 	],
 	install: installCapabilityWrappers,
 	uninstall: removeCapabilityWrappers,

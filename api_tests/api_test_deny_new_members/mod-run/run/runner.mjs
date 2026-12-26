@@ -3,7 +3,7 @@
  *	@Project: @cldmv/slothlet
  *	@Filename: api_tests/api_test_deny_new_members/mod-run/run/runner.mjs
  *	@Date: 2026-12-16T00:00:00-08:00 (1797408000)
- *	@Author: Shinrai
+ *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)

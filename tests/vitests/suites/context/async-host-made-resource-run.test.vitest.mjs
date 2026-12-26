@@ -3,7 +3,7 @@
  *	@Project: @cldmv/slothlet
  *	@Filename: tests/vitests/suites/context/async-host-made-resource-run.test.vitest.mjs
  *	@Date: 2026-12-20T11:50:04-08:00 (1797796204)
- *	@Author: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)

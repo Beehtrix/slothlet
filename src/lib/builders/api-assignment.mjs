@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-09T03:35:26-08:00 (1796816126)
+ *	@Last modified time: 2026-12-23T15:21:12-08:00 (1798068072)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -48,6 +48,10 @@ import {
 	String
 } from "#helpers/intrinsics";
 import { ownThen } from "#helpers/promise-context";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 const unifiedWrapperOwn = unifiedWrapperInternals("lib/builders/api-assignment");
 const { resolveWrapper, frameworkWrite } = unifiedWrapperOwn;
 const { markFrameworkInternal } = frameworkInternalsInternals("lib/builders/api-assignment");
@@ -633,6 +637,7 @@ export class ApiAssignment extends ComponentBase {
 								// ownThen, not the patch: the reaction only warns on the materialization's failure — no user
 								// code, no self/context/caller read.
 								ownThen(valueWrapper.___materialize(), undefined, (err) => {
+									if (this.slothlet._isLoadRefusal(err)) return;
 									new this.slothlet.SlothletWarning(
 										"WARNING_COLLISION_TRIGGER_MATERIALIZE_ERROR",
 										{
@@ -746,11 +751,15 @@ export class ApiAssignment extends ComponentBase {
 							}
 							unifiedWrapperOwn.UnifiedWrapper._copyMember(valueWrapper, existingWrapper, key);
 						} else {
-							const child = valueWrapper[key];
+							// The descriptor, not a read: a read would run the member's getter, and a getter run during
+							// the collision is refused with permissions on — nobody the rules can name is reading it,
+							// so its own member read fails closed (`layouts/dup-getter`'s pair of accessors). The lazy
+							// branch above already reads descriptors for the same reason.
+							const child = Objects.getOwnPropertyDescriptor(valueWrapper, key)?.value;
 							// Merge mode, key exists - recursive merge for nested wrappers
 							// Example: existing math has {add, multiply, divide}, new math has {power, sqrt, modulo}
 							// → merge adds power, sqrt, modulo into existing math wrapper
-							const existingChild = existingWrapper[key];
+							const existingChild = Objects.getOwnPropertyDescriptor(existingWrapper, key)?.value;
 							const existingChildWrapper = resolveWrapper(existingChild);
 							const newChildWrapper = resolveWrapper(child);
 							// Not both wrappers when the shared key holds a data member on either side.
@@ -787,11 +796,17 @@ export class ApiAssignment extends ComponentBase {
 					return true;
 				} else if (existingIsWrapper && !valueIsWrapper) {
 					// Existing is wrapper, new value is plain - merge into impl
-					const existingWrapper = resolveWrapper(existing);
-					const existingImpl = existingWrapper.____impl;
-					const mergedImpl = { ...(existingImpl || {}), ...value };
-					existingWrapper.___setImpl(mergedImpl);
-					return true;
+					// A value that stays a value (a string, a number, `null`, a `Map`, an error) holds no members to merge into the
+					// node: the first loaded keeps the slot, and merge-replace gives it to the second, as two nodes colliding do.
+					if (unifiedWrapperOwn.UnifiedWrapper._staysValue(value)) {
+						if (!isMergeReplace) return false;
+					} else {
+						const existingWrapper = resolveWrapper(existing);
+						const existingImpl = existingWrapper.____impl;
+						const mergedImpl = { ...(existingImpl || {}), ...value };
+						existingWrapper.___setImpl(mergedImpl);
+						return true;
+					}
 				} else if (!existingIsWrapper && valueIsWrapper) {
 					// A primitive leaf holds no members to merge, so under merge it is a conflict like any other
 					// and the first loaded keeps it (O01): a file's `version = "file"` beside its folder's
@@ -804,7 +819,7 @@ export class ApiAssignment extends ComponentBase {
 						resolveWrapper(targetApi) && isWrapperAnsweredName(key)
 							? readApiMember(targetApi, key) !== undefined
 							: Objects.hasOwn(targetApi, key);
-					if (!isMergeReplace && typeof existing !== "object" && typeof existing !== "function" && targetHoldsMember) {
+					if (!isMergeReplace && unifiedWrapperOwn.UnifiedWrapper._staysValue(existing) && targetHoldsMember) {
 						return false;
 					}
 					// Existing is a plain object, new value is wrapper - can't merge into plain object

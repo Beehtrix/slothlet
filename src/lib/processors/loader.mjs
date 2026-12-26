@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T01:41:15-08:00 (1797673275)
+ *	@Last modified time: 2026-12-23T15:21:12-08:00 (1798068072)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -44,7 +44,7 @@ import { isFrameworkName } from "#helpers/reserved-keys";
 import { SlothletError, SlothletWarning } from "#errors";
 import { translate } from "#i18n";
 import { HELPERS_PARAM, HELPERS_PER_MODULE, internals as instanceImportsInternals } from "#helpers/instance-imports";
-import { COPY_SOURCE_URL, RUN_BUILD_SEAL } from "#helpers/flow-stores";
+import { COPY_SOURCE_URL } from "#helpers/flow-stores";
 import { queryTag, queryTagInURL } from "#helpers/query-tag";
 import { internals as framePlacementInternals, toComparablePath } from "#handlers/frame-placement";
 import {
@@ -81,6 +81,10 @@ import {
 	URLMethods,
 	URLSearchParamsMethods
 } from "#helpers/intrinsics";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 const {
 	installInstanceImportHooks,
 	requireInInstance,
@@ -460,13 +464,19 @@ export function withInstanceQuery(specifier, instanceID, moduleID, cacheBust) {
 }
 
 /**
- * A URL query in one spelling whatever order its parameters were written in, for comparing two queries.
+ * A URL query in one spelling whatever order its parameters were written in, with the reload bust left out, for
+ * comparing two queries of one file (#2019): the `_reload` parameter a reload adds to bust the module cache is the
+ * one thing two of the loader's own queries of the same file under the same instance and mount differ in, so the
+ * copies they loaded are told apart by the tags, not by the bust.
  * @param {string} query - A query, without its `?`.
- * @returns {string} Its parameters, sorted.
+ * @returns {string} Its parameters, less any `_reload`, sorted.
  * @private
  */
-function runtime_sortedQuery(query) {
-	return ArrayMethods.join(ArrayMethods.sort(filterList(splitText(query, "&"), (part) => part !== "")), "&");
+function runtime_queryWithoutReloadBust(query) {
+	return ArrayMethods.join(
+		ArrayMethods.sort(filterList(splitText(query, "&"), (part) => part !== "" && !StringMethods.startsWith(part, "_reload="))),
+		"&"
+	);
 }
 
 /**
@@ -592,6 +602,9 @@ export class Loader extends ComponentBase {
 	 * @public
 	 */
 	async loadModule(filePath, instanceID, moduleID, cacheBust = null, paths = null) {
+		// An instance that has shut down imports no file: its top level would run on an instance that is gone. A restart or a
+		// reload that brings the instance back loads again (#2351).
+		if (this.slothlet._loadsRefused() === true) throw this.slothlet._loadRefusal();
 		const entry = {
 			path: toComparablePath(filePath),
 			moduleID: moduleID ?? null,
@@ -600,9 +613,12 @@ export class Loader extends ComponentBase {
 			url: null
 		};
 		SetMethods.add(this.#loadingFiles, entry);
+		// Every file's load is noted, an add()'s and an eager reload's too, not only a lazy node's: a teardown waits for it (#2351).
+		const loadEnded = this.slothlet._loadStarted();
 		try {
 			return await this.#loadModuleTracked(filePath, instanceID, moduleID, cacheBust, entry);
 		} finally {
+			loadEnded();
 			SetMethods.delete(this.#loadingFiles, entry);
 		}
 	}
@@ -679,19 +695,15 @@ export class Loader extends ComponentBase {
 	 * @private
 	 */
 	async #loadModuleTracked(filePath, instanceID, moduleID, cacheBust = null, load = null) {
-		// A copy of a run's tree imports each file from the URL the copied tree did, so it uses the very module; a run's
-		// own reload or restart reads every file again (see Slothlet#buildCopy).
+		// A copy of a run's tree imports each file from the URL the copied tree did, so it uses the very module
+		// (see Slothlet#buildCopy).
 		let copyFrom = null;
 		const copySource = this.slothlet?.[COPY_SOURCE_URL];
 		if (typeof copySource === "function") {
 			// A load that carries a stamp of its own (a reload of the copy's module) reads the file under it, whatever the copied tree imported.
 			const source = Reflect.apply(copySource, this.slothlet, [cacheBust]);
-			if (typeof source === "number") cacheBust ??= source;
-			else if (source !== null && source !== this) copyFrom = source;
+			if (source !== null && source !== this) copyFrom = source;
 		}
-		// The seal of a run's own restart, which a CommonJS leaf's script is sealed for (see Loader#loadCJSIsolated).
-		const buildSeal = this.slothlet?.[RUN_BUILD_SEAL];
-		const runSeal = typeof buildSeal === "function" ? Reflect.apply(buildSeal, this.slothlet, []) : null;
 		// Slothlet's runtime is loaded before any api file is, from outside every file's load (see ensureRuntimeLoaded).
 		if (!runtimeLoaded) {
 			// The hooks first, under Node: they see whether Node itself loads the runtime (#760).
@@ -701,12 +713,12 @@ export class Loader extends ComponentBase {
 		// The file's top level runs as the file's module (#726): what it starts while it loads carries that identity.
 		const contextManager = this.slothlet.contextManager;
 		if (typeof contextManager?.runModuleLoad !== "function")
-			return this.#loadModuleFile(filePath, instanceID, moduleID, cacheBust, copyFrom, runSeal, load);
+			return this.#loadModuleFile(filePath, instanceID, moduleID, cacheBust, copyFrom, load);
 		// A copy's file imported under the stamp of a reload the copied tree came after takes that stamp in its URL (see #loadModuleFile):
 		// the load records the stamp its import carries.
 		const copiedStamp = copyFrom?.reloadStampOf?.(filePath, moduleID ?? null) ?? null;
 		return contextManager.runModuleLoad(createModuleLoad(this.slothlet, filePath, moduleID, cacheBust ?? copiedStamp), () =>
-			this.#loadModuleFile(filePath, instanceID, moduleID, cacheBust, copyFrom, runSeal, load)
+			this.#loadModuleFile(filePath, instanceID, moduleID, cacheBust, copyFrom, load)
 		);
 	}
 
@@ -717,12 +729,11 @@ export class Loader extends ComponentBase {
 	 * @param {string} [moduleID] - Module ID for additional cache busting
 	 * @param {number|null} [cacheBust=null] - Timestamp for reload cache busting
 	 * @param {object|null} [copyFrom=null] - The loader of the tree a run's copy copies, whose modules it takes.
-	 * @param {{stamp: string}|null} [runSeal=null] - The seal of a run's own restart (see {@link Loader#loadCJSIsolated}).
 	 * @param {object|null} [load=null] - The load's entry in the files loading now (see {@link Loader#loadModuleTracked}).
 	 * @returns {Promise<Object>} Loaded module
 	 * @private
 	 */
-	async #loadModuleFile(filePath, instanceID, moduleID, cacheBust = null, copyFrom = null, runSeal = null, load = null) {
+	async #loadModuleFile(filePath, instanceID, moduleID, cacheBust = null, copyFrom = null, load = null) {
 		try {
 			// Browser mode: filesystem paths and pathToFileURL are not available.
 			// Delegate to the callback the user supplied via config.loader.resolve.
@@ -743,7 +754,7 @@ export class Loader extends ComponentBase {
 					MapMethods.set(this.#commonJSLoaded, `${filePath}\u0000${moduleID ?? ""}`, copied);
 					return copied;
 				}
-				return this.#loadCJSIsolated(filePath, instanceID, moduleID, runSeal);
+				return this.#loadCJSIsolated(filePath, instanceID, moduleID);
 			}
 
 			// Relative helpers a leaf imports must follow the leaf's per-instance query (#518): the
@@ -1041,24 +1052,21 @@ export class Loader extends ComponentBase {
 	 * @param {string} filePath - Absolute path to the .cjs file
 	 * @param {string} scopeKey - The instance ID whose helper copies the leaf's requires are served from
 	 * @param {string|null} [moduleID=null] - The mount the leaf is loaded for.
-	 * @param {{stamp: string}|null} [runSeal=null] - The seal of a run's own restart (shared by the reloads in the run
-	 *   after it) loading the leaf, which its script is sealed for (see `SEALED_BUILDS` in helpers/instance-imports).
 	 * @returns {Object} Synthetic ESM namespace: { default, ...namedExports }
 	 * @example
 	 * const ns = this.#loadCJSIsolated("/path/to/module.cjs", "inst");
 	 * ns.default; // module.exports
 	 * @private
 	 */
-	#loadCJSIsolated(filePath, scopeKey, moduleID = null, runSeal = null) {
+	#loadCJSIsolated(filePath, scopeKey, moduleID = null) {
 		// With `helpers: "module"` the files the leaf requires are its own copies, not the instance's.
 		const perModule = this.slothlet.config?.helpers === "module";
-		// A run's own restart has the leaf's script sealed for it: the leaf runs under its plain path, and its script is
-		// what tells the code of the run's copies since from the code of the copies the run read before.
 		const options = {
 			fresh: true,
 			importer: perModule ? filePath : null,
 			mount: perModule ? (moduleID ?? null) : null,
-			seal: runSeal
+			// The script the leaf is compiled as names the mount it is loaded for.
+			leafMount: moduleID || null
 		};
 		// The instance's own files load through the handle the instance holds for its ID; a load under another ID (a
 		// caller driving the loader directly) goes through the cache of an ID no instance holds.
@@ -1830,10 +1838,16 @@ export class Loader extends ComponentBase {
 
 	/**
 	 * Whether this loader imported a file under a query (#691): the file's own loads, under any mount and across its
-	 * reloads (the newest {@link Loader.IMPORTED_URLS_PER_FILE}), and not a URL some module wrote out for it.
+	 * reloads, and not a URL some module wrote out for it. The newest {@link Loader.IMPORTED_URLS_PER_FILE} URLs are
+	 * kept, so a query is matched on what the loader's own queries of the file share less the `_reload` bust each
+	 * reload carries (#2019): a frame of a copy an older reload imported places once the newest list no longer holds
+	 * its URL. A query with a parameter of its own still fails, as does one whose tags no import carried. The
+	 * `_reload` value itself is not checked — a query carrying one no reload produced matches all the same — and the
+	 * leaf-import refusal (a leaf file imported under any crafted query is refused) and the source-hash placement
+	 * (code compiled under such a name places on nothing) cover what a crafted value could otherwise reach.
 	 * @param {string} filePath - The path the file was loaded as.
 	 * @param {string} query - A query, without its `?`.
-	 * @returns {boolean} True when one of its imports carried exactly that query.
+	 * @returns {boolean} True when one of its imports carried that query, less the reload bust.
 	 * @public
 	 *
 	 * @example
@@ -1842,11 +1856,11 @@ export class Loader extends ComponentBase {
 	importedUnderQuery(filePath, query) {
 		const urls = MapMethods.get(this.#importedURLs, filePath);
 		if (!urls) return false;
-		const wanted = runtime_sortedQuery(query);
+		const wanted = runtime_queryWithoutReloadBust(query);
 		for (let ofIndex = 0, ofList = urls; ofIndex < ofList.length; ofIndex++) {
 			const url = ofList[ofIndex];
 			const at = StringMethods.indexOf(url, "?");
-			if (at !== -1 && runtime_sortedQuery(regExpReplace(/#.*$/, StringMethods.slice(url, at + 1), "")) === wanted) return true;
+			if (at !== -1 && runtime_queryWithoutReloadBust(regExpReplace(/#.*$/, StringMethods.slice(url, at + 1), "")) === wanted) return true;
 		}
 		return false;
 	}

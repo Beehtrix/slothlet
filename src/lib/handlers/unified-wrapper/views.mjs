@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-12-19T19:18:08-08:00 (1797736688)
+ *	@Last modified time: 2026-12-22T19:29:49-08:00 (1797996589)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -28,7 +28,7 @@ import { segmentsOf } from "#helpers/segments";
 import { internals as builtinsJoinInternals } from "#helpers/builtins-join";
 import { internals as brandRecordInternals } from "#handlers/unified-wrapper/brand-record";
 import { util, EventEmitter } from "#helpers/platform";
-import { isCompositionLayer, layerUnderlying } from "#helpers/composition";
+import { isCompositionLayer, isRevokedProxy, layerUnderlying, VALUE_REVOKED } from "#helpers/composition";
 import { SlothletError } from "#errors";
 import { runtime_isWrappedClassInstance } from "#helpers/class-instance-wrapper";
 import { combineCeilings, identityCeilings } from "#handlers/trusted-root";
@@ -73,12 +73,17 @@ import {
 	WeakSetMethods
 } from "#helpers/intrinsics";
 import { anyRunOpen, builtinKind, builtinOrigin, rawBehind } from "#helpers/run-snapshot";
+import { treeBorrow } from "#helpers/tree-borrow";
 
 import { ownBindingsRefusal } from "#helpers/instance-imports";
 import { internals as callerPinningInternals } from "#helpers/caller-pinning";
 import { internals as capabilityContextInternals } from "#helpers/capability-context";
 import { internals as asyncResourceInternals } from "#helpers/async-resource-context";
 import { absorbsFrameworkName, isFrameworkInternal } from "#handlers/framework-internals";
+import { checkFrameworkScript } from "#helpers/framework-hashes";
+// This file's own load, checked like every file of slothlet's own: a loader transformed this file's source
+// stands the pinned comparison down for the whole run (#1756).
+checkFrameworkScript();
 
 // This file's share of #helpers/builtins-join's internal bindings (taken once, as it loads).
 const { engineOf } = builtinsJoinInternals("lib/handlers/unified-wrapper/views");
@@ -194,8 +199,15 @@ let runtime_unwrapClassInstance,
 	isIntrinsic,
 	standInNode,
 	readGateDecision,
+	answerNode,
+	ownObjectSite,
+	forgetAnswerNode,
+	accessorGetterOf,
+	isApiNode,
+	madeOriginal,
 	inspectHookReceiver,
 	inspectOwnHook,
+	inspectLabel,
 	FRAMEWORK_VIEW_TARGETS,
 	COMMON_READERS,
 	TYPED_ARRAY_READERS,
@@ -728,6 +740,10 @@ function selfLap(record, value) {
  */
 function selfMemberOf(value, reader, slothlet, parts, prop, through) {
 	if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+	// A value revoked after it was held (#2001) is handed on as itself: every ask of it throws, as plain
+	// JavaScript's does, and its print is the text plain JavaScript shows. A view built for it would ask
+	// the revoked Proxy anything but throw, and show the view, not the value.
+	if (util.types.isProxy(value) && isRevokedProxy(value)) return value;
 	// A reader's view of a prototype a node was given, and a stand-in a closed node holds for its code, are handed on
 	// as they are: each checks every read and change itself.
 	if (WeakMapMethods.has(GIVEN_VIEWS, value) || WeakMapMethods.has(PINNED_CODE_MEMBERS, value)) return value;
@@ -2132,7 +2148,14 @@ function selfView(node, reader, from = null, access = null) {
 			return hasInstance;
 		}
 		if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
-		if (isFixed(describeWithAccess(access, node, node, prop))) return value;
+		// Over a module's own Proxy, a member is described through the Proxy's traps, which plain JavaScript does not run for
+		// a read: the engine checks the answer against what the view stands over, so that is what tells it fixed (#1469).
+		const impl = inner?.____slothletInternal.impl;
+		const described =
+			impl !== null && (typeof impl === "object" || typeof impl === "function") && util.types.isProxy(layerUnderlying(impl))
+				? Reflect.getOwnPropertyDescriptor(WeakMapMethods.get(capturedViewShadows, node) ?? node, prop)
+				: describeWithAccess(access, node, node, prop);
+		if (isFixed(described)) return value;
 		return viewMember(prop, value);
 	};
 	// A view over a captured view stands over that view's shadow, which holds what the captured view has reported
@@ -2205,7 +2228,16 @@ function selfView(node, reader, from = null, access = null) {
 	// the run's start. Null for every other access, which keeps the view's own answer: for the host's code, whose change
 	// through `api` in a run reaches the instance (#1111), and for a dispatcher's view, which resolves to the node it
 	// answers for on each access.
-	const runServed = () => (inner === null || dispatch !== null || reader === HOST_READER ? null : runSelfAt(slothlet, servedParts()));
+	const runServed = () => {
+		if (inner === null || dispatch !== null || reader === HOST_READER || !anyRunOpen()) return null;
+		// A node standing for its own object reads that object, as plain JavaScript reads the object a reference holds (#1469):
+		// one made for what a getter answered, or below one, is answered by the run's `self` only where it reads that very
+		// node; a data member's node whose object the module has since replaced in its export answers for itself.
+		let standsFor;
+		if (inner.____slothletInternal.unindexed === true) standsFor = inner.____slothletInternal.proxy;
+		else if (ownObjectSite(inner) !== null) return null;
+		return runSelfAt(slothlet, servedParts(), standsFor);
+	};
 	// The api path the view stands at: the node's own, or for a stand-in kept from before its folder loaded, the wrapper
 	// it waits for and the chain read below it (`data.obj2` for `self.data.obj2` read in lazy mode before `data` loaded),
 	// so the access is answered at the member the stand-in stands for, not at the folder it waits on.
@@ -3544,7 +3576,20 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 		// A function is shown by the name the module gave it, not the name of the api path it sits at.
 		const impl = shownInner.____slothletInternal.impl;
 		// An instance of a class keeps its class's prototype, so it shows as one; any other object shows as plain.
-		const proto = impl !== null && typeof impl === "object" ? Reflect.getPrototypeOf(impl) : null;
+		// A proxy revoked after it was held answers nothing: the one ask of it a live proxy's traps cannot
+		// answer or refuse proves it revoked — the views the build put over it come off first, so the ask is of
+		// the value itself as far as it is reachable — and the node shows the text plain JavaScript shows
+		// (#2001). A live proxy whose own trap threw is rethrown, as the ask was before.
+		let proto = null;
+		if (impl !== null && typeof impl === "object") {
+			if (util.types.isProxy(impl) && isRevokedProxy(impl)) return inspectLabel("<Revoked Proxy>");
+			try {
+				proto = Reflect.getPrototypeOf(impl);
+			} catch (error) {
+				if (isRevokedProxy(impl)) return inspectLabel("<Revoked Proxy>");
+				throw error;
+			}
+		}
 		const out = Arrays.isArray(shownChild)
 			? []
 			: typeof shownChild === "function"
@@ -3713,7 +3758,7 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 				try {
 					return asKept(() => {
 						const hook = shownInner.___valueInspectHook();
-						if (hook !== null) {
+						if (hook !== null && hook !== VALUE_REVOKED) {
 							// The value's own hook runs once, with the receiver the reader's hold of the value answers
 							// it with (#1400 #1401): the node for the file's whole value and for a plain object's
 							// members, whose members the node holds; the value itself for a class instance's own
@@ -3795,6 +3840,9 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 			)
 				return reported;
 		}
+		// What a getter of the node answers that no node stands for leaves no node deciding the path below it (#1469).
+		if (isMember && (resolved === null || (typeof resolved !== "object" && typeof resolved !== "function") || isTerminalData(resolved)))
+			forgetAnswerNode(inner, prop);
 		if (value !== undefined && isMember && isTerminalData(value)) {
 			// Terminal data read off a captured namespace: gate it against the module that captured
 			// it, using the same override the lazy waiting-proxy resolver uses for its own snapshot.
@@ -3802,6 +3850,21 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 			enforceRead(inner, prop, value, { currentWrapper: capturedCaller, ceiling, context });
 			if (value === resolved) return resolved;
 		}
+		// An object or function a getter answered is held to the rules as the same value stored at the getter's path is
+		// (#1469): that value is a node at the path, so the answer is handed out as the node standing for it, through this
+		// view's reader as a data member's node is. The read of the getter itself is decided as the read of a node at the
+		// path is, never refused for what the getter returns.
+		let answered = resolved;
+		if (
+			isMember &&
+			typeof prop === "string" &&
+			resolved !== null &&
+			(typeof resolved === "object" || typeof resolved === "function") &&
+			!isTerminalData(resolved) &&
+			!isApiNode(resolved) &&
+			accessorGetterOf(inner, prop) !== null
+		)
+			answered = answerNode(inner, prop, madeOriginal(resolved)) ?? resolved;
 		// The node's `toJSON` serializes as the module that kept the node, through this view, wherever it is called.
 		const serialize = typeof resolved === "function" ? WeakMapMethods.get(SERIALIZERS, resolved) : undefined;
 		// It also serializes for whoever serializes it, as each read through the view is gated for both.
@@ -3817,8 +3880,8 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 					args
 				);
 		}
-		if (resolveWrapper(resolved) === null) return resolved;
-		return capturedView(resolved, capturedCaller, gated, ceiling);
+		if (resolveWrapper(answered) === null) return resolved;
+		return capturedView(answered, capturedCaller, gated, ceiling);
 	};
 	// A prototype of the child's that is itself a built-in data object the module owns (a `Map` a holder inherits from)
 	// is handed out as a view that decides every use for whoever makes it now, never as the object itself:
@@ -3859,6 +3922,12 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 	};
 	// An array's `length` is its shape, not a member it holds: mirrored as it is, never refused.
 	const isMemberRead = (key, descriptor) => descriptor && "value" in descriptor && !(key === "length" && Arrays.isArray(child));
+	// Whether the child's value is a module's own Proxy, which answers every description and integrity question through its
+	// traps (#1469).
+	const proxyBacked = () => {
+		const impl = inner === null ? null : inner.____slothletInternal.impl;
+		return impl !== null && (typeof impl === "object" || typeof impl === "function") && util.types.isProxy(layerUnderlying(impl));
+	};
 	// The child's descriptor of a member as the child holds it, whoever is reading. The shadow holds what the node
 	// holds, never an answer that depends on the reader or on when it read (rules change); each read through the view
 	// is gated as it is made.
@@ -3979,7 +4048,11 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 	// forwards to a restarted tree is always checked here.
 	const deferToStandIn = () => {
 		const path = calledPath();
-		if (path === undefined || isRestartStale(inner)) return false;
+		if (path === undefined) return false;
+		// Asked before the stand-in's own trap makes the call, so a run's view calling through it keeps its pass (#1792):
+		// without it the stand-in would forward the call back to the view, and the two would call each other.
+		const stale = inner.____slothlet._borrowers !== 0 ? treeBorrow.keepingPass(() => isRestartStale(inner)) : isRestartStale(inner);
+		if (stale) return false;
 		const handlers = inner.____slothlet.handlers;
 		if (!handlers?.permissionManager?.isOwnerGrantEnabled?.()) return false;
 		return !handlers.ownership?.getCurrentOwner?.(path);
@@ -4058,7 +4131,10 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 				try {
 					mirrorClosed();
 					if (prop === util.inspect.custom && !Reflect.isExtensible(shadow)) return Reflect.get(shadow, prop);
-					const descriptor = rawDescriptor(prop, access);
+					// The member is described first to tell whether it is fixed, which only the shadow's own description binds the view
+					// to. A module's own Proxy answers that description through its traps, so a member of one the shadow has not
+					// fixed is read without it: plain JavaScript runs one get trap for the read, and so does the view (#1469).
+					const descriptor = proxyBacked() && !Reflect.getOwnPropertyDescriptor(shadow, prop) ? undefined : rawDescriptor(prop, access);
 					if (descriptor && !descriptor.configurable && "value" in descriptor && !descriptor.writable) {
 						// Read through the child, so its own read rules run, then gated against the reader; what is handed out
 						// is what the shadow holds, as the engine requires.
@@ -4080,7 +4156,14 @@ function capturedView(child, capturedCaller, gated = true, ceiling = null) {
 				const handed = takeAccess(view);
 				const access = handed ?? beginAccess();
 				try {
-					return describeMember(prop, access);
+					const descriptor = describeMember(prop, access);
+					// The description hands out what a read of the member hands the same reader: the get trap's own hand-out
+					// (a node as its view, over the wrapper as a captured view of it), so both paths hand the same object
+					// and a reader comparing one against the other — Node's own deep equality walks descriptors — sees one
+					// view. A description that answers no value (an accessor) is handed out as it is, as the node view
+					// reports its accessor functions.
+					if (!descriptor || !("value" in descriptor)) return descriptor;
+					return { __proto__: null, ...descriptor, value: handOut(prop, descriptor.value) };
 				} finally {
 					if (handed === null) endAccess(access);
 				}
@@ -4368,7 +4451,8 @@ export function ViewsLayer(Base) {
 					FUNCTION_HAS_INSTANCE,
 					dataView: selfDataView,
 					unattributedReader: UNATTRIBUTED_READER,
-					sameStandingValue: standsForSameValue
+					sameStandingValue: standsForSameValue,
+					protocolSymbols: PROTOCOL_SYMBOLS
 				});
 				Base.define("self", {
 					reader: selfReader,
@@ -4452,8 +4536,15 @@ export function ViewsLayer(Base) {
 					enforceCodeMember = methods.rules.enforceCodeMember;
 					enforceRead = methods.rules.enforceRead;
 					readGateDecision = methods.read.gateDecision;
+					answerNode = methods.values.answerNode;
+					ownObjectSite = methods.values.ownObjectSite;
+					forgetAnswerNode = methods.values.forgetAnswerNode;
+					isApiNode = methods.is.apiNode;
+					madeOriginal = methods.membrane.madeOriginal;
+					accessorGetterOf = methods.values.accessorGetterOf;
 					inspectHookReceiver = methods.inspect.hookReceiver;
 					inspectOwnHook = methods.inspect.ownHook;
+					inspectLabel = methods.inspect.label;
 					frameworkViewOf = methods.framework.viewOf;
 					readOnBehalf = methods.read.onBehalf;
 					readWithAccess = methods.read.withAccess;
@@ -4538,13 +4629,21 @@ export function ViewsLayer(Base) {
 			 * registered instance stands for nothing.
 			 *
 			 * @param {*} value - What the module's code returned.
+			 * @param {boolean} [callerIsHost=false] - Whether the caller is the host. The gate below holds for it only
+			 *   when the handback is one of a run's views of a node: a call through the host's plain `api` reads the node
+			 *   as it does outside a run, and a call through a run's `self` answers that view whoever the caller is.
 			 * @returns {object|undefined} The node, or undefined.
 			 * @private
 			 */
-			___instanceEchoNode(value) {
+			___instanceEchoNode(value, callerIsHost = false) {
 				if (!isWrapper(this)) throw ownBindingsRefusal("lib/handlers/unified-wrapper/views", import.meta.url);
 				if (value === null || (typeof value !== "object" && typeof value !== "function")) return undefined;
-				let at = unwrapSelfView(behindMemberView(value));
+				const behind = behindMemberView(value);
+				// A handback that is one of a run's views of a node — a call made through a run's own `self` (`run.self()`)
+				// — keeps the gate whoever the caller is: the caller stays the host on such a call, and the run's reader
+				// holds the answer as it does for a call a module made.
+				const throughRunView = WeakMapMethods.has(RUN_VIEWS, value) || WeakMapMethods.has(RUN_VIEWS, behind);
+				let at = unwrapSelfView(behind);
 				at = runtime_unwrapClassInstance(at);
 				// The value the node the call was made on itself fronts, which its own code answers as its receiver
 				// (`return this` in a getter): the node, as the read of it answers. Decided first, so an echo another
@@ -4559,8 +4658,11 @@ export function ViewsLayer(Base) {
 				// the member the call ran. Every call of every instance and run registers its own receiver for the
 				// instance, and the last registration wins, so an unscoped echo answers a node of another export, another
 				// instance or another run tree (#1448). While a run is open the call's own reader holds the answer (a run's
-				// view reads as its run does), so the registered echo is let go and the caller's own path answers.
-				if (anyRunOpen()) return undefined;
+				// view reads as its run does), so the registered echo is let go and the caller's own path answers. A call
+				// through the host's plain `api` is the one exception: the host reads the node as it does outside a run,
+				// so the echo answers it as it would with no run open — a run's window outliving its work does not take
+				// the host's answer away. A handback that is one of a run's views keeps the gate whoever the caller is.
+				if ((!callerIsHost || throughRunView) && anyRunOpen()) return undefined;
 				const echo = WeakMapMethods.get(SELF_INSTANCE_NODES, at);
 				if (echo !== undefined && this.___echoIsOwnNode(echo)) return echo;
 				// The wrapper instance an accessor run on the wrapper answers as (`this` is the wrapper, no proxy): the
@@ -4622,13 +4724,16 @@ export function ViewsLayer(Base) {
 			/**
 			 * The inspect hook the node's value holds itself, under `util.inspect.custom`: its own member, or one a
 			 * prototype set on it supplies — the function plain JavaScript answers `value[sym]` with, or null when the
-			 * value holds none (#1285).
+			 * value holds none (#1285). A Proxy revoked after it was held answers `VALUE_REVOKED`: the ask of the
+			 * value threw, and the one ask of it a live Proxy's traps cannot answer or refuse proved it revoked
+			 * (#2001), so the print decides revocation then and there, with no record kept beside the node's state.
 			 * @param {object} wrapper - The node's wrapper.
-			 * @returns {Function|null} The value's own hook, or null.
+			 * @returns {Function|symbol|null} The value's own hook, `VALUE_REVOKED`, or null.
 			 * @private
 			 *
 			 * @example
 			 * const hook = wrapper.___valueInspectHook();
+			 * if (hook === VALUE_REVOKED) return inspectLabel("<Revoked Proxy>");
 			 * if (hook !== null) return Reflect.apply(hook, wrapper.____slothletInternal.proxy, args);
 			 */
 			___valueInspectHook() {
@@ -4643,9 +4748,33 @@ export function ViewsLayer(Base) {
 				}
 				const impl = wrapper.____slothletInternal.impl;
 				// A user proxy answers through its own trap, as a read of the member does (see ___hasOwnSymbolMember).
+				// Outside a run's copy the delete removes the hook from the value, so a value read here holds the hook
+				// last written or defined, and none after a delete. A run's copy only hides it, and still prints a hook
+				// the run deleted (#1376).
+				// A proxy revoked after it was held answers nothing: every ask of it throws, as plain JavaScript's does
+				// (#2001). The ask runs once, as before; only when it throws is a second, unrelated ask of the value
+				// made — a proxy that refuses that too is revoked, so the ask answers `VALUE_REVOKED` for the display,
+				// while a live proxy whose own trap threw is rethrown as before.
+				// The layers the build put over the value come off first: the ask and the second ask are of the value
+				// itself, not of a layer's shell.
 				if (impl !== null && (typeof impl === "object" || typeof impl === "function")) {
-					const own = impl[util.inspect.custom];
-					if (typeof own === "function") return own;
+					if (util.types.isProxy(impl)) {
+						let own;
+						try {
+							own = impl[util.inspect.custom];
+						} catch (error) {
+							// The ask of the value threw. The second ask is of the value itself as far as it is reachable:
+							// one a live Proxy's traps can neither answer nor refuse, so a proxy that refuses it too is
+							// revoked — it refuses every ask — and the ask answers `VALUE_REVOKED` for the display. A live
+							// proxy whose own trap threw is rethrown, as the ask was before.
+							if (isRevokedProxy(impl)) return VALUE_REVOKED;
+							throw error;
+						}
+						if (typeof own === "function") return own;
+					} else {
+						const own = impl[util.inspect.custom];
+						if (typeof own === "function") return own;
+					}
 				}
 				// A prototype set on the node supplies it too, as the member read answers it.
 				const from = wrapper.___nodeInherits(util.inspect.custom);
