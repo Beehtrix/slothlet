@@ -344,6 +344,38 @@ function refuseRunProxyChange(node) {
 }
 
 /**
+ * Whether the run running now holds the member as data of its own view: a member the run set or deleted, or defined
+ * with a descriptor that holds no getter, is data of the run's view (the run's kept writes, `record[RUN_SELF]`'s
+ * entries, keyed by the node's api path), not the accessor the node itself still holds, so a delete the run makes of it
+ * is of the run's own data and answers no accessor's gate. A getter-bearing define the run kept is an accessor, and a
+ * delete of it answers the holder's call rule as outside a run (#1624).
+ * @param {object} slothlet - The instance.
+ * @param {string} apiPath - The node's api path.
+ * @param {string|symbol} prop - The member.
+ * @param {PropertyDescriptor} [held] - The descriptor the node itself holds for the member, which a partial define the run kept is merged into.
+ * @returns {boolean} Whether the running run holds the member as data of its own.
+ * @internal
+ */
+function runKeptMemberWrite(slothlet, apiPath, prop, held) {
+	const record = runningRecord(slothlet);
+	const run = record === null || record === undefined ? undefined : record[RUN_SELF];
+	if (run === undefined || run === null) return false;
+	const members = MapMethods.get(run.entries, ArrayMethods.join(splitText(apiPath, "."), RUN_PATH_SEPARATOR));
+	if (members === undefined) return false;
+	const entry = MapMethods.get(members, prop);
+	if (entry === undefined) return false;
+	// A set or a delete is data of the run's view. A define is judged by the member as the run's view holds it once the
+	// define is applied, as plain JS merges a partial descriptor into the one already there: a descriptor that names a
+	// getter function keeps one, `get: undefined` drops it, a value drops it, and one that names neither (a `set` alone)
+	// leaves the getter the node holds. A member with a getter is an accessor, and the delete of it answers its gate (#1624).
+	if (entry.op !== "define") return true;
+	const descriptor = entry.descriptor;
+	const keepsGetter =
+		"get" in descriptor ? typeof descriptor.get === "function" : "value" in descriptor ? false : typeof held?.get === "function";
+	return !keepsGetter;
+}
+
+/**
  * Run one half of an accessor {@link viewAccessor} found, as the module the node belongs to, on `receiver`.
  * @param {{wrapper: object}} accessor - The accessor.
  * @param {Function} half - Its getter or setter.
@@ -8185,6 +8217,7 @@ export function RunLayer(Base) {
 					privateCallReceiverOf,
 					privateCallResult,
 					takeRunWrite,
+					runKeptMemberWrite,
 					snapshotPrototype,
 					runningRecord,
 					runSelfAt,

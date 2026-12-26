@@ -251,6 +251,7 @@ let reservedKeysOwn,
 	viewsShared,
 	HOST_READER,
 	UNATTRIBUTED_READER,
+	runKeptMemberWrite,
 	NODE_TARGETS,
 	snapshotPrototype,
 	checkpointHandout,
@@ -1867,6 +1868,7 @@ export function TrapsLayer(Base) {
 					snapshotBarrier = methods.run.snapshotBarrier;
 					snapshotPrototype = methods.run.snapshotPrototype;
 					takeRunWrite = methods.run.takeRunWrite;
+					runKeptMemberWrite = methods.run.runKeptMemberWrite;
 					unwrapError = methods.run.unwrapError;
 					hasOwn = methods.has.own;
 					INTRINSIC_HAS_INSTANCE = methods.views.INTRINSIC_HAS_INSTANCE;
@@ -5260,7 +5262,22 @@ export function TrapsLayer(Base) {
 						return false;
 					}
 					const runSink = takeRunWrite(wrapper, prop);
-					if (runSink !== null) return runSink({ op: "delete" });
+					if (runSink !== null) {
+						// The removal the ordinary path makes reads a member the wrapper holds as an accessor first: its getter
+						// runs, and the getter's own gate — the rules on the path that holds it — refuses the delete (#1391).
+						// A run's removal answers that gate before it is recorded, or a deny on the holder escapes into the
+						// run's record, which nothing else on this path checks (#1624). A member the run holds as data of its
+						// own view — a set, a delete, or a define whose descriptor holds no getter — is skipped: the read
+						// would run the old accessor's gate against a member the run no longer holds as the node does (see
+						// `runKeptMemberWrite`). A getter-bearing define the run kept is an accessor still, so the delete
+						// answers the holder's call rule as outside a run (#1624).
+						const held = Objects.getOwnPropertyDescriptor(wrapper, prop);
+						if (!runKeptMemberWrite(wrapper.____slothlet, wrapper.____slothletInternal.apiPath, prop, held)) {
+							// The read alone is for the getter's gate: its answer is discarded (#1391).
+							if (held !== undefined && !("value" in held)) void wrapper[prop];
+						}
+						return runSink({ op: "delete" });
+					}
 					// A member of a node that has not loaded yet: the removal is queued for the load, as a write through a
 					// stand-in for it is (#653), so it takes effect once the node loads instead of being absorbed here. The
 					// node is not loaded for the deletion: a member the module holds fixed is refused then, as the load makes
