@@ -4722,6 +4722,9 @@ export function TrapsLayer(Base) {
 					wrapper.____slothlet._bumpFrontEpoch();
 					// A view `self` handed out stands for its node: the node is what is stored (#625).
 					value = unwrapSelfView(value);
+					// A node a delete or a removal took off the tree stands for nothing: storing it back, under any key or
+					// into an array, is refused before anything is stored. The framework's own writes are not a put-back.
+					if (!ownWrite) wrapper.____slothlet.handlers.apiManager.refuseRetiredPutBack(value, wrapper);
 					// A value another module or the host writes onto the node is theirs, handed to this one (#597).
 					markWritten(wrapper, value);
 					// An object written after the api was built is data (#826).
@@ -4820,6 +4823,7 @@ export function TrapsLayer(Base) {
 						// write goes to the run's own copy of the array instead of the module's.
 						const runSink = takeRunWrite(wrapper, prop);
 						if (runSink !== null) return runSink({ op: "set", value });
+						wrapper.____slothlet.handlers.apiManager.noteOverwritten(wrapper, prop);
 						const written = Reflect.set(arrayImpl, prop, isOwnElement ? moved.____slothletInternal.sourceValue : value);
 						// A sealed member reports its elements from its shell (see the preventExtensions trap): a new
 						// `length` takes the shell's configurable elements past it away, as it did the array's. A length
@@ -5209,6 +5213,28 @@ export function TrapsLayer(Base) {
 					return true;
 				};
 
+				/**
+				 * Retire the node a delete took off this one: the framework's own removals, a build's and a run tree's
+				 * delete invalidate it as before, and a delete by code retires it as `remove()` does (see
+				 * {@link ApiManager#retireDeleted}). Called once the delete has gone through.
+				 * @param {object} childRaw - The deleted member's wrapper.
+				 * @param {string|symbol} key - The member's key.
+				 * @returns {void}
+				 */
+				const retireMember = (childRaw, key) => {
+					if (
+						typeof key !== "string" ||
+						MapMethods.has(FRAMEWORK_WRITES, wrapper) ||
+						wrapper.____slothlet.____buildDepth > 0 ||
+						inRunTree(wrapper)
+					) {
+						childRaw.___invalidate();
+						return;
+					}
+					const base = String(wrapper.____slothletInternal.apiPath ?? "");
+					wrapper.____slothlet.handlers.apiManager.retireDeleted(childRaw, base === "" ? key : `${base}.${key}`);
+				};
+
 				const deletePropertyTrap = (target, prop) => {
 					// A member deleted can be one a front's path answers by (see `pathPlace` in run): its cache answers by it.
 					wrapper.____slothlet._bumpFrontEpoch();
@@ -5316,7 +5342,7 @@ export function TrapsLayer(Base) {
 							const childWrapper = wrapper[prop];
 							const childWrapperRaw = resolveWrapper(childWrapper);
 							if (childWrapperRaw && !(Arrays.isArray(wrapper.____slothletInternal.impl) && isPosition(prop))) {
-								childWrapperRaw.___invalidate();
+								retireMember(childWrapperRaw, prop);
 							}
 							const descriptor = Objects.getOwnPropertyDescriptor(wrapper, prop);
 							// Wrapper-owned props are always configurable; non-configurable descriptor branch is never reached.
@@ -5344,7 +5370,10 @@ export function TrapsLayer(Base) {
 						if (hasOwn(wrapper, prop)) {
 							// A named member's held node is retired, as it is on the ordinary path below; a position's is only
 							// a cache of an element that may have moved (#602).
-							if (!isPosition(prop)) resolveWrapper(Objects.getOwnPropertyDescriptor(wrapper, prop).value)?.___invalidate();
+							if (!isPosition(prop)) {
+								const heldMember = resolveWrapper(Objects.getOwnPropertyDescriptor(wrapper, prop).value);
+								if (heldMember) retireMember(heldMember, prop);
+							}
 							delete wrapper[prop];
 						}
 						return true;
@@ -5398,6 +5427,7 @@ export function TrapsLayer(Base) {
 						return true;
 					}
 					const deleteFrom = Arrays.isArray(backing) ? arrayKeyHolder(backing, prop) : backing;
+					if (Arrays.isArray(backing) && isPosition(prop)) wrapper.____slothlet.handlers.apiManager.noteOverwritten(wrapper, prop);
 					if (!isInternal && !Arrays.isArray(backing) && isCompositionLayer(backing) && layerForwards(backing, prop)) {
 						// A member a layer forwards from the value it composes over (a module's own Proxy) is the value's
 						// own: the removal reaches the value, as deleting the member from the value would (#746). Taken
@@ -5427,7 +5457,7 @@ export function TrapsLayer(Base) {
 						// an index (`pop`, `shift`, `splice`) may have moved that element to another index, so the
 						// cache is dropped without invalidating the element's wrapper.
 						if (childWrapperRaw && !(Arrays.isArray(wrapper.____slothletInternal.impl) && isPosition(prop))) {
-							childWrapperRaw.___invalidate();
+							retireMember(childWrapperRaw, prop);
 						}
 						const descriptor = Objects.getOwnPropertyDescriptor(wrapper, prop);
 						// Wrapper-owned props are always configurable; non-configurable descriptor branch is never reached.
@@ -5919,6 +5949,10 @@ export function TrapsLayer(Base) {
 					defineProperty: placingTrap(
 						wrapper,
 						(target, prop, descriptor) => {
+							// A definition whose value is a node a delete or a removal took off the tree is refused, as the set
+							// trap refuses it: nothing is defined. The framework's own writes are not a put-back.
+							if (wrapper.____slothlet.____buildDepth === 0 && !MapMethods.has(FRAMEWORK_WRITES, wrapper) && "value" in descriptor)
+								wrapper.____slothlet.handlers.apiManager.refuseRetiredPutBack(unwrapSelfView(descriptor.value), wrapper);
 							// A member defined can be one a front's path answers by (see `pathPlace` in run): its cache answers by it.
 							wrapper.____slothlet._bumpFrontEpoch();
 							if (prop === "then" && isAwaitableThen(descriptor)) {

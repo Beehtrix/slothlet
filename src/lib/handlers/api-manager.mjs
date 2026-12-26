@@ -124,6 +124,7 @@ const {
 	isTerminalData,
 	releaseModuleMakers,
 	releaseReplacedSubtree,
+	subtreeChildUnder,
 	dropLeafFileRefsSubtree,
 	pruneDeadLeafRefs,
 	pruneDeadFunctionNodes,
@@ -407,6 +408,16 @@ export class ApiManager extends ComponentBase {
 	 * @type {WeakSet<object>}
 	 */
 	#syncing = new WeakSet();
+
+	/**
+	 * The nodes each array node of the api has held, keyed by the array's wrapper. An array method that moves its
+	 * elements (`shift`, `splice`, `reverse`, `sort`) writes a member it read from the array itself, so a node the
+	 * array already held is moved, not put back — even when an earlier step of the same method has overwritten the
+	 * position the node was read from (#1795).
+	 * @type {WeakMap<object, WeakSet<object>>}
+	 * @private
+	 */
+	#heldByArray = new WeakMap();
 
 	/**
 	 * The ids of the modules built under the current instance ID.
@@ -2271,6 +2282,165 @@ export class ApiManager extends ComponentBase {
 	}
 
 	/**
+	 * Retire a node a removal or a delete took off the tree: the steps `remove()` takes after the member is gone. The
+	 * node is invalid for good, it and the nodes under it are marked removed (see {@link ApiManager#isRemovedCaller}), its
+	 * value and members are dropped and it counts as unloaded.
+	 * @param {object} wrapper - The node's wrapper.
+	 * @returns {void}
+	 * @private
+	 */
+	#retireNode(wrapper) {
+		// Permanently invalidate — checked by ___materialize()'s own `invalid` guard (both
+		// before starting and again after its async work resolves) so a still-in-flight
+		// loader.materialize: true materialization on this now-removed wrapper can't apply
+		// its result later. Without this, a later impl:changed from that stale materialization
+		// would be silently accepted if the same moduleID is re-added before it resolves — the
+		// re-add's own clearUnregistered() call lifts the ownership-level stale-registration
+		// guard, but nothing here previously stopped the wrapper itself from finishing (#372/
+		// #373 review, suppressed finding).
+		wrapper.____slothletInternal.invalid = true;
+		// The removed node and every node under it are gone: code they made, a function handed out among it, has
+		// no standing left (#625), as a removed module's has none.
+		this.#markRemovedSubtree(wrapper);
+		// Set impl to null to prevent stale access
+		if (wrapper.____slothletInternal.impl !== undefined) {
+			wrapper.____slothletInternal.impl = null;
+			// What the node held is dropped: an adopted function's provenance goes with it (#1159).
+			wrapper.____slothletInternal.adoptedCallableFrom = null;
+		}
+		// Clear children from wrapper to release references. Reflect.deleteProperty, not delete: a member the node
+		// holds that is not configurable (its own integrity, not the node's) must not throw the retirement away —
+		// the node is gone from the tree either way, as plain JavaScript's delete answers (#1795).
+		const childKeys = filterList(Objects.keys(wrapper), (k) => !isFrameworkReservedKey(k));
+		for (let ofIndex = 0, ofList = childKeys; ofIndex < ofList.length; ofIndex++) {
+			const key = ofList[ofIndex];
+			Reflect.deleteProperty(wrapper, key);
+		}
+		// Mark as un-materialized so it won't try to access null impl
+		// wrapper.____slothletInternal.state is always populated; the FALSE branch is unreachable.
+		/* v8 ignore else */
+		if (wrapper.____slothletInternal.state) {
+			wrapper.____slothletInternal.state.materialized = false;
+			wrapper.____slothletInternal.state.inFlight = false;
+		}
+	}
+
+	/**
+	 * Retire the node a delete by code took off the tree, as `remove()` retires the node it takes off: its records are
+	 * released, it is marked removed with the nodes under it and then invalidated, so a reference held to it reads as
+	 * after a removal and storing it back is refused. Called once the delete has succeeded, for a delete that is neither
+	 * the framework's nor a build's nor a run's own. A node stored at the path from another one (an alias, whose own api
+	 * path is another) is left whole: the delete took only the member that held it.
+	 * Does not emit `impl:removed`, clear user metadata or prune parents: those are the removal's own.
+	 *
+	 * @param {object} wrapper - The deleted node's wrapper.
+	 * @param {string} atPath - The api path the member was deleted from.
+	 * @returns {boolean} Whether the node was retired (false for an alias).
+	 * @internal
+	 *
+	 * @example
+	 * apiManager.retireDeleted(resolveWrapper(removedMember), "a.x");
+	 */
+	retireDeleted(wrapper, atPath) {
+		if (String(wrapper.____slothletInternal.apiPath ?? "") !== atPath) return false;
+		// The functions captured for routines at and under the path go as remove() lets them go: it invalidates them, so
+		// one taken off the node earlier answers as it does after a removal.
+		const owner = this.slothlet.handlers.ownership?.getCurrentOwner(atPath)?.moduleID;
+		if (owner !== undefined) this.slothlet.handlers.routineManager?.pruneSubtree?.(atPath, owner);
+		releaseReplacedSubtree(wrapper);
+		// As the removal retires it, first: the members under it are still on it, so they are marked with it.
+		this.#retireNode(wrapper);
+		// Then what a delete has always let go of: its file references, its lazy count and the changes queued for it.
+		wrapper.___invalidate();
+		return true;
+	}
+
+	/**
+	 * Refuse storing a node a delete or a removal took off the tree: it stands for nothing, so no member of the api may
+	 * hold it as its own. A fresh value at the key is stored as any value is, and a node a reload replaced is not a
+	 * removed one. Anything stored inside a new container is not looked into: it reads as the removed node reads. A
+	 * node an array of the api already held is let through: its own methods move their members, which is not a
+	 * put-back (#1795).
+	 *
+	 * @param {*} value - The value about to be stored, a view `self` handed out already unwrapped to its node.
+	 * @param {object|null} [holder] - The node the value is stored on, which may hold itself.
+	 * @returns {void}
+	 * @throws {SlothletError} RETIRED_NODE_PUT_BACK when the value is a removed node.
+	 * @internal
+	 *
+	 * @example
+	 * apiManager.refuseRetiredPutBack(value, wrapper);
+	 */
+	refuseRetiredPutBack(value, holder = null) {
+		if (value === null || (typeof value !== "object" && typeof value !== "function")) return;
+		const node = resolveWrapper(value);
+		if (node === null) return;
+		// The allowance is asked before anything is recorded: a refused write must not count as the array having held
+		// its value (#1795).
+		if (node !== holder && node.____slothletInternal.removed === true && !this.#arrayHeldNode(holder, node)) {
+			throw new this.SlothletError("RETIRED_NODE_PUT_BACK", { path: segmentsOf(node.____slothletInternal.apiPath) });
+		}
+	}
+
+	/**
+	 * Note a retired node standing at an array position about to be overwritten or taken off: the array's own
+	 * methods (`reverse`, `sort`, a swap) may have put it there by a move this write follows, and what the array
+	 * held it may keep moving once the write lands (#1795). Asked with the position still standing, so the read is
+	 * the descriptor's own and no getter runs.
+	 *
+	 * @param {object} holder - The array node of the api the position stands on.
+	 * @param {string|symbol} prop - The position about to be written or deleted.
+	 * @returns {void}
+	 * @internal
+	 *
+	 * @example
+	 * apiManager.noteOverwritten(wrapper, prop);
+	 */
+	noteOverwritten(holder, prop) {
+		if (this.slothlet._callerGone !== true) return;
+		const node = resolveWrapper(Objects.getOwnPropertyDescriptor(holder.____slothletInternal.impl, prop)?.value);
+		if (node?.____slothletInternal.removed === true) this.#noteNodeHeld(holder, node);
+	}
+
+	/**
+	 * Record a node an array node of the api held at a position before it was overwritten, so the array's own
+	 * methods can keep moving it after a delete has retired it (#1795).
+	 *
+	 * @param {object|null} holder - The node the value is stored on, an array node when it holds elements.
+	 * @param {object} node - The node of the value, whatever its state.
+	 * @returns {void}
+	 * @private
+	 */
+	#noteNodeHeld(holder, node) {
+		if (holder === null || !Arrays.isArray(holder.____slothletInternal?.impl)) return;
+		let held = WeakMapMethods.get(this.#heldByArray, holder);
+		if (held === undefined) WeakMapMethods.set(this.#heldByArray, holder, (held = new WeakSet()));
+		WeakSetMethods.add(held, node);
+	}
+
+	/**
+	 * Answer whether an array node of the api already held a node: by the record its writes kept, or by its members
+	 * now — an array holds what it was built with as well as what writes put there (#1795).
+	 *
+	 * @param {object|null} holder - The node the value is stored on, an array node when it holds elements.
+	 * @param {object} node - The removed node about to be stored.
+	 * @returns {boolean} True when the array already held the node.
+	 * @private
+	 */
+	#arrayHeldNode(holder, node) {
+		if (holder === null || !Arrays.isArray(holder.____slothletInternal?.impl)) return false;
+		const held = WeakMapMethods.get(this.#heldByArray, holder);
+		if (held !== undefined && WeakSetMethods.has(held, node)) return true;
+		const sourceValue = node.____slothletInternal.sourceValue;
+		const impl = holder.____slothletInternal.impl;
+		for (let index = 0; index < impl.length; index++) {
+			const element = impl[index];
+			if (element === node || (sourceValue !== undefined && element === sourceValue) || resolveWrapper(element) === node) return true;
+		}
+		return false;
+	}
+
+	/**
 	 * Mark a removed node and every node under it as removed (#625; see {@link ApiManager#isRemovedCaller}). Members are
 	 * read by descriptor, so no module's getter runs.
 	 * @param {object} wrapper - The removed node's wrapper.
@@ -2289,8 +2459,7 @@ export class ApiManager extends ComponentBase {
 			if (isFrameworkReservedKey(key)) continue;
 			const child = resolveWrapper(dataMemberOf(wrapper, key));
 			// Only nodes under the removed path: an alias stored there is another node, which stays (#625).
-			const childPath = String(child?.____slothletInternal?.apiPath ?? "");
-			if (child && StringMethods.startsWith(childPath, root + ".")) this.#markRemovedSubtree(child, visited, root);
+			if (subtreeChildUnder(child, root)) this.#markRemovedSubtree(child, visited, root);
 		}
 	}
 
@@ -3562,37 +3731,7 @@ export class ApiManager extends ComponentBase {
 			// A version dispatcher removed with the last version is not a wrapper.
 			if (resolveWrapper(removedImpl)) {
 				const wrapper = resolveWrapper(removedImpl);
-				// Permanently invalidate — checked by ___materialize()'s own `invalid` guard (both
-				// before starting and again after its async work resolves) so a still-in-flight
-				// loader.materialize: true materialization on this now-removed wrapper can't apply
-				// its result later. Without this, a later impl:changed from that stale materialization
-				// would be silently accepted if the same moduleID is re-added before it resolves — the
-				// re-add's own clearUnregistered() call lifts the ownership-level stale-registration
-				// guard, but nothing here previously stopped the wrapper itself from finishing (#372/
-				// #373 review, suppressed finding).
-				wrapper.____slothletInternal.invalid = true;
-				// The removed node and every node under it are gone: code they made, a function handed out among it, has
-				// no standing left (#625), as a removed module's has none.
-				this.#markRemovedSubtree(wrapper);
-				// Set impl to null to prevent stale access
-				if (wrapper.____slothletInternal.impl !== undefined) {
-					wrapper.____slothletInternal.impl = null;
-					// What the node held is dropped: an adopted function's provenance goes with it (#1159).
-					wrapper.____slothletInternal.adoptedCallableFrom = null;
-				}
-				// Clear children from wrapper to release references
-				const childKeys = filterList(Objects.keys(wrapper), (k) => !isFrameworkReservedKey(k));
-				for (let ofIndex = 0, ofList = childKeys; ofIndex < ofList.length; ofIndex++) {
-					const key = ofList[ofIndex];
-					delete wrapper[key];
-				}
-				// Mark as un-materialized so it won't try to access null impl
-				// wrapper.____slothletInternal.state is always populated; the FALSE branch is unreachable.
-				/* v8 ignore else */
-				if (wrapper.____slothletInternal.state) {
-					wrapper.____slothletInternal.state.materialized = false;
-					wrapper.____slothletInternal.state.inFlight = false;
-				}
+				this.#retireNode(wrapper);
 			}
 		}
 
